@@ -885,7 +885,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 out += _hoodie_parts(tor, J, F, L, h, subj, ease, bias, eye, body_part, t1)
             if g == "coat":
                 out += _shell_parts(F3.garment_prims(rig, "x", "coat", o, motion, hands, grips), g, subj, tor, h,
-                                    bias + 0.002 * h, only="coat-tails", legs=_legs_of(J, h, k, L))
+                                    bias - 0.03 * h, only="coat-tails", legs=_legs_of(J, h, k, L))
         elif g == "skirt":
             out += _shell_parts(F3.garment_prims(rig, "x", "skirt", o, motion, hands, grips), g, subj, tor, h, bias,
                                 legs=_legs_of(J, h, k, L))
