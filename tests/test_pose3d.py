@@ -619,3 +619,16 @@ def test_run_cover_holds_both_hands_over_the_head():
     body = res["body"]
     bag = P3.prop_prims("bag", "both", None, body, J, res["F"], "bag")[0]
     assert bag["c"][1] > J["head-top"][1]                         # lying over the head, not hanging into it
+
+
+def test_looking_faces_are_cheated_toward_the_viewer():
+    # a look to the side or up turns the face no further than a three-quarter view from the camera: the eyes do
+    # the rest (draw_figure2d._look_gaze)
+    cam = P3.Camera(600, 800, 330, 1.2, 44)
+    for yaw, word in ((-30, "left"), (60, "right"), (0, "up"), (15, "down")):
+        res = P3.solve_figure({"preset": "stand", "at": [500, 900], "yaw": yaw, "mods": {"look": word}}, cam, {}, {})
+        hy, hp = P3.view_angles(cam, res["F"]["head"], res["J"]["head"])
+        assert abs(hy) <= P3.FACE_AWAY["turn"] + 8, (yaw, word, hy)
+        assert -P3.FACE_AWAY["down"] - 8 <= hp <= P3.FACE_AWAY["up"] + 8, (yaw, word, hp)
+    jump = P3.solve_figure({"preset": "jump", "at": [500, 900], "yaw": 15, "mods": {"look": "up"}}, cam, {}, {})
+    assert P3.view_angles(cam, jump["F"]["head"], jump["J"]["head"])[1] <= P3.FACE_AWAY["up"] + 8

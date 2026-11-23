@@ -809,19 +809,20 @@ _EYE_PARTS = ("white", "lashshade", "iris", "irisdark", "irislight", "pupil", "s
 
 
 def _profile_face(rig, cam, specs: List[dict], expression: str, side: float, hp: float, iris, lash,
-                  shape: str) -> List[dict]:
+                  shape: str, brow_rgb=None) -> List[dict]:
     """A head seen from the side: the near eye as the side-view wedge set back from the silhouette (the frontal eye
-    would sit on the outline), the mouth as a short notch at the lips; the nose comes from the head's outline."""
+    would sit on the outline), the mouth cut in from the lips by the expression; the nose comes from the head's
+    outline."""
     e = FC.expression_key(expression) or "neutral"
     keep = []
     for sp in specs:
         base = sp["name"].split("-")[0]
-        if base in _EYE_PARTS or base in ("mouth", "nose", "teeth", "tongue"):
+        if base in _EYE_PARTS or base in ("mouth", "nose", "teeth", "tongue") or sp["kind"] in FC._MOUTH_KINDS or                 (sp["kind"] == "brow" and base == "brow"):
             continue
         keep.append(sp)
     sg = 1.0 if side > 0 else -1.0
     hc = rig.J["head"]
-    pts = F3.face_surface(rig, np.array([[sg * 0.33, FC.EYE_C[1]], [0.0, -0.33]]))
+    pts = F3.face_surface(rig, np.array([[sg * 0.27, FC.EYE_C[1]], [0.0, FC.MOUTH_Y]]))
     (A, M), _ = cam.project(pts)
     p0, _ = cam.project(np.array([hc, hc + rig.Hd[:, 2] * rig.h, hc + rig.Hd[:, 1] * rig.h]))
     f = p0[1] - p0[0]
@@ -843,6 +844,13 @@ def _profile_face(rig, cam, specs: List[dict], expression: str, side: float, hp:
                 "wprof": wprof}
     s = "r" if sg > 0 else "l"
     out = []
+    # the near brow above the eye, angled by the expression (its inner end is the front end)
+    bi, bo = FC._BROW.get(e, (0.0, 0.04))
+    strong = e in FC.STRONG_BROWS
+    brow = FC._curve([Q(0.55, 1.02 + bi), Q(0.05, 1.18 + 0.5 * (bi + bo)), Q(-0.5, 0.98 + bo)], 10)
+    out.append(spec(f"brow-{s}", brow, "brow", 2.2 if strong else 1.5, closed=False, rgb=brow_rgb or lash,
+                    wprof=[[0, 1.0], [0.3, 1.2], [1, 0.45]]))
+    out[-1]["over_bangs"] = strong
     if style != "open":
         bend = 0.25 if style == "happy" else -0.2
         arc = FC._curve([Q(-0.5, 0.0), Q(0.0, bend), Q(0.42, -0.05)], 12)
@@ -871,18 +879,39 @@ def _profile_face(rig, cam, specs: List[dict], expression: str, side: float, hp:
                         fill=tuple(int(v) for v in lash)))
         out.append(spec(f"lash-{s}", lash_l, "lash", 2.0, closed=False, rgb=lash))
         out.append(spec(f"lower-{s}", np.vstack([B, Q(0.05, -0.34 * opn)]), "lid", 0.8, closed=False, rgb=lash))
-    # the mouth: a short notch in from the lips
-    open_m = e in ("open", "grin", "laugh", "shout", "crying", "panicked", "surprised")
-    notch = np.array([M - f * 0.01 * hp + u * 0.004 * hp, M - f * 0.07 * hp - u * 0.004 * hp])
+    # an open mouth in profile: a wedge cut in from the lips, its depth (how far the jaw drops) and length by the
+    # expression, the upper teeth and the tongue inside; a closed one is a short line whose back end turns up (a
+    # smile) or down (sad)
+    open_m = {"shout": (0.11, 0.12), "crying": (0.1, 0.11), "panicked": (0.07, 0.1), "laugh": (0.085, 0.11),
+              "grin": (0.055, 0.1), "open": (0.05, 0.08), "surprised": (0.055, 0.06),
+              "angry": (0.035, 0.09)}.get(e)
+    M = M - f * 0.02 * hp                         # inside the silhouette: the lips' bump stays the outline
     if open_m:
-        wedge = np.array([M - f * 0.005 * hp + u * 0.012 * hp, M - f * 0.06 * hp, M - f * 0.005 * hp - u * 0.03 * hp])
+        dp, ln = open_m
+        top0, back = M + u * 0.012 * hp, M - f * ln * hp + u * 0.004 * hp
+        low0 = M - f * 0.01 * hp - u * dp * hp
+        wedge = np.vstack([FC._curve([top0, M - f * 0.5 * ln * hp + u * 0.014 * hp, back], 8),
+                           FC._curve([back, M - f * 0.55 * ln * hp - u * 0.7 * dp * hp, low0], 8)[1:]])
         out.append(spec("mouth", wedge, "mouth", 1.0, fill=(150, 50, 62)))
+        if e in ("shout", "laugh", "crying", "angry", "grin"):
+            tq = np.array([top0 + u * 0.004 * hp, back + u * 0.004 * hp, back - u * 0.022 * hp,
+                           top0 - u * 0.022 * hp - f * 0.005 * hp])
+            out.append(spec("teeth", tq, "teeth", fill=(250, 250, 252), clip="mouth"))
+        if e != "angry":
+            tc = 0.65 * low0 + 0.35 * back
+            t = np.linspace(0, 2 * np.pi, 20)
+            tng = tc + np.outer(np.cos(t), f) * 0.035 * hp + np.outer(np.sin(t), u) * 0.022 * hp
+            out.append(spec("tongue", tng, "tongue", fill=(226, 120, 132), clip="mouth"))
     else:
-        out.append(spec("mouth", notch, "mouth", 1.0, closed=False))
+        lift = {"smile": 0.02, "wink": 0.02, "smug": 0.026, "grin": 0.02, "sad": -0.018, "teary": -0.012}.get(e, 0.0)
+        line = FC._curve([M - f * 0.01 * hp + u * 0.004 * hp, M - f * 0.045 * hp, M - f * 0.075 * hp + u * lift * hp],
+                         8)
+        out.append(spec("mouth", line, "mouth", 1.0, closed=False))
     return keep + out
 
 
 FACE_DETAIL_PX = (90.0, 170.0)       # head heights (canvas px) from which a face gets the default / the full detail
+PROFILE_SIDE = 0.93                  # the sine of the head turn past which the face is drawn as a profile (about 68 deg)
 
 
 def _key_side(p, rig, cam) -> float:
@@ -898,6 +927,78 @@ def _key_side(p, rig, cam) -> float:
     if abs(lx) < 0.08 or abs(hx) < 1e-6:
         return 1.0
     return 1.0 if (lx > 0) == (hx > 0) else -1.0
+
+
+def _squeeze_far_side(specs: List[dict], side: float) -> List[dict]:
+    """The far half of a turned face (far eye, brow, cheek marks) drawn a little narrower, toward the nose, so the
+    far eye stays inside the contour. ``side``: the sine of the head's turn (+: the head's +x side faces the
+    viewer, the far side is -x)."""
+    s = abs(side)
+    if s < 0.2:
+        return specs
+    k = 1.0 - 0.3 * min(1.0, s / 0.85)
+    sg = -1.0 if side > 0 else 1.0
+    out = []
+    for sp in specs:
+        if sp.get("float") or sp["kind"] in FC._MOUTH_KINDS:
+            out.append(sp)
+            continue
+        P = np.array(sp["pts"], float)
+        far = P[:, 0] * sg > 0
+        P[far, 0] *= k
+        out.append(dict(sp, pts=P))
+    return out
+
+
+def _brows_below_fringe(specs: List[dict], rig, cam, frame, R, hk: int) -> List[dict]:
+    """A brow that carries the expression (angry, worried ...) and lies mostly under the bangs is lowered onto the
+    skin above the eye, a little at a time, as anime moves a brow out from under a fringe: drawn over dark hair it
+    would not show. The lash line stays clear of it."""
+    out = []
+    for sp in specs:
+        if sp["kind"] != "brow" or not sp.get("over_bangs") or not sp["name"].startswith("brow-"):
+            out.append(sp)
+            continue
+        best = sp
+        on = float(np.mean(R.at(sp["px"]) == hk))
+        low = float(np.asarray(sp["pts"])[:, 1].min()) - FC.EYE_C[1]
+        room = max(0.0, low - 0.11)                      # head units between the brow's lowest point and the lash top
+        for d in (0.015, 0.03, 0.045, 0.06):
+            if on >= 0.6 or d > room:
+                break
+            q = dict(sp, pts=np.asarray(sp["pts"], float) - np.array([0.0, d]))
+            q = FC.project(rig, cam, [q], frame=frame)[0]
+            o2 = float(np.mean(R.at(q["px"]) == hk))
+            if o2 > on + 0.05:
+                best, on = q, o2
+        out.append(best)
+    return out
+
+
+def _look_gaze(el: dict, rig, cam) -> Tuple[float, float]:
+    """The eyes finish the look the head does not: the pose's ``--look`` target in the head's frame -> a gaze
+    (head units, as ``face --gaze``). The head is cheated toward the viewer (pose3d.FACE_AWAY), so a look to the
+    side or up is carried by the eyes."""
+    look = ((el.get("rig") or {}).get("mods") or {}).get("look")
+    if look in (None, "ahead"):
+        return (0.0, 0.0)
+    hc = rig.J["head"]
+    fwd = rig.Hd[:, 2] * np.array([1.0, 0.0, 1.0])
+    fwd = fwd / max(1e-9, float(np.linalg.norm(fwd)))
+    if look in ("up", "down"):
+        T = hc + fwd * 1.0 + np.array([0.0, 3.0 if look == "up" else -3.0, 0.0])
+    elif look in ("left", "right"):
+        T = hc + cam.right * 4.0 * (-1.0 if look == "left" else 1.0) - cam.fwd * 1.5
+    elif isinstance(look, (list, tuple)):
+        T = cam.point_at_depth(look[0], look[1], float(cam.to_cam(hc)[0, 2]))
+    else:
+        T = cam.C
+    d = rig.Hd.T @ (np.asarray(T, float).reshape(3) - hc)
+    a = math.degrees(math.atan2(d[0], d[2]))
+    b = math.degrees(math.atan2(d[1], math.hypot(d[0], d[2])))
+    gx = 0.0 if abs(a) < 6 else float(np.clip(a / 40.0, -1, 1)) * 0.28
+    gy = 0.0 if abs(b) < 6 else (float(np.clip(b / 30.0, -1, 1)) * (0.2 if b > 0 else 0.18))
+    return (gx, gy)
 
 
 def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
@@ -921,7 +1022,7 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     lL, lC, lh = dc.rgb_to_lch(lash)
     lash = dc.lch_to_rgb(min(lL, 16.0), min(lC + 4.0, 26.0), lh)
     brow = tuple(int(v * 0.62) for v in dc.shadow_of(_col(p, (lk.get("hair") or {}).get("color"), HAIR), 1.5))
-    gz = FC.gaze_key(fc.get("gaze")) if fc.get("gaze") else (0.0, 0.0)
+    gz = FC.gaze_key(fc.get("gaze")) if fc.get("gaze") else _look_gaze(el, rig, cam)
     from .anime2d import is_male
     rig.male = is_male(el["subject"], el)
     shape = str(fc.get("eye-shape") or ("narrow" if is_male(el["subject"], el) else "round"))
@@ -932,18 +1033,20 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     hp = max(float(np.linalg.norm(np.subtract(*cam.project(np.array([hc, hc + rig.Hd[:, a] * rig.h]))[0])))
              for a in (0, 1))
     detail = 2 if hp >= FACE_DETAIL_PX[1] else (1 if hp >= FACE_DETAIL_PX[0] else 0)
-    specs = FC.project(rig, cam, FC.features(fc.get("expression", "neutral"), iris, lash, gz or (0.0, 0.0),
-                                             brow_rgb=brow, shape=shape, marks=fc.get("marks") or (),
-                                             detail=detail, key=_key_side(p, rig, cam)))
     side = float(rig.Hd[:, 0] @ ((cam.C - hc) / max(1e-9, float(np.linalg.norm(cam.C - hc)))))
-    if abs(side) > 0.85 and float(rig.Hd[:, 2] @ (cam.C - hc)) > -0.2 * float(np.linalg.norm(cam.C - hc)):
-        specs = _profile_face(rig, cam, specs, fc.get("expression", "neutral"), side, hp, iris, lash, shape)
+    feats = FC.features(fc.get("expression", "neutral"), iris, lash, gz or (0.0, 0.0), brow_rgb=brow, shape=shape,
+                        marks=fc.get("marks") or (), detail=detail, key=_key_side(p, rig, cam))
+    frame = FC.cheat_frame(rig, cam)
+    specs = FC.project(rig, cam, _squeeze_far_side(feats, side), frame=frame)
+    specs = _brows_below_fringe(specs, rig, cam, frame, sc["R"], heads[0])
+    if abs(side) > PROFILE_SIDE and float(rig.Hd[:, 2] @ (cam.C - hc)) > -0.2 * float(np.linalg.norm(cam.C - hc)):
+        specs = _profile_face(rig, cam, specs, fc.get("expression", "neutral"), side, hp, iris, lash, shape, brow)
     cut = None
-    if 0.35 < abs(side) <= 0.85:
+    if 0.35 < abs(side) <= PROFILE_SIDE:
         # three-quarter view: the nose bridge hides the inner corner of the far eye
         fs = -1.0 if side > 0 else 1.0
         bq, _ = cam.project(F3.face_surface(rig, np.array([[fs * 0.035, 0.02], [fs * 0.035, -0.2],
-                                                              [-fs * 0.12, -0.1]])))
+                                                              [-fs * 0.12, -0.1]]), frame=frame))
         dvec = bq[1] - bq[0]
         nrm2 = np.array([-dvec[1], dvec[0]])
         ref = float((bq[2] - bq[0]) @ nrm2)
@@ -958,14 +1061,18 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     # where the head shows (not under the bangs): full-res mask of the head's label
     lab = R.lab == hk
     head_m = cv2.resize(lab.astype(np.uint8), (p.W, p.H), interpolation=cv2.INTER_NEAREST) > 0
+    own = [k for k, pt in enumerate(sc["parts"]) if pt["subj"] == el["subject"]]
     fills, lines = [], []
     clips: Dict[str, np.ndarray] = {}
     for sp in specs:
         P = sp["px"]
         # brows show through the bangs (as anime draws them); everything else only where the face shows
-        on_face = R.at(P) == hk
-        vis = sp["vis"] & (on_face | bool(sp.get("float")) | (sp["kind"] in ("brow", "mark")))
-        if sp["kind"] == "brow" and on_face.mean() >= 0.3:
+        at = R.at(P)
+        on_face = at == hk
+        # brows and marks may cross the figure's own hair, never the background (no brow floating past the head)
+        on_fig = np.isin(at, own)
+        vis = sp["vis"] & (on_face | bool(sp.get("float")) | ((sp["kind"] in ("brow", "mark")) & on_fig))
+        if sp["kind"] == "brow" and on_face.mean() >= 0.3 and not sp.get("over_bangs"):
             # a brow mostly on the face: the bangs over part of it hide that part (no line across the hair)
             vis = vis & ndi.binary_dilation(on_face, iterations=1)
         far_eye = cut is not None and sp["name"].split("-")[0] in _EYE_PARTS and             sp["name"].partition("-")[2][:1] == cut.__defaults__[0]
