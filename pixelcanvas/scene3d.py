@@ -103,10 +103,10 @@ class Kit:
         self.item: Optional[str] = None                       # the piece of furniture the next boxes belong to
         self.scatter: List[dict] = []                         # small things strewn on the ground (flowers, tufts)
 
-    def anchor(self, name: str, kind: str, pos, size, rot: float = 0.0) -> None:
+    def anchor(self, name: str, kind: str, pos, size, rot: float = 0.0, steps: int = 6) -> None:
         """A kit surface a figure can use (``pose girl --on ledge``): a block that the kit itself draws."""
         self.anchors.append({"name": name, "type": kind, "pos": [float(v) for v in pos],
-                             "size": [float(v) for v in size], "rot": float(rot)})
+                             "size": [float(v) for v in size], "rot": float(rot), "steps": int(steps)})
 
     def col(self, key: str) -> np.ndarray:
         return _rgb(self.o.get(key) or DEFAULTS[key])
@@ -325,10 +325,54 @@ def kit_room(k: Kit, classroom: bool = False, bedroom: bool = False) -> None:
         bx = xr - 0.02
         z_b = max(2.5, D * 0.45)
         wood = _mix(k.col("desk"), (0, 0, 0), 0.2)
+        k.item = "anchor bed"                  # a figure can sit on it (pose --on bed): never cleared away
         k.box(bx - 2.0, 0, z_b, bx, 0.42, z_b + 1.5, wood, "bed", 2, 0.9)
+        k.box(bx - 2.06, 0, z_b - 0.04, bx - 1.98, 0.95, z_b + 1.54, wood, "bed", 2, 0.9)       # headboard
         k.box(bx - 1.95, 0.42, z_b + 0.05, bx - 0.05, 0.6, z_b + 1.45, (248, 248, 252), "bed", 2, 0.8)
         k.box(bx - 1.45, 0.6, z_b + 0.03, bx - 0.03, 0.68, z_b + 1.47, k.col("bed"), "blanket", 2, 0.8)
+        # the blanket's folded-back top edge and its hem hanging over the side of the mattress
+        k.box(bx - 1.5, 0.6, z_b + 0.02, bx - 1.36, 0.71, z_b + 1.48, _mix(k.col("bed"), (255, 255, 255), 0.35),
+              "blanket", 2, 0.7)
+        k.box(bx - 1.45, 0.38, z_b - 0.0, bx - 0.03, 0.68, z_b + 0.03, k.col("bed"), "blanket", 2, 0.7)
         k.box(bx - 1.92, 0.6, z_b + 0.25, bx - 1.55, 0.76, z_b + 1.25, (240, 240, 246), "pillow", 2, 0.7)
+        k.box(bx - 1.3, 0.68, z_b + 0.9, bx - 0.95, 0.9, z_b + 1.15, (236, 196, 150), "pillow", 2, 0.7)  # a plush
+        k.item = None
+        k.anchor("bed", "box", [bx - 1.0, 0.0, z_b], [2.0, 1.5, 0.62])
+        # a rug in the middle of the floor, a desk and chair at the left wall, a shelf of books by the window
+        rug = _mix(k.col("curtain"), (200, 120, 130), 0.35)
+        k.face([[sx - 1.3, 0.004, 1.6], [sx + 0.9, 0.004, 1.6], [sx + 0.9, 0.004, 3.4], [sx - 1.3, 0.004, 3.4]],
+               rug, "rug", 1, lw=0.7)
+        k.face([[sx - 1.15, 0.005, 1.75], [sx + 0.75, 0.005, 1.75], [sx + 0.75, 0.005, 3.25],
+                [sx - 1.15, 0.005, 3.25]], _mix(rug, (255, 255, 255), 0.25), "rug", 1, lw=0.5)
+        dk = k.col("desk")
+        zd = max(3.2, D * 0.55)
+        k.item = "desk bedroom"
+        k.box(xl + 0.02, 0.72, zd, xl + 0.62, 0.76, zd + 1.2, dk, "desk", 3, 0.8)
+        k.box(xl + 0.02, 0, zd, xl + 0.6, 0.72, zd + 0.45, _mix(dk, (0, 0, 0), 0.12), "desk", 3, 0.7)
+        k.box(xl + 0.5, 0, zd + 1.12, xl + 0.56, 0.72, zd + 1.18, _mix(dk, (0, 0, 0), 0.2), "desk", 3, 0.6)
+        k.box(xl + 0.08, 0.76, zd + 0.7, xl + 0.36, 1.08, zd + 0.98, (60, 64, 76), "desk", 3, 0.6)      # a lamp
+        k.item = None
+        _chair(k, xl + 0.85, zd + 0.6, _mix(dk, (255, 255, 255), 0.1))
+        k.item = "shelf bedroom"
+        shx0, shx1 = sx + 1.15, sx + 1.95
+        sh = _mix(dk, (255, 255, 255), 0.15)
+        k.box(shx0, 0, D - 0.36, shx1, 1.5, D - 0.02, sh, "shelf", 2, 0.8)
+        rng = np.random.default_rng(5)
+        spines = [(196, 84, 84), (84, 120, 176), (232, 196, 96), (120, 160, 110), (170, 120, 180), (240, 240, 232)]
+        for yb in (0.08, 0.55, 1.02):
+            x_ = shx0 + 0.06
+            while x_ < shx1 - 0.12:
+                w_ = float(rng.uniform(0.035, 0.07))
+                hb = float(rng.uniform(0.26, 0.38))
+                k.box(x_, yb, D - 0.38, x_ + w_, yb + hb, D - 0.1, spines[int(rng.integers(len(spines)))], "shelf",
+                      2, 0.5)
+                x_ += w_ + 0.006
+            k.box(shx0, yb - 0.03, D - 0.38, shx1, yb, D - 0.02, sh, "shelf", 2, 0.6)
+        k.item = None
+        # a poster on the left wall
+        f = k.face([[xl + 0.012, 1.45, 2.2], [xl + 0.012, 2.15, 2.2], [xl + 0.012, 2.15, 2.75],
+                    [xl + 0.012, 1.45, 2.75]], (236, 170, 180), "poster", 2, lw=0.7)
+        f["normal"] = np.array([1, 0, 0.0])
         y0, y1 = 0.9, 2.3
         f = k.face([[sx - 1.0, y0, D - 0.01], [sx + 1.0, y0, D - 0.01], [sx + 1.0, y1, D - 0.01],
                     [sx - 1.0, y1, D - 0.01]], k.col("window"), "window", 1, emit=True)
@@ -421,6 +465,10 @@ def kit_park(k: Kit) -> None:
     for side in (-1, 1):
         for z in np.arange(3.0 + (2.5 if side > 0 else 0), D * 0.7, 5.0):
             _tree(k, sx + side * (pw / 2 + 1.6), z, 4.5, crown)
+    # a park bench beside the path facing the camera (pose --on bench)
+    bxc, bz = sx - pw / 2 - 1.0, float(o.get("bench_at") or 4.2)
+    _bench(k, bxc, bz, k.col("bench"))
+    k.anchor("bench", "bench", [bxc, 0.0, bz], [1.5, 0.45, 0.45])
     k.clouds = [(200, 0.4, 1.0), (760, 0.3, 1.2)]
 
 
@@ -540,6 +588,21 @@ def _desk(k: Kit, x: float, z: float, rgb) -> None:
     k.box(x - w / 2, h - t, z, x + w / 2, h, z + d, rgb, "desk", 3, 0.8)
     k.box(x - w / 2 + 0.04, h - 0.22, z + 0.04, x + w / 2 - 0.04, h - t, z + d - 0.04, _mix(rgb, (0, 0, 0), 0.35),
           "desk", 3, 0.6)
+
+
+def _bench(k: Kit, x: float, z: float, rgb, w: float = 1.5, d: float = 0.45, h: float = 0.45) -> None:
+    """A slatted wooden bench on iron legs, its back away from the camera; the same shape as block <name> bench."""
+    k.item = f"anchor bench {x:.2f}"
+    iron = _mix(k.col("pole"), (0, 0, 0), 0.2)
+    for lx in (x - w / 2 + 0.06, x + w / 2 - 0.1):
+        k.box(lx, 0, z + 0.04, lx + 0.04, h, z + d - 0.04, iron, "bench", 3, 0.6)
+        k.box(lx, h, z + d - 0.07, lx + 0.04, h + 0.48, z + d - 0.03, iron, "bench", 3, 0.6)
+    for i in range(3):
+        z0 = z + i * d / 3
+        k.box(x - w / 2, h - 0.04, z0 + 0.01, x + w / 2, h, z0 + d / 3 - 0.01, rgb, "bench", 3, 0.7)
+    for yb in (h + 0.14, h + 0.32):
+        k.box(x - w / 2, yb, z + d - 0.06, x + w / 2, yb + 0.12, z + d - 0.03, rgb, "bench", 3, 0.7)
+    k.item = None
 
 
 def _chair(k: Kit, x: float, z: float, rgb) -> None:
@@ -836,16 +899,19 @@ def kit_stairs(k: Kit) -> None:
             k.line([x + 0.005 * nx, yy - 0.06, zz], [xe, yy, zz], 2, 0.6)
     for i in range(n):
         k.box(xl, 0, z0 + i * run, xr, (i + 1) * rise, z0 + n * run + 2, st, "stairs", 1, 0.8)
+    k.anchor("steps", "stairs", [sx, 0.0, z0], [W, n * run, n * rise], steps=n)
     top = n * rise
     zl = z0 + n * run + 2
     k.face([[xl, top, zl], [xr, top, zl], [xr, Hc, zl], [xl, Hc, zl]], _mix(k.col("wall"), (0, 0, 0), 0.04),
            "end-wall", 0)
     # the landing window
     wy0, wy1 = top + 0.9, min(Hc - 0.3, top + 2.3)
-    f = k.face([[sx - 0.7, wy0, zl - 0.01], [sx + 0.7, wy0, zl - 0.01], [sx + 0.7, wy1, zl - 0.01],
-                [sx - 0.7, wy1, zl - 0.01]], k.col("window"), "window", 2, emit=True)
+    # off the middle (a window centred over the stairs frames the head of whoever stands on them)
+    wx = sx + float(o.get("window_at") if o.get("window_at") is not None else 0.42 * W - 0.55)
+    f = k.face([[wx - 0.45, wy0, zl - 0.01], [wx + 0.45, wy0, zl - 0.01], [wx + 0.45, wy1, zl - 0.01],
+                [wx - 0.45, wy1, zl - 0.01]], k.col("window"), "window", 2, emit=True)
     f["sheen"] = True
-    k.line([sx, wy0, zl - 0.02], [sx, wy1, zl - 0.02], 3, 0.7)
+    k.line([wx, wy0, zl - 0.02], [wx, wy1, zl - 0.02], 3, 0.7)
     k.face([[xl, Hc, 0.3], [xl, Hc, zl], [xr, Hc, zl], [xr, Hc, 0.3]], k.col("ceiling"), "ceiling", 0)
     _hanging_lamp(k, sx, Hc, z0 + n * run * 0.6, 0.6)
 
@@ -1574,7 +1640,7 @@ def scene_files(p) -> List[str]:
     return SCENE_FILES + [f"regions/{n}.png" for n in p.state.get("regions", {})] +         [f"regions/{n}.png" for n in ("wall", "floor", "ceiling", "sky", "ground")]
 
 
-FURNITURE = ("desk", "chair", "lectern", "bench", "vending", "bed", "blanket", "pillow")
+FURNITURE = ("desk", "chair", "lectern", "bench", "vending", "bed", "blanket", "pillow", "shelf")
 
 
 def clear_round_figures(kit: Kit, p) -> None:
@@ -1599,6 +1665,8 @@ def clear_round_figures(kit: Kit, p) -> None:
             groups.setdefault(f.get("item") or f.get("group", id(f)), []).append(f)
     drop = set()
     for g, fs in groups.items():
+        if str(g).startswith("anchor "):
+            continue                            # a surface figures sit or lean on stays
         P = np.concatenate([f["P"] for f in fs], 0)
         cx, cz = float(P[:, 0].mean()), float(P[:, 2].mean())
         for fx, fz in spots:
@@ -1619,7 +1687,8 @@ def kit_blocks(p) -> dict:
         kit = build_kit(rec["kit"], rec["opts"])
     except UsageError:
         return {}
-    return {a["name"]: Block(a["name"], a["type"], a["pos"], a["size"], a.get("rot", 0.0)) for a in kit.anchors}
+    return {a["name"]: Block(a["name"], a["type"], a["pos"], a["size"], a.get("rot", 0.0), a.get("steps", 6))
+            for a in kit.anchors}
 
 
 def _parse(args: List[str], notes: List[str]) -> Tuple[str, dict]:
