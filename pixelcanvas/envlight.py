@@ -547,22 +547,25 @@ def figure_shadow_masks(p, mp: dict, subjects: Sequence[str]) -> Optional[dict]:
     else:
         tow = np.broadcast_to(sm.L[None, None, :], Pg.shape)
     fac = _facing(ng, tow, cl.C[None, None, :] - Pg)[recv]
-    # a surface edge-on to the light (a wall under a low sun) takes only a faint shadow
-    hit &= fac > 0.08
-    wgt_r = np.clip((fac - 0.08) / 0.3, 0.3, 1.0)
-    # the occlusion where the figure rests on a surface (sitting on a ledge, standing on a floor): the surface
-    # right under it, darkest at the touch
-    ao = None
-    if lamp is None:
-        zf_ = float(np.median(zl[occm]))
-        dm = SunMap.around(np.array([0.0, 1.0, 0.0]), Po, max(0.006, 1.2 * zf_ / cl.f), pad=0.3)
-        dm.add_points(Po, 2)
-        gd = dm.gap(Pr)
-        ao = np.isfinite(gd) & (gd > 0.005) & (gd < 0.22) & (ng[recv][:, 1] * np.sign(
-            np.sum(ng[recv] * (cl.C[None, :] - Pr), -1) + 1e-9) > 0.5)
-        g = np.where(ao & ~hit, gd, np.where(ao, np.minimum(g, gd), g))
-        hit |= ao
-        wgt_r = np.where(ao, 1.0, wgt_r)
+    # a surface edge-on to the light (a wall under a low sun) is dim already: no cast shadow drawn there
+    hit &= fac > 0.25
+    wgt_r = np.clip((fac - 0.25) / 0.25, 0.5, 1.0)
+    # the occlusion where the figure rests on or nearly touches a surface (a ledge under the thighs, a wall
+    # behind dangling legs, the floor under the shoes): darkest at the touch, gone a hand's width away
+    from scipy.spatial import cKDTree
+    tree = cKDTree(Po[:: max(1, len(Po) // 60000)])
+    lo_, hi_ = Po.min(0) - 0.25, Po.max(0) + 0.25
+    near_ = np.all((Pr >= lo_) & (Pr <= hi_), 1)
+    if near_.any():
+        dd, _ = tree.query(Pr[near_], distance_upper_bound=0.09)
+        idx_ = np.flatnonzero(near_)
+        ok_ = np.isfinite(dd) & (dd < 0.09)
+        ao_i = idx_[ok_]
+        gd = dd[ok_].astype(np.float32)
+        g[ao_i] = np.where(hit[ao_i], np.minimum(g[ao_i], gd), gd)
+        hit[ao_i] = True
+        wgt_r = np.asarray(wgt_r, np.float32).copy()
+        wgt_r[ao_i] = np.maximum(wgt_r[ao_i], 0.9 * np.exp(-dd[ok_] / 0.04))
     if not hit.any():
         return None
     mask = np.zeros((Hl, Wl), bool)
