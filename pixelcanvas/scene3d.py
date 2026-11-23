@@ -1384,6 +1384,19 @@ def _figure_light(p, la: np.ndarray) -> np.ndarray:
     mask = cv2.resize(figl.astype(np.uint8), (p.W, p.H), interpolation=cv2.INTER_NEAREST) > 0
     la = la.copy()
     la[mask, :3] = big[mask]
+    # the drawn figures' colour areas reach their outlines, a little past the label map's edge: the same figure
+    # tint there (else a band of the full scene tint shows down the figure's side)
+    try:
+        fl = p.layer("flat", create=False)
+    except Exception:  # noqa: BLE001
+        fl = None
+    extra = np.zeros_like(mask)
+    if fl is not None:
+        r_ = max(1, int(0.012 * max(p.W, p.H)))
+        near_fig = cv2.dilate(mask.astype(np.uint8), np.ones((2 * r_ + 1, 2 * r_ + 1), np.uint8)) > 0
+        extra = near_fig & ~mask & (fl[..., 3] > 0.5)
+    if extra.any():
+        la[extra, :3] = soft[None, :]
     ef = p.root / "draw" / "r3d" / "eyes.npz"
     if ef.exists():
         # eye whites and catch-lights stay readable at night (the face agent's eye mask)

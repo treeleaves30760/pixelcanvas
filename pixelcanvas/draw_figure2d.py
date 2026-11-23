@@ -1220,6 +1220,7 @@ def do_cel_shade(ctx, who: str = "all"):
     subjects, with_blocks = _subjects(p, who)
     lab, z, nrm, s = mp["lab"], mp["z"], mp["nrm"], mp["s"]
     tb = mp["table"]
+    lab = _desliver(lab, tb)
     Hl, Wl = lab.shape
     # one key light per picture: a scene kit's time and side give it unless `plan light` set one
     sl = scene_light(p)
@@ -1349,7 +1350,7 @@ def do_cel_shade(ctx, who: str = "all"):
                                             and str(u["name"]).startswith("bangs")])
                 if not bm.any():
                     bm = hair_m
-                dy, dx = 0.13 * hh, -0.05 * hh * float(np.sign(L2[0]))
+                dy, dx = 0.17 * hh, -0.05 * hh * float(np.sign(L2[0]))
                 Mb = np.float32([[1, 0, dx], [0, 1, dy]])
                 band = cv2.warpAffine(bm.astype(np.uint8), Mb, (Wl, Hl), flags=cv2.INTER_NEAREST) > 0
                 sm |= m & band & ~bm
@@ -1375,8 +1376,17 @@ def do_cel_shade(ctx, who: str = "all"):
             if not t["group"].startswith("hand"):
                 dm |= m & occl
     files = ["layers/shade.png", "draw/r3d/shade2d.npz"]
+    from .scene3d import scene_rec
+    relit = scene_rec(p) is not None and (p.root / "layers" / "light.png").exists()
+    if relit:
+        files.append("layers/light.png")
     step = p.begin_step(files)
     try:
+        if relit:
+            # the scene's light on the figures again, now that their colour areas are final (it follows them to
+            # their outlines)
+            from .scene3d import relight
+            relight(p)
         r_px = 0.0028 * S         # a thin limb keeps its shadow side (a wider opening erased it)
         min_a = (0.011 * S) ** 2
         for rn, (sm, dm, rgb) in shade_parts.items():
@@ -1604,6 +1614,33 @@ def _hair_bands(p, mp: dict, subjects: List[str], lv) -> list:
     return out
 
 
+def _desliver(lab: np.ndarray, tb: List[dict]) -> np.ndarray:
+    """The label map without slivers: one or two pixel strips of a large part showing between two others (a shirt
+    hem between a blazer and trousers) take the label of the part round them, so no white line or stray shadow
+    shows on a uniform. Thin parts of their own (a ribbon, a strand, a finger) are kept."""
+    out = lab.copy()
+    sl = np.zeros(lab.shape, bool)
+    ker = np.ones((3, 3), np.uint8)
+    for k, t in enumerate(tb):
+        if t.get("block") or t["mat"] in ("hair", "skin") or t["group"] in ("head", "face")                 or str(t["group"]).startswith("hand"):
+            continue
+        m = lab == k
+        n = int(m.sum())
+        if n < 60:
+            continue
+        op = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ker) > 0
+        if op.sum() < 0.5 * n:
+            continue                    # a thin part of its own: keep it
+        sl |= m & ~op
+    if not sl.any():
+        return out
+    _, (iy, ix) = ndi.distance_transform_edt(sl, return_indices=True)
+    rep = lab[iy, ix]
+    ok = sl & (rep >= 0)
+    out[ok] = rep[ok]
+    return out
+
+
 def _hair_pockets(arr: np.ndarray, up: np.ndarray, tb: List[dict]) -> None:
     """Gaps the line art closes between hair and the body (a twintail beside the back) are background, not an
     area of their own: ``flat auto`` gives such a pocket a colour of its guess (skin); give it the colour of the
@@ -1788,6 +1825,7 @@ def flat_drawn(ctx, rep) -> None:
     if mp is None:
         return
     lab, tb = mp["lab"], mp["table"]
+    lab = _desliver(lab, tb)
     keep = set(drawn(p))
     keep |= {"@" + b["name"] for b in DP.blocks_rec(p)} if "@scene" in keep else set()
     up = cv2.resize(lab, (p.W, p.H), interpolation=cv2.INTER_NEAREST)
