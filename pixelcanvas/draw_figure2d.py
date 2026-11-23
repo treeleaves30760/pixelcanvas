@@ -1187,6 +1187,16 @@ def _lamp_direction(p) -> Optional[float]:
     return float(math.degrees(math.atan2(-u[1], u[0])) % 360.0)
 
 
+def hair_base(rgb) -> Tuple[int, int, int]:
+    """The flat colour of hair: black hair is painted a deep blue-grey (anime never fills hair with black, so its
+    shadow and ring still read); other colours as given."""
+    rgb = tuple(int(v) for v in rgb[:3])
+    L, C, h = dc.rgb_to_lch(rgb)
+    if L >= 27.0:
+        return rgb
+    return dc.lch_to_rgb(27.0, max(C, 7.0), _toward(h, 272.0, 0.5) if C > 3 else 272.0)
+
+
 def ambient_hue(p) -> float:
     sl = dc.dstate(p).get("key_light") or {}
     return float(sl.get("amb", AMBIENT_HUE["day"]))
@@ -1318,7 +1328,8 @@ def do_cel_shade(ctx, who: str = "all"):
             shade_parts[rn][0][...] |= m            # the far leg: in shadow as one shape
             continue
         if rn not in shade_parts:
-            shade_parts[rn] = (np.zeros_like(m), np.zeros_like(m), tuple(t["rgb"]))
+            shade_parts[rn] = (np.zeros_like(m), np.zeros_like(m),
+                               hair_base(tuple(t["rgb"])) if t["mat"] == "hair" else tuple(t["rgb"]))
         if t["mat"] == "skin":
             skin_regions.add(rn)
         sm, dm, _ = shade_parts[rn]
@@ -1605,7 +1616,7 @@ def _hair_bands(p, mp: dict, subjects: List[str], lv) -> list:
         band = np.isin(cl, [i for i in range(1, nlab) if st[i, cv2.CC_STAT_AREA] >= (0.006 * max(p.W, p.H)) ** 2])
         if band.sum() < 10:
             continue
-        hairc = tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair"))
+        hairc = hair_base(tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair")))
         ring = dc.light_of(hairc, 1.0)
         if dc.lum(hairc) < 40:          # dark hair: the hair's own hue, clearly lighter, a touch cool (not grey)
             L, C, h = dc.rgb_to_lch(hairc)
@@ -1703,7 +1714,7 @@ def _hair_underlayer(p, mp: dict, subjects: List[str]) -> list:
         m = S2.clean_shape(m, 0.004 * max(p.W, p.H), (0.01 * max(p.W, p.H)) ** 2)
         if m.sum() < 10:
             continue
-        hairc = tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair"))
+        hairc = hair_base(tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair")))
         # the under-layer: the hair's shadow tone toward the scene's ambient, a step deeper; dark hair stays a
         # deep coloured tone (never a black hole under the hair)
         col = _cel_shadow(hairc, 1.25, ambient_hue(p))
@@ -1846,6 +1857,8 @@ def flat_drawn(ctx, rep) -> None:
             rgb = swatch(p, clean_name(rn))
         except Exception:  # noqa: BLE001
             pass
+        if tb[ks[0]]["mat"] == "hair":
+            rgb = hair_base(rgb)
         ops.append(Fill(mask_rle=mask_to_rle(cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0),
                         color=tuple(int(c) for c in rgb), feather=0.8))
         masks[clean_name(rn)] = m
