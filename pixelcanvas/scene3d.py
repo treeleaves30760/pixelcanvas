@@ -102,6 +102,7 @@ class Kit:
         self.anchors: List[dict] = []                         # things to sit / stand / lean on: pose --on <name>
         self.item: Optional[str] = None                       # the piece of furniture the next boxes belong to
         self.scatter: List[dict] = []                         # small things strewn on the ground (flowers, tufts)
+        self.tex: Dict[str, tuple] = {}                       # region -> surface paint (SURFACE_TEX overrides)
 
     def anchor(self, name: str, kind: str, pos, size, rot: float = 0.0) -> None:
         """A kit surface a figure can use (``pose girl --on ledge``): a block that the kit itself draws."""
@@ -183,6 +184,7 @@ def kit_corridor(k: Kit) -> None:
     k.face([[xl, 0, D], [xr, 0, D], [xr, wh, D], [xl, wh, D]], trim, "wainscot", 0)
     # floor boards converging to the vanishing point, staggered end joints
     nb = max(6, int(round(W / 0.2)))
+    k.tex["floor"] = ("wood", W / nb, xl)
     xs = np.linspace(xl, xr, nb + 1)[1:-1]
     for i, x in enumerate(xs):
         k.line([x, 0, z0], [x, 0, D], 1, 0.7)
@@ -301,6 +303,7 @@ def kit_room(k: Kit, classroom: bool = False, bedroom: bool = False) -> None:
     z0 = 0.3
     wall, floor = k.col("wall"), k.col("floor")
     k.face([[xl, 0, z0], [xr, 0, z0], [xr, 0, D], [xl, 0, D]], floor, "floor", 0)
+    k.tex["floor"] = ("wood", 0.3, xl)
     k.face([[xl, Hc, z0], [xl, Hc, D], [xr, Hc, D], [xr, Hc, z0]], k.col("ceiling"), "ceiling", 0)
     for x, nx in ((xl, 1), (xr, -1)):
         k.face([[x, 0, z0], [x, Hc, z0], [x, Hc, D], [x, 0, D]], wall, "wall", 0)["normal"] = np.array([nx, 0, 0.0])
@@ -344,34 +347,70 @@ def kit_room(k: Kit, classroom: bool = False, bedroom: bool = False) -> None:
         k.box(sx - bw / 2, 0.86, D - 0.12, sx + bw / 2, 0.9, D - 0.02, k.col("trim"), "blackboard", 2)
         # rows of desks in the back half of the room
         dk = k.col("desk")
-        for z in np.arange(max(2.6, D * 0.45), D - 1.2, 1.3):
+        rng_d = np.random.default_rng(int(o.get("seed") or 23))
+        for z in np.arange(max(2.6, D * 0.45), D - 2.0, 1.3):
             for x in np.arange(xl + 1.0, xr - 0.9, 1.4):
                 if abs(x - sx) < 0.5 and z < D * 0.6:
                     continue
-                _desk(k, x, z, dk)
-                _chair(k, x, z - 0.42, dk)
+                # rows kept, but no two desks alike: a few cm off the grid, turned a few degrees
+                xj, zj = x + float(rng_d.uniform(-0.06, 0.06)), z + float(rng_d.uniform(-0.06, 0.06))
+                _desk(k, xj, zj, dk, rng_d, float(rng_d.uniform(-0.06, 0.06)))
+                # the chair pulled out a little or a lot, turned
+                pull = float(rng_d.choice([0.0, 0.05, 0.12, 0.22]))
+                _chair(k, xj + float(rng_d.uniform(-0.05, 0.05)), zj - 0.42 - pull, dk,
+                       float(rng_d.uniform(-0.25, 0.25)) * (1.0 if pull > 0.04 else 0.3))
         k.item = None
         # chalk on the board: a title line, a few written lines, a date column at the right
         chalk = (236, 240, 232)
         zb = D - 0.03
         bx0 = sx - bw / 2
         rng = np.random.default_rng(14)
-        for row, (y_, ln) in enumerate(((2.0, 0.42), (1.78, 0.55), (1.62, 0.5), (1.46, 0.36), (1.3, 0.47))):
+        def glyph(gx, gy, sz, lw_=0.5, col_=chalk):
+            # one hand-written character: two to four short connected strokes in a small cell
+            pts = [(gx + float(rng.uniform(0, sz)), gy + float(rng.uniform(0, sz)))]
+            for _ in range(int(rng.integers(2, 5))):
+                if rng.random() < 0.3:                         # a pen lift: a separate stroke
+                    pts = [(gx + float(rng.uniform(0, sz)), gy + float(rng.uniform(0, sz)))]
+                q_ = (gx + float(rng.uniform(0, sz)), gy + float(rng.uniform(0, sz)))
+                if rng.random() < 0.5:                         # mostly horizontal / vertical, like kana and kanji
+                    q_ = (q_[0], pts[-1][1]) if rng.random() < 0.5 else (pts[-1][0], q_[1])
+                k.line([pts[-1][0], pts[-1][1], zb], [q_[0], q_[1], zb], 2, lw_, rgb=col_)
+                pts.append(q_)
+        for row, (y_, ln) in enumerate(((1.98, 0.42), (1.76, 0.6), (1.6, 0.52), (1.44, 0.34), (1.28, 0.5))):
             x_ = bx0 + 0.25 + (0.0 if row == 0 else 0.12)
+            sz = 0.11 if row == 0 else 0.085
             while x_ < bx0 + 0.25 + ln * bw * 0.75:
-                w_ = float(rng.uniform(0.05, 0.16))
-                k.line([x_, y_, zb], [x_ + w_, y_ + float(rng.uniform(-0.012, 0.012)), zb], 2, 0.55, rgb=chalk)
-                x_ += w_ + float(rng.uniform(0.03, 0.06))
-        for y_ in np.arange(2.05, 1.2, -0.16):                 # the vertical date / duty column
-            k.line([bx0 + bw - 0.22, y_, zb], [bx0 + bw - 0.22, y_ - 0.09, zb], 2, 0.55, rgb=chalk)
+                glyph(x_, y_, sz, 0.95 if row == 0 else 0.8)
+                x_ += sz * float(rng.uniform(1.15, 1.45)) + (0.06 if rng.random() < 0.15 else 0.0)
+        # a circled word and an underline in yellow chalk
+        yc_ = (236, 214, 110)
+        k.line([bx0 + 0.3, 1.94, zb], [bx0 + 0.25 + 0.42 * bw * 0.7, 1.935, zb], 2, 0.5, rgb=yc_)
+        for y_ in np.arange(2.02, 1.25, -0.11):              # the vertical date / duty column
+            glyph(bx0 + bw - 0.26, y_ - 0.08, 0.075, 0.75)
         k.line([bx0 + bw - 0.4, 2.12, zb], [bx0 + bw - 0.4, 1.0, zb], 2, 0.4, rgb=chalk)
+        # a chalk tray with a few sticks and an eraser
+        for i_ in range(3):
+            cx_ = bx0 + 0.6 + 0.12 * i_
+            k.box(cx_, 0.9, D - 0.1, cx_ + 0.08, 0.915, D - 0.085, [(240, 240, 236), (236, 214, 110),
+                                                                   (230, 130, 130)][i_], "blackboard", 3, 0.3)
+        k.box(bx0 + bw - 0.7, 0.9, D - 0.11, bx0 + bw - 0.5, 0.94, D - 0.05, (60, 60, 80), "blackboard", 3, 0.4)
         # a clock above the board, a teacher's lectern before it
         cyc = 2.55
         ring = [[sx + 0.16 * math.cos(t), cyc + 0.16 * math.sin(t), D - 0.02] for t in np.linspace(0, 6.28, 20)[:-1]]
         k.face(ring, (246, 244, 236), "clock", 2, lw=0.8)["normal"] = np.array([0, 0, -1.0])
         k.line([sx, cyc, D - 0.03], [sx, cyc + 0.11, D - 0.03], 3, 0.6)
         k.line([sx, cyc, D - 0.03], [sx + 0.07, cyc - 0.04, D - 0.03], 3, 0.6)
-        k.box(sx - 0.45, 0, D - 1.3, sx + 0.45, 1.05, D - 0.85, _mix(dk, (0, 0, 0), 0.15), "lectern", 3, 0.9)
+        # the teacher's dais along the front wall, the teacher's desk on it (both stand on the floor plane)
+        dh_ = 0.2
+        k.box(sx - bw / 2 - 0.6, 0, D - 1.25, sx + bw / 2 + 0.6, dh_, D - 0.01, _mix(k.col("floor"), (0, 0, 0), 0.12),
+              "dais", 2, 0.8)
+        k.item = "lectern"
+        lc = _mix(dk, (0, 0, 0), 0.18)
+        k.box(sx - 0.5, dh_, D - 1.05, sx + 0.5, dh_ + 0.95, D - 0.7, lc, "lectern", 3, 0.8)
+        k.box(sx - 0.56, dh_ + 0.95, D - 1.1, sx + 0.56, dh_ + 1.0, D - 0.62, _mix(dk, (255, 255, 255), 0.05),
+              "lectern", 3, 0.8)
+        k.box(sx + 0.12, dh_ + 1.0, D - 1.0, sx + 0.36, dh_ + 1.03, D - 0.8, (236, 232, 220), "lectern", 4, 0.5)
+        k.item = None
         # notices pinned on the right wall
         for i, zz in enumerate(np.arange(D * 0.35, D - 1.0, 0.9)):
             c_ = [(250, 246, 236), (236, 244, 250), (250, 236, 226)][i % 3]
@@ -530,9 +569,30 @@ def kit_cliff(k: Kit) -> None:
     k.clouds = [(300, 0.4, 1.0), (760, 0.55, 1.3)]
 
 
-def _desk(k: Kit, x: float, z: float, rgb) -> None:
+def _turn_since(k: Kit, nf: int, nl: int, cx: float, cz: float, ang: float) -> None:
+    """Turn the faces and lines added since (``nf``, ``nl``) about the vertical axis through (cx, cz)."""
+    if abs(ang) < 1e-6:
+        return
+    c, s_ = math.cos(ang), math.sin(ang)
+    R = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
+    o = np.array([cx, 0.0, cz])
+    for f in k.faces[nf:]:
+        f["P"] = (f["P"] - o) @ R.T + o
+        if f.get("normal") is not None:
+            f["normal"] = f["normal"] @ R.T
+    for ln in k.lines[nl:]:
+        ln["a"] = (ln["a"] - o) @ R.T + o
+        ln["b"] = (ln["b"] - o) @ R.T + o
+
+
+def _desk(k: Kit, x: float, z: float, rgb, rng=None, ang: float = 0.0) -> None:
+    """A school desk on its four legs on the floor: a wooden top and a book shelf under it; with ``rng`` its wood
+    a shade different and sometimes a book, a pencil case or a bag on it."""
+    nf, nl = len(k.faces), len(k.lines)
     k.item = f"desk {x:.2f} {z:.2f}"
     w, d, h, t = 0.65, 0.48, 0.72, 0.04
+    if rng is not None:
+        rgb = np.asarray(rgb, float) * float(rng.uniform(0.92, 1.06))
     leg = _mix(k.col("pole"), (255, 255, 255), 0.2)
     for lx in (x - w / 2 + 0.03, x + w / 2 - 0.06):
         k.box(lx, 0, z + d - 0.06, lx + 0.03, h - t, z + d - 0.03, leg, "desk", 3, 0.6)
@@ -540,10 +600,30 @@ def _desk(k: Kit, x: float, z: float, rgb) -> None:
     k.box(x - w / 2, h - t, z, x + w / 2, h, z + d, rgb, "desk", 3, 0.8)
     k.box(x - w / 2 + 0.04, h - 0.22, z + 0.04, x + w / 2 - 0.04, h - t, z + d - 0.04, _mix(rgb, (0, 0, 0), 0.35),
           "desk", 3, 0.6)
+    if rng is not None:
+        u = float(rng.random())
+        if u < 0.35:                                     # a closed book lying a little askew
+            bc = _rgb(["#c85a4a", "#4a78b0", "#e8c060", "#5a9a6a", "#f0ece0"][int(rng.integers(0, 5))])
+            bx, bz = x + float(rng.uniform(-0.15, 0.1)), z + float(rng.uniform(0.08, 0.2))
+            n2, l2 = len(k.faces), len(k.lines)
+            k.box(bx, h, bz, bx + 0.21, h + 0.025, bz + 0.15, bc, "desk", 4, 0.5)
+            _turn_since(k, n2, l2, bx + 0.1, bz + 0.07, float(rng.uniform(-0.5, 0.5)))
+        elif u < 0.5:                                    # a pencil case
+            bx, bz = x + float(rng.uniform(-0.2, 0.05)), z + float(rng.uniform(0.1, 0.3))
+            k.box(bx, h, bz, bx + 0.19, h + 0.045, bz + 0.06, _rgb(["#7a5ac8", "#e07a90", "#4aa0a0"][
+                int(rng.integers(0, 3))]), "desk", 4, 0.5)
+        elif u < 0.65:                                   # a school bag hung on the desk's side hook
+            side = -1 if rng.random() < 0.5 else 1
+            bx = x + side * (w / 2 + 0.005)
+            k.box(min(bx, bx + side * 0.1), 0.25, z + 0.12, max(bx, bx + side * 0.1), 0.6, z + 0.38,
+                  _rgb(["#2a2c38", "#5a3a2a", "#3a4a6a"][int(rng.integers(0, 3))]), "desk", 4, 0.6)
+    k.item = f"desk {x:.2f} {z:.2f}"
+    _turn_since(k, nf, nl, x, z + d / 2, ang)
 
 
-def _chair(k: Kit, x: float, z: float, rgb) -> None:
+def _chair(k: Kit, x: float, z: float, rgb, ang: float = 0.0) -> None:
     """A school chair on the camera's side of its desk: a wooden seat and back on a steel frame."""
+    nf, nl = len(k.faces), len(k.lines)
     k.item = f"chair {x:.2f} {z:.2f}"
     leg = _mix(k.col("pole"), (255, 255, 255), 0.2)
     w, d, h = 0.4, 0.38, 0.42
@@ -555,6 +635,7 @@ def _chair(k: Kit, x: float, z: float, rgb) -> None:
     for lx in (x - w / 2 + 0.02, x + w / 2 - 0.045):
         k.box(lx, h, zb, lx + 0.025, h + 0.42, zb + 0.025, leg, "chair", 3, 0.5)
     k.box(x - w / 2, h + 0.24, zb - 0.01, x + w / 2, h + 0.42, zb + 0.02, rgb, "chair", 3, 0.7)
+    _turn_since(k, nf, nl, x, z, ang)
 
 
 def _sky_ground(k: Kit, ground_key: str = "ground") -> None:
@@ -777,6 +858,7 @@ def kit_rooftop(k: Kit) -> None:
     sx = float(o.get("shift") or 0.0)
     k.ground = None
     k.face([[sx - W, 0, 0.3], [sx + W, 0, 0.3], [sx + W, 0, D], [sx - W, 0, D]], k.col("concrete"), "floor", 0)
+    k.tex["floor"] = ("concrete",)
     for z in np.arange(1.5, D, 1.5):
         k.line([sx - W, 0, z], [sx + W, 0, z], 1, 0.35)
     for x in np.arange(sx - W, sx + W, 1.5):
@@ -787,10 +869,20 @@ def kit_rooftop(k: Kit) -> None:
     k.box(sx - W, lh, D - 0.03, sx + W, lh + 0.05, D + ld + 0.03, _mix(k.col("concrete"), (255, 255, 255), 0.12),
           "parapet", 2, 0.8)                                       # the coping on top
     k.anchor("ledge", "box", [sx, 0.0, D - 0.03], [2 * W, ld + 0.06, lh + 0.05])
-    for x in np.arange(sx - W + 1.8, sx + W, 1.8):              # the wall's panel joints and a drip line
-        k.line([x, 0.02, D - 0.002], [x, lh - 0.02, D - 0.002], 2, 0.45)
-    if lh > 0.5:
-        k.line([sx - W, lh - 0.08, D - 0.002], [sx + W, lh - 0.08, D - 0.002], 2, 0.35)
+    # the parapet's cast concrete: the shadow under the coping's lip, panel joints, rows of form-tie holes
+    pc = _mix(k.col("concrete"), (0, 0, 0), 0.1)
+    k.face([[sx - W, lh - 0.05, D - 0.003], [sx + W, lh - 0.05, D - 0.003], [sx + W, lh, D - 0.003],
+            [sx - W, lh, D - 0.003]], _mix(pc, (40, 30, 50), 0.22), "parapet", 2, outline=False)["normal"] =         np.array([0, 0, -1.0])
+    for x in np.arange(sx - W + 0.9, sx + W, 0.9):
+        k.line([x, 0.02, D - 0.002], [x, lh - 0.06, D - 0.002], 2, 0.3 if round(x / 0.9) % 2 else 0.45,
+               rgb=_mix(pc, (0, 0, 0), 0.35))
+    hc = _mix(pc, (30, 26, 34), 0.35)
+    for x in np.arange(sx - W + 0.225, sx + W, 0.45):
+        for y in ([0.25, 0.65] if lh > 0.5 else [lh / 2]):
+            if y < lh - 0.1:
+                r_ = 0.008
+                k.face([[x + r_ * math.cos(t_), y + r_ * math.sin(t_), D - 0.004] for t_ in np.linspace(0, 6.28, 9)[:-1]],
+                       hc, "parapet", 3, outline=False)["normal"] = np.array([0, 0, -1.0])
     k.far.append({"kind": "city-below"})
     fc = k.col("fence") if str(o.get("fence") or "").lower() != "none" else None
     fh = 2.0
@@ -894,6 +986,101 @@ def _build_kit(kit: str, opts: dict) -> Kit:
     return k
 
 
+# ============================================================================================ painted surfaces
+
+_GRID = np.random.default_rng(1234).random((256, 256)).astype(np.float32)
+# the paint of each kind of surface by region name; a kit can override per region (Kit.tex)
+SURFACE_TEX = {
+    "floor": ("wood",), "wainscot": ("plaster",), "wall": ("plaster",), "back-wall": ("plaster",),
+    "end-wall": ("plaster",), "ceiling": ("plaster",), "door": ("plaster",), "blackboard": ("board",),
+    "desk": ("grain",), "lectern": ("grain",), "dais": ("grain",), "chair": ("grain",), "bench": ("grain",),
+    "concrete": ("concrete",), "parapet": ("concrete",), "pavement": ("concrete",), "platform": ("concrete",),
+    "far-platform": ("concrete",), "stairs": ("concrete",), "road": ("asphalt",), "track-bed": ("asphalt",),
+    "building": ("plaster",), "ground": ("mottle",), "path": ("concrete",), "sand": ("mottle",),
+    "rock": ("concrete",), "ledge": ("concrete",), "pillar": ("plaster",), "roof": ("plaster",),
+}
+
+
+def _wn(u, v) -> np.ndarray:
+    """Value noise 0..1 at world-anchored coordinates (any shape): one bilinear lookup into a wrapped grid."""
+    u = np.asarray(u, np.float32).ravel()
+    v = np.asarray(v, np.float32).ravel()
+    n = len(u)
+    if n == 0:
+        return np.zeros(0, np.float32)
+    cols = 4096
+    rows = (n + cols - 1) // cols
+    pad = rows * cols - n
+    mu = np.concatenate([np.mod(u, 256.0), np.zeros(pad, np.float32)]).reshape(rows, cols)
+    mv = np.concatenate([np.mod(v, 256.0), np.zeros(pad, np.float32)]).reshape(rows, cols)
+    out = cv2.remap(_GRID, mu, mv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    return out.ravel()[:n]
+
+
+def _fbm(u, v, octaves: int = 3) -> np.ndarray:
+    tot, amp, out = 0.0, 1.0, 0.0
+    for i in range(octaves):
+        out = out + amp * _wn(u * (2 ** i) + 17.3 * i, v * (2 ** i) + 5.1 * i)
+        tot += amp
+        amp *= 0.5
+    return out / tot
+
+
+def _surface_factor(kind: tuple, P: np.ndarray, nrm: np.ndarray, z: np.ndarray):
+    """(multiplier on the colour, how far toward a lighter wash) of the pixels of one surface at world points ``P``:
+    wood boards with their own tones and grain, plaster with a soft unevenness and a darker foot, concrete with
+    stains and speckle, a chalkboard with erased chalk dust. Subtle: a background is painted, not noisy."""
+    x, y, zz = P[:, 0], P[:, 1], P[:, 2]
+    t = kind[0]
+    fade = np.clip(1.3 - z / 30.0, 0.35, 1.0).astype(np.float32)     # far surfaces even out (no shimmer)
+    wash = np.zeros(len(x), np.float32)
+    horiz = abs(float(nrm[1])) > 0.7
+    a = x if abs(float(nrm[2])) > 0.7 else zz                         # the coordinate along a vertical face
+    if t == "wood" and horiz:
+        bw = float(kind[1]) if len(kind) > 1 else 0.3
+        x0 = float(kind[2]) if len(kind) > 2 else 0.0
+        bi = np.floor((x - x0) / bw).astype(np.int64)
+        tb = _GRID[bi % 256, 17]
+        zo = _GRID[bi % 256, 33] * 1.8
+        seg = np.floor((zz + zo) / 1.8).astype(np.int64)
+        ts = _GRID[(bi * 31 + seg) % 256, (seg * 7 + 3) % 256]
+        grain = _fbm((x - x0) / bw * 9.0, zz * 1.2, 2)
+        f = 1 + 0.11 * (tb - 0.5) + 0.07 * (ts - 0.5) + 0.07 * (grain - 0.5) * fade
+        f = f + 0.04 * (_fbm(x * 0.35, zz * 0.35, 2) - 0.5)            # wear and light over the whole floor
+    elif t == "grain":
+        if horiz:
+            g = _fbm(x * 3.0, zz * 40.0, 2)
+        else:
+            g = _fbm(a * 3.0, y * 30.0, 2)
+        f = 1 + 0.06 * (g - 0.5) * fade
+    elif t == "plaster":
+        f = 1 + 0.045 * (_fbm(a * 0.9, y * 0.9 + 3.0, 3) - 0.5)
+        if not horiz:
+            f = f - 0.07 * np.exp(-np.maximum(y, 0) / 0.22)                # a darker foot where the wall meets the floor
+            f = f + 0.035 * np.clip((y - 1.0) / 2.0, 0, 1)                 # lighter higher up, toward the light
+    elif t == "concrete":
+        if horiz:
+            f = 1 + 0.07 * (_fbm(x * 0.6, zz * 0.6, 3) - 0.5) + 0.06 * (_wn(x * 28.0, zz * 28.0) - 0.5) * fade
+            stain = np.clip((_fbm(x * 0.25 + 40, zz * 0.25, 2) - 0.6) * 4, 0, 1)
+            f = f - 0.06 * stain
+        else:
+            f = 1 + 0.06 * (_fbm(a * 0.8, y * 0.8, 3) - 0.5) + 0.05 * (_wn(a * 30.0, y * 30.0) - 0.5) * fade
+            drip = np.clip((_fbm(a * 9.0, y * 0.3 + 9, 2) - 0.52) * 3.5, 0, 1)   # rain streaks down the face
+            f = f - 0.1 * drip
+    elif t == "asphalt":
+        f = 1 + 0.05 * (_fbm(x * 0.4, zz * 0.4, 3) - 0.5) + 0.07 * (_wn(x * 40.0, zz * 40.0) - 0.5) * fade
+    elif t == "board":
+        dust = np.clip((_fbm(a * 1.1, y * 2.2, 3) - 0.42) * 2.2, 0, 1)
+        swipe = np.clip((_fbm(a * 0.5, y * 9.0, 2) - 0.5) * 3, 0, 1)
+        wash = (0.09 * dust + 0.06 * swipe).astype(np.float32)
+        f = 1 + 0.04 * (_fbm(a * 3, y * 3, 2) - 0.5)
+    elif t == "mottle":
+        f = 1 + 0.06 * (_fbm(x * 0.3, zz * 0.3, 3) - 0.5)
+    else:
+        f = np.ones(len(x), np.float32)
+    return np.asarray(f, np.float32), wash
+
+
 # ============================================================================================ drawing
 
 def _clip_near(P: np.ndarray, cam, near: float = 0.25) -> np.ndarray:
@@ -942,6 +1129,8 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
     img = np.zeros((Hs, Ws, 3), np.float32)
     depth = np.full((Hs, Ws), 1e4, np.float32)
     rid = np.full((Hs, Ws), -1, np.int16)
+    fidx = np.full((Hs, Ws), -1, np.int32)            # the face that painted each pixel
+    drawn: List[tuple] = []
     regions: List[str] = []
 
     def reg(name: str) -> int:
@@ -966,13 +1155,21 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
         sky = (np.asarray(sky_top, float)[None, None, :] * (1 - t[..., None]) +
                np.asarray(sky_hor, float)[None, None, :] * t[..., None])
         img[:] = np.broadcast_to(sky, img.shape)
+        # the horizon glow: a brighter band of air just above the horizon, strongest toward the light's side
+        xg = (uu / float(Ws)) if light_left else (1.0 - uu / float(Ws))
+        d_h = np.clip((hz - vv) / (0.22 * float(Hs)), 0, None)
+        glow_k = np.exp(-d_h ** 2) * (0.55 + 0.45 * (1 - xg)) * (0.2 if night else 0.4)
+        glow_c = np.asarray(_mix(sky_hor, (90, 96, 130) if night else (255, 238, 200), 0.55), np.float32)
+        img[:] = img * (1 - glow_k[..., None]) + glow_c[None, None, :] * glow_k[..., None]
+        # painted, not filled: a faint large-scale unevenness in the sky
+        img *= (1.0 + 0.016 * (_noise(Hs, Ws, 0.25 * S, np.random.default_rng(3), 2) - 0.5))[..., None]
         rid[:] = reg("sky")
         if night:
             rng = np.random.default_rng(5)
             for _ in range(int(0.00004 * Ws * Hs)):
                 x, y = int(rng.uniform(0, Ws)), int(rng.uniform(0, max(1, hz * 0.8)))
                 cv2.circle(img, (x, y), max(1, int(S * 0.0009)), (230, 230, 210), -1, cv2.LINE_AA)
-        _clouds(kit, img, rid, reg("cloud"), cs, hz, sky_hor, night)
+        _clouds(kit, img, rid, reg("cloud"), cs, hz, sky_hor, night, sky_top, light_left)
         _far(kit, img, rid, reg, cs, hz, haze, tint)
     if kit.underwater:
         sea = np.asarray(kit.col("sea"), np.float32)
@@ -1054,7 +1251,7 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
         Q = cs.to_cam(np.array([ln["a"], ln["b"]]))
         items.append((ln["order"], -float(Q[:, 2].mean()), "l", ln))
     items.sort(key=lambda t: (t[0], t[1]))
-    lw0 = 0.0021 * S
+    lw0 = 0.0017 * S                                   # thin background lines: the figures keep the weight
     ink = np.asarray(_rgb(o.get("line") or DEFAULTS["line"]), float)
     strokes = []                                       # face outlines: drawn after their face
     glows = []
@@ -1143,10 +1340,16 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
         img[mb] = c
         depth[mb] = t
         rid[mb] = reg(f["region"])
+        if not f["emit"] and not f.get("sheen"):
+            fidx[mb] = len(drawn)
+            drawn.append((f, nrm))
         if f["outline"]:
             strokes.append(None)
+            # hue-matched: the line is the surface's own colour darkened, a little toward the ink
+            oink = _mix(_mix(np.asarray(col, float), (0, 0, 0), 0.5), ink, 0.3)
             for i in range(len(P)):
-                draw_seg(P[i], P[(i + 1) % len(P)], f["lw"] * (0.8 if f["emit"] else 1.0), ink)
+                draw_seg(P[i], P[(i + 1) % len(P)], f["lw"] * (0.8 if f["emit"] else 1.0), oink)
+    _paint_surfaces(kit, img, fidx, drawn, depth, cs, rays)
     for mb, col, k_g in glows:
         a_ = cv2.GaussianBlur(mb.astype(np.float32), (0, 0), 0.006 * S)[..., None] * k_g
         img[:] = img * (1 - a_) + col[None, None, :] * a_
@@ -1217,6 +1420,41 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
     return out, masks, np.clip(light, 0, 1)
 
 
+def _paint_surfaces(kit: Kit, img, fidx, drawn, depth, cs, rays) -> None:
+    """Paint texture into the flat surfaces, anchored in the world (it stays put in perspective): see
+    ``_surface_factor``."""
+    if not drawn:
+        return
+    flat = fidx.ravel()
+    idx = np.nonzero(flat >= 0)[0]
+    if not len(idx):
+        return
+    order = np.argsort(flat[idx], kind="stable")
+    idx = idx[order]
+    fi = flat[idx]
+    cuts = np.nonzero(np.diff(fi))[0] + 1
+    imgf = img.reshape(-1, 3)
+    raysf = rays.reshape(-1, 3)
+    depf = depth.ravel()
+    groups = {}
+    for part in np.split(idx, cuts):
+        f, nrm = drawn[int(flat[part[0]])]
+        kind = kit.tex.get(f["region"]) or SURFACE_TEX.get(f["region"])
+        if kind is None:
+            continue
+        key = (kind, tuple(np.round(nrm, 3)))
+        groups.setdefault(key, (kind, nrm, []))[2].append(part)
+    for kind, nrm, parts in groups.values():
+        pix = np.concatenate(parts)
+        z = depf[pix]
+        P = cs.C[None, :].astype(np.float32) + raysf[pix] * z[:, None]
+        fac, wash = _surface_factor(kind, P, nrm, z)
+        c = imgf[pix] * fac[:, None]
+        if wash.any():
+            c = c * (1 - wash[:, None]) + 245.0 * wash[:, None]
+        imgf[pix] = c
+
+
 def _scatter(kit: Kit, img, depth, cs, hz: float, haze, mult, haze_w: float, indoor: bool) -> None:
     """Small things strewn on the ground, drawn far to near in the camera's perspective: flower clusters (five
     round petals round a light centre on a stem), grass tufts (three short blades), pebbles. They shrink with
@@ -1273,23 +1511,71 @@ def _scatter(kit: Kit, img, depth, cs, hz: float, haze, mult, haze_w: float, ind
                 if r >= 0.6:
                     cv2.circle(img, (int(u), int(v - r)), max(1, int(round(r))), ct, -1, cv2.LINE_AA)
                 continue
-            stem = tuple(float(t) for t in np.asarray((70, 120, 60), float) * mult)
-            cv2.line(img, (int(u), int(v)), (int(u), int(v - 2.2 * r)), stem, max(1, int(0.22 * r)), cv2.LINE_AA)
+            stem_c = np.asarray((70, 120, 60), float) * mult
+            stem = tuple(float(t) for t in stem_c)
+            sh = 4                                           # sub-pixel shapes: crisp edges at any size
+            F = float(1 << sh)
+
+            def P_(x_, y_):
+                return (int(round(x_ * F)), int(round(y_ * F)))
+            cv2.line(img, P_(u, v), P_(u + 0.15 * r * math.sin(ph), v - 2.2 * r), stem, max(1, int(0.2 * r)),
+                     cv2.LINE_AA, sh)
             cy_ = v - 2.4 * r
+            cx_ = u + 0.15 * r * math.sin(ph)
+            if r >= 5:
+                # a near flower, painted: a leaf on the stem, petals as rounded blades round the centre, lit from
+                # the upper left, a thin outline of the petal's own colour darkened
+                leaf = tuple(float(t) for t in _mix(stem_c, (40, 90, 40), 0.3))
+                sd = 1 if math.sin(ph * 3) > 0 else -1
+                cv2.ellipse(img, P_(u + sd * 0.45 * r, v - 1.1 * r), (int(0.5 * r * F), int(0.16 * r * F)),
+                            -sd * 35, 0, 360, leaf, -1, cv2.LINE_AA, sh)
+                n_p = 5 if (ph % 1.0) < 0.6 else 6
+                lc = tuple(float(t) for t in _mix(c, (70, 30, 50), 0.45))
+                for j in range(n_p):
+                    a = ph + j * 2 * math.pi / n_p
+                    ca, sa = math.cos(a), math.sin(a)
+                    pcx, pcy = cx_ + 0.62 * r * ca, cy_ + 0.42 * r * sa
+                    lit = 1.0 - 0.18 * max(0.0, 0.7 * ca + 0.7 * sa)     # petals away from the light a shade darker
+                    pc = tuple(float(t) for t in np.asarray(c, float) * lit)
+                    ang_d = math.degrees(math.atan2(0.42 * sa, 0.62 * ca))
+                    cv2.ellipse(img, P_(pcx, pcy), (int(0.6 * r * F), int(0.34 * r * F)), ang_d, 0, 360, lc,
+                                -1, cv2.LINE_AA, sh)
+                    cv2.ellipse(img, P_(pcx, pcy), (int(max(0.5, 0.6 * r - 1.0) * F), int(max(0.5, 0.34 * r - 1.0) * F)),
+                                ang_d, 0, 360, pc, -1, cv2.LINE_AA, sh)
+                cen = tuple(float(t) for t in np.asarray((250, 214, 90), float) * mult)
+                cv2.circle(img, P_(cx_, cy_), int(0.3 * r * F), tuple(float(t) for t in _mix(cen, (120, 70, 20), 0.4)),
+                           -1, cv2.LINE_AA, sh)
+                cv2.circle(img, P_(cx_ - 0.06 * r, cy_ - 0.06 * r), int(0.22 * r * F), cen, -1, cv2.LINE_AA, sh)
+                continue
             for j in range(5):
                 a = ph + j * 2 * math.pi / 5
-                cv2.circle(img, (int(u + 0.7 * r * math.cos(a)), int(cy_ + 0.45 * r * math.sin(a))),
-                           max(1, int(0.62 * r)), ct, -1, cv2.LINE_AA)
+                cv2.circle(img, P_(cx_ + 0.7 * r * math.cos(a), cy_ + 0.45 * r * math.sin(a)),
+                           max(1, int(0.62 * r * F)), ct, -1, cv2.LINE_AA, sh)
             shade = tuple(float(t) for t in _mix(c, (60, 40, 90), 0.2))
-            cv2.ellipse(img, (int(u), int(cy_ + 0.2 * r)), (max(1, int(0.95 * r)), max(1, int(0.35 * r))), 0, 0, 180,
-                        shade, -1, cv2.LINE_AA)
+            cv2.ellipse(img, P_(cx_, cy_ + 0.2 * r), (max(1, int(0.95 * r * F)), max(1, int(0.35 * r * F))), 0, 0,
+                        180, shade, -1, cv2.LINE_AA, sh)
             cen = tuple(float(t) for t in np.asarray((250, 214, 90), float) * mult)
-            cv2.circle(img, (int(u), int(cy_)), max(1, int(0.32 * r)), cen, -1, cv2.LINE_AA)
+            cv2.circle(img, P_(cx_, cy_), max(1, int(0.32 * r * F)), cen, -1, cv2.LINE_AA, sh)
         elif kind == "tuft":
             h = sc.get("size", 0.12) * kf * px
             if h < 1.5:
                 continue
             w = max(1, int(round(0.07 * h)))
+            if h >= 12:
+                # a near tuft: tapered, curving blades (filled, pointed), the back ones darker
+                F = 16.0
+                for j, dx in enumerate((-0.4, -0.15, 0.05, 0.25, 0.45)):
+                    bend = 0.35 * h * math.sin(ph * (j + 1.3))
+                    hj = h * (0.65 + 0.35 * abs(math.sin(ph + 2.1 * j)))
+                    bx = u + dx * 0.35 * h
+                    bw_ = 0.06 * h
+                    mid = (bx + 0.45 * bend, v - 0.55 * hj)
+                    tip = (bx + bend, v - hj)
+                    poly = np.array([[bx - bw_, v], [mid[0] - 0.6 * bw_, mid[1]], tip, [mid[0] + 0.6 * bw_, mid[1]],
+                                     [bx + bw_, v]]) * F
+                    cj = tuple(float(t) for t in np.asarray(c, float) * (0.85 if j % 2 else 1.0))
+                    cv2.fillPoly(img, [np.round(poly).astype(np.int32)], cj, cv2.LINE_AA, 4)
+                continue
             for j, dx in enumerate((-0.35, 0.0, 0.3)):
                 tip = (int(u + dx * h + 0.25 * h * math.sin(ph + j)), int(v - h * (0.7 + 0.3 * ((j + 1) % 2))))
                 cv2.line(img, (int(u + dx * 0.3 * h), int(v)), tip, ct, w, cv2.LINE_AA)
@@ -1361,76 +1647,170 @@ def _weather(kit: Kit, img, rid, regions, S: float, hz: float) -> None:
             img[g] = img[g] * 0.25 + np.array([240, 242, 248], np.float32) * 0.75
 
 
-def _clouds(kit: Kit, img, rid, rk: int, cs, hz: float, sky_hor, night: bool) -> None:
-    """Sculpted anime clouds: each one its own cluster of puffs (big ones in the middle, small ones at the sides,
-    a few on top, a wisp or two beside), a flat base; cel shaded in hard tones from the light (upper left): a
-    bright lit face, a shadow shape on the puffs' lower right, a bluish base band, a thin lit rim on top. No
-    outline, no blur."""
+def _noise(h: int, w: int, cell: float, rng, octaves: int = 3) -> np.ndarray:
+    """Smooth value noise in 0..1 (``cell`` px the coarsest feature), a few octaves: the painted unevenness of a
+    surface, a cloud's lumpy edge."""
+    h, w = max(1, int(h)), max(1, int(w))
+    out = np.zeros((h, w), np.float32)
+    amp, tot = 1.0, 0.0
+    c = max(2.0, float(cell))
+    for _ in range(octaves):
+        gh, gw = int(h / c) + 3, int(w / c) + 3
+        g = rng.random((gh, gw)).astype(np.float32)
+        up = cv2.resize(g, (int(gw * c), int(gh * c)), interpolation=cv2.INTER_CUBIC)
+        out += amp * up[:h, :w]
+        tot += amp
+        amp *= 0.5
+        c = max(2.0, c / 2.0)
+    return np.clip(out / tot, 0, 1)
+
+
+def _cloud_tones(sky_top, sky_hor, night: bool, y_frac: float):
+    """(lit, mid, shadow, rim) of a cloud: the lit side takes the warm light of the horizon, the shadow side the
+    cool sky above it."""
+    sky_top, sky_hor = np.asarray(sky_top, float), np.asarray(sky_hor, float)
+    if night:
+        lit = _mix((96, 106, 146), sky_hor, 0.3)
+        shadow = _mix(lit, sky_top, 0.55)
+    else:
+        warm = float(sky_hor[0] - sky_hor[2]) > 60                      # a sunset: peach light, violet shade
+        lit = _mix((255, 252, 246), sky_hor, 0.32 if warm else 0.04)
+        shadow = _mix(_mix(lit, sky_top, 0.42), (120, 110, 170) if warm else (150, 172, 214), 0.25)
+    mid = _mix(lit, shadow, 0.45)
+    rim = _mix(lit, (255, 255, 255), 0.55)
+    k = 0.18 * float(np.clip(y_frac, 0, 1)) ** 2                       # lower clouds sit in thicker air
+    return tuple(_mix(c, sky_hor, k) for c in (lit, mid, shadow, rim))
+
+
+def _sky_only(rid) -> np.ndarray:
+    return rid == rid[0, 0] if rid[0, 0] >= 0 else np.ones(rid.shape, bool)
+
+
+def _clouds(kit: Kit, img, rid, rk: int, cs, hz: float, sky_hor, night: bool, sky_top=None,
+            light_left: bool = True) -> None:
+    """Painted anime clouds: each cumulus its own lumpy mass (puffs of varied size heaped unevenly on two or three
+    humps, so no two silhouettes repeat, a broad slightly wavy base), cel shaded in three hard tones from the
+    light's side (a lit face, a mid tone, a cool shadow away from the light and in the belly) with a bright rim on
+    the lit top; thin cirrus streaks high up, torn wisps and flat strato bands near the horizon are the only soft
+    edges."""
     Hs, Ws = img.shape[:2]
     S = float(max(Ws, Hs))
-    sky_hor = np.asarray(sky_hor, float)
-    if night:
-        lit = _mix((90, 100, 140), sky_hor, 0.3)
-    else:
-        lit = _mix((255, 255, 255), sky_hor, 0.12)
-    mid = _mix(lit, (150, 160, 215), 0.3)
-    base_c = _mix(lit, (120, 128, 190), 0.48)
-    rim = _mix(lit, (255, 255, 255), 0.6)
+    if not kit.clouds:
+        return
+    sky_top = np.asarray(sky_top if sky_top is not None else sky_hor, float)
     top_ref = hz if hz > 0.25 * Hs else 0.6 * Hs           # the horizon off the top: clouds in the upper sky
-    rows = np.arange(Hs)[:, None]
+    Lv = np.array([(-1.0 if light_left else 1.0) * 0.62, -0.62, 0.48])   # image space: x right, y down, z to us
+    Lv /= np.linalg.norm(Lv)
+    skym = _sky_only(rid)
+    rng0 = np.random.default_rng(77 + len(kit.clouds))
+    if not night:
+        # cirrus: a few long thin streaks high in the sky, soft, behind the cumulus
+        veil = np.zeros((Hs, Ws), np.float32)
+        for _ in range(int(rng0.integers(2, 5))):
+            cx, cy = rng0.uniform(0.05, 0.95) * Ws, rng0.uniform(0.06, 0.4) * min(top_ref, Hs)
+            ln, th = rng0.uniform(0.12, 0.3) * S, rng0.uniform(0.004, 0.009) * S
+            ang = rng0.uniform(-8, 8)
+            for j in range(int(rng0.integers(3, 7))):
+                ox, oy = rng0.uniform(-0.3, 0.3) * ln, (j - 2) * th * rng0.uniform(1.4, 2.4)
+                cv2.ellipse(veil, (int(cx + ox), int(cy + oy)),
+                            (int(ln * rng0.uniform(0.25, 0.55)), max(1, int(th * rng0.uniform(0.4, 1.0)))), ang, 0,
+                            360, float(rng0.uniform(0.35, 0.8)), -1, cv2.LINE_AA)
+        veil = cv2.GaussianBlur(veil, (0, 0), 0.004 * S)
+        veil *= 0.3 + 0.7 * _noise(Hs, Ws, 0.05 * S, rng0, 3)
+        veil = np.clip(veil, 0, 1) * 0.5 * skym
+        vc = np.asarray(_cloud_tones(sky_top, sky_hor, night, 0.2)[0], np.float32)
+        img[:] = img * (1 - veil[..., None]) + vc[None, None, :] * veil[..., None]
     for ci, (xu, yk, size) in enumerate(kit.clouds):
         rng = np.random.default_rng(101 + 17 * ci)
         cx = xu * Ws / 1000.0
-        cy = min(top_ref, Hs) * yk
+        cy = min(top_ref, Hs) * yk                         # the cloud's base line
         r = 0.05 * S * size
-        n = int(rng.integers(6, 10))
-        span = r * rng.uniform(1.2, 1.7)
-        m = np.zeros((Hs, Ws), np.uint8)
+        lit, mid, shadow, rim = (np.asarray(c, np.float32) for c in _cloud_tones(sky_top, sky_hor, night, yk))
+        # an uneven profile: two or three humps of different heights at random places, tapering at the ends
+        span = r * rng.uniform(1.5, 2.6)
+        humps = [(rng.uniform(-0.55, 0.55) * span, rng.uniform(0.45, 1.0) * r * 1.7, rng.uniform(0.25, 0.6) * span)
+                 for _ in range(int(rng.integers(2, 4)))]
+
+        def prof(x):
+            tp = max(h * math.exp(-((x - c) / w) ** 2) for c, h, w in humps)
+            return max(0.22 * r, tp) * max(0.0, 1 - (abs(x) / span) ** 3) ** 0.5
         puffs = []
-        for i in range(n):
-            t = (i + 0.5) / n
-            dx = (t - 0.5) * span * 2 + rng.uniform(-0.15, 0.15) * r
-            rr = r * (0.36 + 0.66 * math.sin(math.pi * t) ** 1.2) * float(rng.uniform(0.7, 1.2))
-            dy = -rr * rng.uniform(0.2, 0.6)
-            puffs.append((cx + dx, cy + dy, rr))
-        for _ in range(int(rng.integers(2, 5))):            # puffs piled on the big ones: a towering top
-            j = int(rng.integers(1, n - 1))
-            x0, y0, r0 = puffs[j]
-            puffs.append((x0 + rng.uniform(-0.45, 0.45) * r0, y0 - r0 * rng.uniform(0.5, 0.85),
-                          r0 * rng.uniform(0.45, 0.7)))
-        for x0, y0, r0 in puffs:
-            cv2.circle(m, (int(x0), int(y0)), int(r0), 1, -1, cv2.LINE_AA)
-        base_y = int(cy + 0.18 * r)
-        m[max(0, base_y):] = 0
-        mb = m > 0
-        if not mb.any():
+        x = -span * 0.92
+        while x < span * 0.92:                               # puffs along the top contour, varied in size
+            top = prof(x)
+            rr = r * rng.uniform(0.26, 0.5) * (0.55 + 0.45 * top / (1.7 * r))
+            puffs.append((cx + x, cy - top + rr * rng.uniform(0.7, 1.0), rr))
+            x += rr * rng.uniform(0.9, 1.5)
+        for _ in range(int(rng.integers(3, 7))):             # puffs inside the mass: tone shapes within the cloud
+            x = rng.uniform(-0.7, 0.7) * span
+            top = prof(x)
+            rr = r * rng.uniform(0.25, 0.45)
+            puffs.append((cx + x, cy - top * rng.uniform(0.25, 0.6) + rr * 0.3, rr))
+        pad = int(0.25 * r) + 4
+        x_lo = int(max(0, cx - span - r - 1.3 * span * 0.5))
+        x_hi = int(min(Ws, cx + span + r + 1.3 * span * 0.5))
+        y_lo = int(max(0, min(p_[1] - p_[2] for p_ in puffs) - pad))
+        y_hi = int(min(Hs, cy + pad))
+        if x_hi - x_lo < 4 or y_hi - y_lo < 4:
             continue
-        litm = np.zeros_like(m)
+        hh, ww = y_hi - y_lo, x_hi - x_lo
+        yy, xx = np.mgrid[y_lo:y_hi, x_lo:x_hi].astype(np.float32)
+        # the body: the mass under the profile, a low dome facing us; the puffs: spheres standing out of it
+        tops = np.array([prof(float(v) - cx) for v in xx[0]], np.float32)
+        body = (yy >= cy - 0.8 * tops[None, :]) & (tops[None, :] > 0.05 * r)
+        height = np.where(body, 0.25 * r, -1e9).astype(np.float32)
         for x0, y0, r0 in puffs:
-            cv2.circle(litm, (int(x0 - 0.3 * r0), int(y0 - 0.42 * r0)), int(r0 * 0.8), 1, -1, cv2.LINE_AA)
-        lm = (litm > 0) & mb
-        img[mb] = mid
-        img[lm] = lit
-        img[mb & (rows > base_y - 0.16 * r)] = base_c
-        er = cv2.erode(m, np.ones((3, 3), np.uint8), iterations=max(1, int(0.003 * S)))
-        img[mb & (er == 0) & lm & (rows < cy - 0.1 * r)] = rim
-        rid[mb] = rk
-        for _ in range(int(rng.integers(1, 3))):            # a small puff cluster beside the cloud
-            sx_ = cx + float(rng.choice([-1, 1])) * span * rng.uniform(1.25, 1.7)
-            sy_ = cy + rng.uniform(-0.1, 0.35) * r
-            r1 = r * rng.uniform(0.18, 0.3)
-            wm = np.zeros((Hs, Ws), np.uint8)
-            lm2 = np.zeros((Hs, Ws), np.uint8)
-            for j in range(3):
-                q = (int(sx_ + (j - 1) * 0.9 * r1), int(sy_ - (0.35 if j == 1 else 0.0) * r1))
-                cv2.circle(wm, q, int(r1 * (1.0 if j == 1 else 0.75)), 1, -1, cv2.LINE_AA)
-                cv2.circle(lm2, (q[0] - int(0.25 * r1), q[1] - int(0.3 * r1)), int(r1 * (0.85 if j == 1 else 0.6)), 1,
-                           -1, cv2.LINE_AA)
-            wm[int(sy_ + 0.2 * r1):] = 0
-            wb = wm > 0
-            img[wb] = mid
-            img[wb & (lm2 > 0)] = lit
-            rid[wb] = rk
+            d2 = (xx - x0) ** 2 + (yy - y0) ** 2
+            hgt = 0.75 * np.sqrt(np.maximum(r0 * r0 - d2, 0)) + 0.1 * r
+            height = np.maximum(height, np.where(d2 < r0 * r0, hgt, -1e9))
+        inside = height > -1e8
+        # a slightly ragged outline; the base stays broad and only gently wavy
+        nz = _noise(hh, ww, 0.12 * r, rng, 2) - 0.5
+        soft = cv2.GaussianBlur(inside.astype(np.float32), (0, 0), max(1.0, 0.03 * r))
+        m = soft + 0.22 * nz > 0.5
+        base_wave = cy - 0.03 * r * (1 + np.sin(xx[0] / max(r, 1) * 2.3 + rng.uniform(0, 6)))
+        m &= yy < base_wave[None, :]
+        m &= skym[y_lo:y_hi, x_lo:x_hi]
+        if not m.any():
+            continue
+        # normals from the height field, lambert from the light, three hard tones: scalloped shadow under each puff
+        hs = cv2.GaussianBlur(np.where(inside, height, 0).astype(np.float32), (0, 0), max(1.0, 0.025 * r))
+        gy, gx = np.gradient(hs)
+        n = np.stack([-gx, -gy, np.ones_like(gx)], -1)
+        n /= np.linalg.norm(n, axis=-1, keepdims=True)
+        lam = n @ Lv.astype(np.float32)
+        lam += 0.05 * (_noise(hh, ww, 0.2 * r, rng, 2) - 0.5)
+        lam -= 0.5 * np.clip((yy - (cy - 0.4 * r)) / (0.4 * r), 0, 1)     # the belly darkens toward the base
+        col = np.where((lam > 0.6)[..., None], lit, np.where((lam > 0.34)[..., None], mid, shadow))
+        er = cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=max(1, int(0.025 * r)))
+        edge = m & (er == 0) & (lam > 0.6)
+        col = np.where(edge[..., None], rim, col)
+        sub = img[y_lo:y_hi, x_lo:x_hi]
+        a = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.7)[..., None]
+        if rng.random() < 0.75:                              # a torn wisp trailing off one end, soft
+            wm = np.zeros((hh, ww), np.float32)
+            side = 1 if rng.random() < 0.5 else -1
+            for _ in range(int(rng.integers(2, 4))):
+                cv2.ellipse(wm, (int(cx - x_lo + side * span * rng.uniform(0.85, 1.25)),
+                                 int(cy - y_lo - r * rng.uniform(0.05, 0.35))),
+                            (int(r * rng.uniform(0.3, 0.7)), max(1, int(r * rng.uniform(0.05, 0.12)))), 0, 0, 360,
+                            float(rng.uniform(0.5, 0.9)), -1, cv2.LINE_AA)
+            wm = cv2.GaussianBlur(wm, (0, 0), max(1.0, 0.06 * r)) * (_noise(hh, ww, 0.15 * r, rng, 2) * 0.8 + 0.2)
+            wm = np.clip(wm, 0, 1) * skym[y_lo:y_hi, x_lo:x_hi]
+            sub[:] = sub * (1 - wm[..., None]) + mid * wm[..., None]
+        sub[:] = sub * (1 - a) + col * a
+        rid[y_lo:y_hi, x_lo:x_hi][m] = rk
+    if not night and 0.2 * Hs < hz < Hs * 1.02:
+        # strato bands: a few long flat soft clouds lying low over the horizon
+        band = np.zeros((Hs, Ws), np.float32)
+        for _ in range(int(rng0.integers(2, 4))):
+            cv2.ellipse(band, (int(rng0.uniform(0, Ws)), int(hz - rng0.uniform(0.02, 0.09) * S)),
+                        (int(rng0.uniform(0.15, 0.35) * S), max(1, int(0.006 * S))), 0, 0, 360,
+                        float(rng0.uniform(0.4, 0.7)), -1, cv2.LINE_AA)
+        band = cv2.GaussianBlur(band, (0, 0), 0.004 * S) * (0.4 + 0.6 * _noise(Hs, Ws, 0.06 * S, rng0, 2))
+        band = np.clip(band, 0, 1) * (rid == rid[0, 0]) if rid[0, 0] >= 0 else np.clip(band, 0, 1)
+        bc = np.asarray(_cloud_tones(sky_top, sky_hor, night, 1.0)[1], np.float32)
+        img[:] = img * (1 - band[..., None]) + bc[None, None, :] * band[..., None]
 
 
 def _far(kit: Kit, img, rid, reg, cs, hz: float, haze, mult) -> None:
@@ -1500,51 +1880,89 @@ def _far(kit: Kit, img, rid, reg, cs, hz: float, haze, mult) -> None:
                     continue
                 kk = 0.15 + 0.7 * t
                 col = _mix(kit.col("building") * mult * (0.9 - 0.15 * (1 - t)), haze, kk)
-                roof = _mix(_rgb("#7a6e70") * mult, haze, kk)
                 x = -float(rng.uniform(0, 0.05)) * S
                 while x < Ws:
                     w = float(rng.uniform(0.03, 0.07)) * S * (1.2 - 0.6 * t) * 1.6
                     hb = float(rng.uniform(0.01, 0.05)) * S * (1.4 - t)
-                    y0 = int(y_top - hb)
                     c_ = _mix(col, rng.choice([(255, 255, 255), (120, 100, 90), (110, 120, 140)]), 0.15)
-                    img[max(0, y0):Hs, max(0, int(x)):int(x + w)] = c_
-                    rid[max(0, y0):Hs, max(0, int(x)):int(x + w)] = reg("city")
-                    rh_ = max(1, int(0.006 * S * (1.3 - t)))
-                    img[max(0, y0):max(0, y0 + rh_), max(0, int(x)):int(x + w)] = roof
-                    if t < 0.7:                                  # window rows on the nearer blocks
-                        wc = _mix(_rgb("#5a6478") * mult, haze, kk) if str(kit.o.get("time")) != "night" else \
-                            np.array([240.0, 200.0, 120.0])
-                        step_y = max(4, int(0.016 * S * (1.3 - t)))
-                        step_x = max(4, int(0.014 * S * (1.3 - t)))
-                        for wy in range(y0 + 2 * rh_ + 2, Hs, step_y):
-                            for wx in range(int(x) + 3, int(x + w) - 3, step_x):
-                                if rng.random() < 0.7 and 0 <= wx < Ws:
-                                    img[wy:wy + max(1, step_y // 3), wx:wx + max(1, step_x // 2)] = wc
+                    _building(kit, img, rid, reg("city"), x, x + w, y_top - hb, Hs, c_, haze, kk, rng, S,
+                              windows=t < 0.75, props=t < 0.6, base_haze=0.05 * S * (1.4 - t))
                     x += w + float(rng.uniform(0, 0.006)) * S
         elif kind.startswith("skyline"):
             low = kind.endswith("low")
-            col = _mix(kit.col("building") * mult * 0.75, haze, 0.55 if not low else 0.45)
+            kk = 0.55 if not low else 0.45
+            col = _mix(kit.col("building") * mult * 0.75, haze, kk)
             x = 0
             while x < Ws:
                 w = int(rng.uniform(0.03, 0.08) * S)
                 h = float(rng.uniform(0.02, 0.09 if not low else 0.12)) * S
-                y0 = int(hz - h)
-                img[y0:int(hz) + 1, x:x + w] = col
-                rid[y0:int(hz) + 1, x:x + w] = reg("skyline")
-                if str(kit.o.get("time")) == "night":
-                    for wy in range(y0 + 6, int(hz) - 4, max(4, int(0.008 * S))):
-                        for wx in range(x + 4, x + w - 4, max(4, int(0.01 * S))):
-                            if rng.random() < 0.35:
-                                img[wy:wy + 3, wx:wx + 3] = (240, 200, 120)
-                else:                                            # faint window rows by day
-                    wc_ = _mix(col, (90, 100, 130), 0.18)
-                    for wy in range(y0 + 6, int(hz) - 4, max(5, int(0.012 * S))):
-                        for wx in range(x + 4, x + w - 4, max(5, int(0.012 * S))):
-                            if rng.random() < 0.6:
-                                img[wy:wy + max(2, int(0.004 * S)), wx:wx + max(2, int(0.005 * S))] = wc_
-                cv2.line(img, (x, y0), (x + w, y0), tuple(float(v) for v in _mix(col, (0, 0, 0), 0.15)),
-                         max(1, int(0.001 * S)), cv2.LINE_AA)
+                c_ = _mix(col, rng.choice([(255, 255, 255), (90, 90, 110), (150, 120, 110)]), 0.1)
+                _building(kit, img, rid, reg("skyline"), x, x + w, hz - h, hz + 1, c_, haze, kk, rng, S,
+                          windows=True, props=True, base_haze=0.6 * h)
                 x += w + int(rng.uniform(0, 0.01) * S)
+
+
+def _building(kit: Kit, img, rid, rk: int, x0: float, x1: float, y0: float, y1: float, col, haze, kk: float, rng,
+              S: float, windows: bool = True, props: bool = True, base_haze: float = 0.0) -> None:
+    """One far building, painted without lines: a front in its colour, a lit edge on the light's side and a shaded
+    side on the other, a darker roof band, a few things on the roof (a water tank, an antenna, a stepped top), rows
+    of windows (some catching the warm light at sunset, lit at night), hazier toward its foot."""
+    Hs, Ws = img.shape[:2]
+    xa, xb = int(max(0, x0)), int(min(Ws, x1))
+    ya, yb = int(max(0, y0)), int(min(Hs, y1))
+    if xb - xa < 2 or yb - ya < 2:
+        return
+    time = str(kit.o.get("time") or "day")
+    light_left = str(kit.o.get("light") or "left").lower().startswith("l")
+    col = np.asarray(col, np.float32)
+    haze = np.asarray(haze, np.float32)
+    w = xb - xa
+    if props and rng.random() < 0.35 and w > 8:              # a stepped top: a narrower block above
+        sw = w * float(rng.uniform(0.35, 0.6))
+        sx0 = xa + float(rng.uniform(0.1, 0.9)) * (w - sw)
+        sy0 = y0 - float(rng.uniform(0.15, 0.4)) * (y1 - y0 if y1 - y0 < 0.1 * S else 0.1 * S)
+        img[max(0, int(sy0)):ya, int(sx0):int(sx0 + sw)] = col * 0.97
+        rid[max(0, int(sy0)):ya, int(sx0):int(sx0 + sw)] = rk
+    img[ya:yb, xa:xb] = col
+    rid[ya:yb, xa:xb] = rk
+    side = max(1, int(0.18 * w))                              # the side wall turned from the light
+    if light_left:
+        img[ya:yb, xb - side:xb] = col * 0.86
+        img[ya:yb, xa:xa + max(1, int(0.004 * S))] = _mix(col, (255, 236, 200), 0.25)
+    else:
+        img[ya:yb, xa:xa + side] = col * 0.86
+        img[ya:yb, xb - max(1, int(0.004 * S)):xb] = _mix(col, (255, 236, 200), 0.25)
+    rh = max(1, int(0.005 * S * (1.0 - 0.5 * kk)))
+    img[ya:ya + rh, xa:xb] = _mix(col * 0.8, haze, 0.2)
+    if windows:
+        sy = max(4, int(0.014 * S * (1.15 - kk)))
+        sx_ = max(4, int(0.012 * S * (1.15 - kk)))
+        wh_, ww_ = max(1, sy // 3), max(1, sx_ // 2)
+        dark = _mix(col, (70, 80, 110), 0.28)
+        warm = np.array([255.0, 214.0, 140.0]) if time != "night" else np.array([250.0, 206.0, 120.0])
+        p_lit = {"night": 0.45, "sunset": 0.12}.get(time, 0.0)
+        for wy in range(ya + 2 * rh + 2, yb - 2, sy):
+            for wx in range(xa + 3, xb - 3 - ww_, sx_):
+                u = rng.random()
+                if u < 0.25:
+                    continue
+                c = warm if u > 1 - p_lit else dark
+                img[wy:wy + wh_, wx:wx + ww_] = _mix(c, col, 0.25 if c is warm else 0.0)
+    if props and rng.random() < 0.5 and w > 10:               # a water tank or an antenna on the roof
+        if rng.random() < 0.55:
+            tw = max(3, int(0.18 * w))
+            tx = xa + int(rng.uniform(0.1, 0.7) * w)
+            th = max(2, int(0.7 * tw))
+            img[max(0, ya - th):ya, tx:tx + tw] = col * 0.9
+        else:
+            ax = xa + int(rng.uniform(0.2, 0.8) * w)
+            ah = int(rng.uniform(0.02, 0.05) * S * (1.1 - kk))
+            cv2.line(img, (ax, ya), (ax, max(0, ya - ah)), tuple(float(v) for v in col * 0.8),
+                     max(1, int(0.0012 * S)), cv2.LINE_AA)
+    if base_haze > 0:                                          # the air thickens toward the ground
+        ys = np.arange(ya, yb, dtype=np.float32)
+        k = np.clip((ys - (y1 - base_haze * 2.5)) / max(base_haze * 2.5, 1.0), 0, 1)[:, None, None] * 0.35
+        img[ya:yb, xa:xb] = img[ya:yb, xa:xb] * (1 - k) + haze[None, None, :] * k
 
 
 # ============================================================================================ the command

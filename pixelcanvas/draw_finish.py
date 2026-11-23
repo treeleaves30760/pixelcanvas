@@ -450,7 +450,9 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
     zb = np.where(drawn_bg & (fm["z"] < 1e3), fm["z"], zb)
 
     def sig_of(z):
-        return np.clip(np.abs(z - zf) / np.maximum(z, 1e-3) / 0.6, 0.0, 1.0) * sig_max
+        # nearer than the focus (foreground flowers, grass) stays nearly crisp: the eye reads it as detail
+        near = np.where(np.asarray(z) < zf, 0.25, 1.0)
+        return np.clip(np.abs(z - zf) / np.maximum(z, 1e-3) / 0.6, 0.0, 1.0) * sig_max * near
     bg = ~anyfig
     sb = sig_of(zb)
     out = img.copy()
