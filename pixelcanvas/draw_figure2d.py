@@ -691,7 +691,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                     rgb_d = _strand_rgb(p, pt, rgb_cache) if pt["mat"] == "hair" else _inner_rgb(p, pt, rgb_cache)
                     # folds, seams and strands a step under the inner contours (no scratchy marks on the cloth)
                     out.append({"pts": run, "closed": False, "w": 0.85 * det.get("w", W_DET), "part": pt, "k": k,
-                                "detail": True, "rgb": rgb_d})
+                                "detail": True, "rgb": rgb_d, "fold": det.get("fold")})
     return out
 
 
@@ -927,11 +927,13 @@ def _table(p, sc: dict) -> List[dict]:
     return out
 
 
-def save_maps(p, sc: dict, table: List[dict]) -> None:
+def save_maps(p, sc: dict, table: List[dict], folds: Optional[List[dict]] = None) -> None:
+    """The z-buffer of the drawn parts (label, depth, normal), the part table and the drawn cloth folds (part id,
+    kind "pleat" / "fold", canvas px) that ``shade`` gives their shadow shapes."""
     R = sc["R"]
     n = np.clip(np.round(R.nrm * 127), -127, 127).astype(np.int8)
     np.savez_compressed(p.root / NPZ, lab=R.lab, z=np.where(np.isfinite(R.z), R.z, 1e4).astype(np.float32), nrm=n,
-                        s=np.array([R.s]), table=json.dumps(table))
+                        s=np.array([R.s]), table=json.dumps(table), folds=json.dumps(folds or []))
 
 
 def far_limb_masks(mp: dict, keep: set, W: int, H: int) -> List[np.ndarray]:
@@ -963,7 +965,7 @@ def load_maps(p) -> Optional[dict]:
         return None
     z = np.load(f, allow_pickle=False)
     return {"lab": z["lab"], "z": z["z"], "nrm": z["nrm"].astype(np.float32) / 127.0, "s": float(z["s"][0]),
-            "table": json.loads(str(z["table"]))}
+            "table": json.loads(str(z["table"])), "folds": json.loads(str(z["folds"])) if "folds" in z.files else []}
 
 
 # ============================================================================================ the command
@@ -1140,7 +1142,8 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
             info.update({"box": list(coords.px_box_to_units(coords.mask_bbox_px(m), p.W, p.H)),
                          "area": round(float(m.mean()), 4), "how": "2D over the 3D guide"})
         _register(p, table, regions)
-        save_maps(p, sc, table)
+        save_maps(p, sc, table, [{"k": int(st["k"]), "kind": st["fold"], "pts": np.round(st["pts"], 1).tolist()}
+                                 for st in sts if st.get("fold")])
         from .scene3d import relight
         relight(p)                              # a scene's night / sunset light follows the figures
         dd = d.setdefault("drawn2d", {})
@@ -1495,6 +1498,17 @@ def do_cel_shade(ctx, who: str = "all"):
     lam_s = _part_smoothed(lam_c, lab, [k for k, t in enumerate(tb) if t["subj"] in keep and t["drawn"]
                                       and not t.get("block") and t["mat"] != "hair"], max(1.0, 0.012 * max(Hl, Wl)))
     far_parts = _far_limbs(lab, z, tb, subjects)
+    # the trunk (bare or clothed) is lit more from the front than a limb: the light wraps round the chest and the
+    # shadow is the far side's curved band plus the shapes other forms cast on it (the bust, the collar, the arm)
+    trunk_ks = [k for k in body_ks if _is_trunk(tb[k])]
+    lam_t, trunk_cast, trunk_occl = _trunk_light(p, lab, z, nrm, lv, tb, trunk_ks, subjects, figs, s)
+    trunk_regions = {tb[k]["region"] for k in trunk_ks}
+    hpx_of = {}
+    for subj in subjects:
+        if subj in figs:
+            hj = dc.u2px(p, [figs[subj]["j2d"]["head-top"], figs[subj]["j2d"]["chin"]])
+            hpx_of[subj] = float(np.linalg.norm(hj[0] - hj[1])) * s
+    fold_sh, fold_lit = _fold_shadows(mp, lab, lam_s, 0.12, L2, hpx_of)
     shade_parts: Dict[str, Tuple[np.ndarray, np.ndarray, Tuple[int, int, int]]] = {}
     skin_regions: set = set()
     for k, t in enumerate(tb):
@@ -1564,10 +1578,16 @@ def do_cel_shade(ctx, who: str = "all"):
                         under[k_:] |= hm_[:-k_]
                     sm |= m & under
                     dm |= m & under & occl
+        elif k in trunk_ks:
+            sm |= m & ((lam_t < TRUNK_THR) | cast | near | trunk_cast)
+            dm |= m & (occl | trunk_occl)
         else:
-            sm |= m & ((lam_s < thr) | cast | near)
+            own = (lam_s < thr) & ~fold_lit[k] if k in fold_lit else (lam_s < thr)
+            sm |= m & (own | cast | near)
             if not t["group"].startswith("hand"):
                 dm |= m & occl
+        if k in fold_sh:
+            sm |= m & fold_sh[k]
     files = ["layers/shade.png", "draw/r3d/shade2d.npz"]
     from .scene3d import scene_rec
     relit = scene_rec(p) is not None and (p.root / "layers" / "light.png").exists()
@@ -1590,7 +1610,7 @@ def do_cel_shade(ctx, who: str = "all"):
                 from .regions import clean_name
                 rc = clean_name(rn)
                 reg = p.region_mask(rc) if rc in p.state.get("regions", {}) else big
-                fine = depth > 1.0 or rn in skin_regions
+                fine = depth > 1.0 or rn in skin_regions or rn in trunk_regions
                 big = S2.clean_shape(big, 0.55 * r_px if fine else r_px, 0.3 * min_a if fine else min_a) & reg
                 if big.sum() < 6:
                     continue
@@ -1625,6 +1645,175 @@ def do_cel_shade(ctx, who: str = "all"):
     cli_draw._tail(ctx, rep)
     rep.summary = f"shade {len(ops)} shapes"
     return rep
+
+
+TRUNK_THR = 0.05
+TRUNK_NAMES = set(A2.TOPS) | {"torso", "pants", "shorts"}
+# the parts that cast a contact shadow on the trunk under them (the collar, the ribbon, the neck, the hair)
+_COLLAR_WORDS = ("collar", "ribbon", "tie", "scarf", "bow", "neck", "hood")
+
+
+def _is_trunk(t: dict) -> bool:
+    n = str(t["name"])
+    return n in TRUNK_NAMES or (n.endswith("-v") and n[:-2] in A2.OUTER)
+
+
+def _sample_at(a: np.ndarray, v, border) -> np.ndarray:
+    """``a`` read at each pixel + ``v`` (x, y): a mask or depth moved by -v."""
+    H, W = a.shape
+    M = np.float32([[1, 0, -float(v[0])], [0, 1, -float(v[1])]])
+    return cv2.warpAffine(a, M, (W, H), flags=cv2.INTER_NEAREST, borderValue=border)
+
+
+def _trunk_light(p, lab, z, nrm, lv, tb, trunk_ks, subjects, figs, s):
+    """The trunk's own light and shadows (lab grid): ``lam`` (a light more frontal than the limbs' raking one, on
+    normals rounded like a pillow, so the shadow is a curved band along the far side that wraps under the chest and
+    over the hips instead of a straight split down the middle), ``cast`` (shadows cast on the trunk: under a girl's
+    bust, under the collar / ribbon / neck / hair, beside a near arm) and ``occl`` (the deep contact tone right under
+    the collar and the ribbon)."""
+    Hl, Wl = lab.shape
+    lam_t = np.ones(lab.shape, np.float32)
+    cast = np.zeros(lab.shape, bool)
+    occl = np.zeros(lab.shape, bool)
+    if not trunk_ks:
+        return lam_t, cast, occl
+    lv_t = np.array([lv[0], lv[1], 0.3], np.float64)
+    lv_t /= max(1e-6, float(np.linalg.norm(lv_t)))
+    nt = _inflated_normals(nrm, lab, trunk_ks, 1.1)
+    lam = (nt * lv_t[None, None, :].astype(np.float32)).sum(-1)
+    lam_t = _part_smoothed(lam, lab, trunk_ks, max(1.0, 0.008 * max(Hl, Wl)))
+    L2 = np.array([lv[0], lv[1]], float)
+    L2 = L2 / max(np.linalg.norm(L2), 1e-6)
+    for subj in subjects:
+        el = figs.get(subj)
+        ks = [k for k in trunk_ks if tb[k]["subj"] == subj]
+        if el is None or not ks:
+            continue
+        body, _, _ = DP._fig_state(el)
+        tm = np.isin(lab, ks)
+        own = [k for k, t in enumerate(tb) if t["subj"] == subj and t["drawn"]]
+        zm = np.where(np.isin(lab, own), z, 1e4).astype(np.float32)
+        j = {n: dc.u2px(p, [v])[0] * s for n, v in el["j2d"].items()}
+        hpx = float(np.linalg.norm(j["head-top"] - j["chin"]))
+        if hpx < 4:
+            continue
+
+        def caster_cast(ks_c, v, margin):
+            cm = np.isin(lab, ks_c)
+            if not cm.any():
+                return np.zeros_like(tm)
+            zc = np.where(cm, zm, 1e4).astype(np.float32)
+            zs = _sample_at(zc, v, 1e4)
+            return tm & (zs < z + margin)
+
+        # the collar, the ribbon, the neck and hair in front: a shadow just under them, straight down and away
+        # from the light, the deep tone right at the edge
+        coll = [k for k in own if k not in ks and (any(w_ in str(tb[k]["name"]) for w_ in _COLLAR_WORDS)
+                                                    or tb[k]["mat"] == "hair")]
+        down = np.array([-0.35 * L2[0], 1.0])
+        down = down / np.linalg.norm(down)
+        for r_, tgt in ((0.07, cast), (0.025, occl)):
+            for f_ in (0.5, 1.0):
+                tgt |= caster_cast(coll, -down * hpx * r_ * f_, 0.03 * body.h)
+        # a near arm (or hand) beside the trunk: its shadow on the trunk's side, away from the light
+        arms = [k for k in own if str(tb[k]["group"]).startswith(("arm-", "hand-")) and k not in ks]
+        for f_ in (0.03, 0.06, 0.09):
+            cast |= caster_cast(arms, (L2 + np.array([0.0, -0.3])) * hpx * f_, 0.02 * body.h)
+        S_ = 0.5 * (j["shoulder-r"] + j["shoulder-l"])
+        W_ = j["spine"]
+        dv = W_ - S_
+        if float(np.linalg.norm(dv)) <= 2:
+            continue
+        d = dv / np.linalg.norm(dv)
+        a = np.array([-d[1], d[0]])
+        hw = max(0.5 * abs(float((j["shoulder-l"] - j["shoulder-r"]) @ a)), 0.35 * hpx)
+        yy, xx = np.nonzero(tm)
+        q = np.stack([xx, yy], 1).astype(float) - S_[None]
+        u = (q @ a) / hw
+        v = (q @ dv) / float(dv @ dv)                 # 0 at the shoulders, 1 at the waist
+        side = float(np.sign(a @ L2)) or 1.0
+        # the chest is rounder than the waist: the shadow side reaches further in round the ribcage and draws back
+        # at the waist, so the terminator is a curve, not a plumb line
+        lam_t[yy, xx] -= 0.16 * np.exp(-((v - 0.45) / 0.3) ** 2) - 0.06 * np.exp(-((v - 1.0) / 0.2) ** 2)
+        # under a girl's bust: a crescent across the lower chest, rising at the sides, thickest on the shadow side
+        # and tapering to nothing toward the light
+        if not A2.is_male(subj, el):
+            vb = 0.6 - 0.16 * u * u
+            shadow_side = np.clip(0.55 - 0.6 * u * side, 0.0, 1.0)
+            th = 0.17 * shadow_side * np.clip(1.0 - (u / 0.95) ** 4, 0.0, 1.0)
+            sel = (np.abs(u) < 0.95) & (v >= vb) & (v <= vb + th * (1.0 - 0.5 * u * u))
+            cast[yy[sel], xx[sel]] = True
+    return lam_t, cast, occl
+
+
+def _fold_shadows(mp: dict, lab: np.ndarray, lam_s: np.ndarray, thr: float, L2: np.ndarray,
+                  hpx_of: Dict[str, float]) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray]]:
+    """part id -> the shadow shapes of its drawn folds (lab grid): beside each fold line a thin tapered wedge on the
+    side away from the light; a pleated skirt shaded pleat by pleat (each panel between two pleat lines lit or in
+    shadow as one plane, so the terminator runs down a pleat edge) with a drop shadow under each pleat edge that
+    widens toward the hem."""
+    s = mp["s"]
+    tb = mp["table"]
+    out: Dict[int, np.ndarray] = {}
+    lit_of: Dict[int, np.ndarray] = {}           # a pleated skirt's lit panels (the smooth terminator is not used)
+    Hl, Wl = lab.shape
+    by_k: Dict[int, List[Tuple[str, np.ndarray]]] = {}
+    for f in mp.get("folds") or []:
+        k = int(f["k"])
+        if k >= len(tb) or tb[k]["subj"] not in hpx_of:
+            continue
+        P = np.asarray(f["pts"], float) * s
+        if len(P) >= 2:
+            by_k.setdefault(k, []).append((f["kind"], P))
+    for k, fl in by_k.items():
+        hpx = hpx_of[tb[k]["subj"]]
+        m = lab == k
+        if not m.any():
+            continue
+        acc = np.zeros((Hl, Wl), np.uint8)
+        pleats = []
+        for kind, P in fl:
+            if kind in ("pleat", "drape") and P[-1, 1] < P[0, 1]:
+                P = P[::-1]
+            if kind == "pleat":
+                dy = abs(P[-1, 1] - P[0, 1])
+                if dy > abs(P[-1, 0] - P[0, 0]) and dy > 0.15 * hpx:
+                    pleats.append(P)
+            T = np.gradient(P, axis=0)
+            T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-6)
+            N = np.stack([-T[:, 1], T[:, 0]], 1)
+            if float((N.mean(0)) @ L2) > 0:              # the side away from the light
+                N = -N
+            t = np.linspace(0.0, 1.0, len(P))
+            if kind in ("pleat", "drape"):
+                # a pleat edge or a drape fold: the cloth swings out toward the hem, the shadow widens there
+                w = (0.075 if kind == "pleat" else 0.09) * hpx * np.clip(t, 0.0, 1.0) ** 1.3
+            else:
+                w = 0.055 * hpx * np.sin(np.pi * t) ** 0.8
+            poly = np.vstack([P, (P + N * w[:, None])[::-1]])
+            cv2.fillPoly(acc, [np.round(poly).astype(np.int32)], 1)
+        sh = (acc > 0) & m
+        if len(pleats) >= 3:
+            # the panels: which pleat lines lie left of each pixel (each line extended straight past its ends)
+            yy, xx = np.nonzero(m)
+            cnt = np.zeros(len(yy), np.int32)
+            for P in pleats:
+                order = np.argsort(P[:, 1])
+                py, px = P[order, 1], P[order, 0]
+                a_, b_ = np.polyfit(py, px, 1)
+                xl = np.where((yy >= py[0]) & (yy <= py[-1]), np.interp(yy, py, px), a_ * yy + b_)
+                cnt += (xl < xx).astype(np.int32)
+            dark = lam_s[yy, xx] < thr
+            lit = np.zeros_like(m)
+            for c in np.unique(cnt):
+                sel = cnt == c
+                if dark[sel].mean() > 0.5:
+                    sh[yy[sel], xx[sel]] = True
+                else:
+                    lit[yy[sel], xx[sel]] = True
+            lit_of[k] = lit & ~(acc > 0)
+        out[k] = sh
+    return out, lit_of
 
 
 def _cel_shadow(rgb, depth: float = 1.0, amb: float = 285.0) -> Tuple[int, int, int]:
