@@ -1632,17 +1632,44 @@ def _desliver(lab: np.ndarray, tb: List[dict]) -> np.ndarray:
     out = lab.copy()
     sl = np.zeros(lab.shape, bool)
     ker = np.ones((3, 3), np.uint8)
+    small = (0.03 * max(lab.shape)) ** 2
     for k, t in enumerate(tb):
-        if t.get("block") or t["mat"] in ("hair", "skin") or t["group"] in ("head", "face")                 or str(t["group"]).startswith("hand"):
+        if t.get("block") or t["mat"] == "hair" or t["group"] in ("head", "face")                 or str(t["group"]).startswith("hand"):
             continue
         m = lab == k
         n = int(m.sum())
         if n < 60:
             continue
-        op = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ker) > 0
-        if op.sum() < 0.5 * n:
-            continue                    # a thin part of its own: keep it
-        sl |= m & ~op
+        rest = m
+        if t["mat"] != "skin":
+            op = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ker) > 0
+            if op.sum() >= 0.5 * n:     # (a thin part of its own is kept whole)
+                sl |= m & ~op
+                rest = op
+        # small pieces cut off from the part's main body (a shirt tail or the bare torso peeking between a blazer
+        # hem and trousers): they read as holes in the clothes
+        nc, cl, st, _ = cv2.connectedComponentsWithStats(rest.astype(np.uint8), 8)
+        if nc > 2:
+            areas = st[1:, cv2.CC_STAT_AREA]
+            big = float(areas.max())
+            for i, a_ in enumerate(areas, 1):
+                if a_ < 0.25 * big and a_ < small:
+                    sl |= cl == i
+        # an inner layer (a shirt, the bare torso) showing in small pieces walled in by the outer clothes (a blazer
+        # hem and trousers): a hole in the uniform, not a garment; where it meets the skin (a collar's V) it stays
+        if t["mat"] in ("shirt", "blouse") or t["name"] == "torso":
+            for i in range(1, nc):
+                if st[i, cv2.CC_STAT_AREA] >= 0.25 * small:
+                    continue
+                pc = cl == i
+                ring = (cv2.dilate(pc.astype(np.uint8), ker, iterations=2) > 0) & ~pc
+                nb = lab[ring]
+                if not len(nb):
+                    continue
+                cloth = np.array([j >= 0 and j != k and tb[j]["subj"] == t["subj"] and tb[j]["mat"] not in
+                                  ("skin", "hair", t["mat"]) and tb[j]["group"] != "head" for j in nb])
+                if cloth.mean() > 0.8:
+                    sl |= pc
     if not sl.any():
         return out
     _, (iy, ix) = ndi.distance_transform_edt(sl, return_indices=True)
