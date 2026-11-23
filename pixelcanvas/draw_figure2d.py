@@ -224,7 +224,81 @@ def build(p) -> dict:
         q, z = cam.project(c3[None])
         o["rpx"] = float(pt["rad"]) * cam.f / max(float(z[0]), 0.05)
         o["zc"] = float(z[0])
+    _close_hair_masses(parts, outs, R)
     return {"parts": parts, "outs": outs, "R": R, "cam": cam, "s": s}
+
+
+def _close_hair_masses(parts: list, outs: list, R) -> None:
+    """Each figure's hair as closed masses: the narrow slits of air or forehead between locks of one mass (the
+    tops of the V's between bang locks, slivers of sky between waving locks, ragged bites in the contour) are
+    filled with hair, so the fill is one closed shape whose outline notches only where locks end. The filling is
+    its own part (``hair-mass``, set just behind the locks round it), so its edge against the air or the skin is
+    drawn like any contour."""
+    lab = R.lab
+    ker3 = np.ones((3, 3), np.uint8)
+    # a hair tie sits on the hair it gathers: over the locks and the cap round it wherever it is near them in depth
+    # (seen from the side or behind); from the front the head is in the way and it stays hidden
+    for k, pt in enumerate(parts):
+        o = outs[k]
+        if pt["mat"] != "hair-tie" or o is None or o.get("hit") is None:
+            continue
+        (X0, Y0, X1, Y1), m, z, nrm = o["hit"]
+        sub, zs = lab[Y0:Y1, X0:X1], R.z[Y0:Y1, X0:X1]
+        hair_k = [j for j, q in enumerate(parts) if q["subj"] == pt["subj"] and q["mat"] == "hair"]
+        win = m & np.isin(sub, hair_k) & (z - zs < 6.0 * float(pt["rad"]))
+        sub[win] = k
+        zs[win] = np.minimum(zs[win], z[win])
+        R.nrm[Y0:Y1, X0:X1][win] = nrm[win]
+    for subj in sorted({pt["subj"] for pt in parts if pt["mat"] == "hair"}):
+        hair_k = [k for k, pt in enumerate(parts) if pt["subj"] == subj and pt["mat"] == "hair" and outs[k] is not None]
+        cap = next((k for k in hair_k if parts[k]["name"] == "hair-cap"), None)
+        if cap is None:
+            continue
+        cp = np.asarray(outs[cap]["poly"], float) * R.s
+        head_w = float(cp[:, 0].max() - cp[:, 0].min())
+        if head_w < 12:
+            continue                            # a far, small head: nothing to gain
+        skin_k = [k for k, pt in enumerate(parts) if pt["subj"] == subj and pt["name"] == "head"]
+        hm = np.isin(lab, hair_k)
+        if hm.sum() < 50:
+            continue
+        r = max(2, int(round(0.075 * head_w)))
+        ys, xs = np.nonzero(hm)
+        y0, y1 = max(0, ys.min() - 2 * r), min(lab.shape[0], ys.max() + 2 * r + 1)
+        x0, x1 = max(0, xs.min() - 2 * r), min(lab.shape[1], xs.max() + 2 * r + 1)
+        win = hm[y0:y1, x0:x1].astype(np.uint8)
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        closed = ndi.binary_fill_holes(cv2.morphologyEx(win, cv2.MORPH_CLOSE, ker) > 0)
+        sub = lab[y0:y1, x0:x1]
+        open_ = (sub < 0) | np.isin(sub, skin_k)
+        add = closed & ~(win > 0) & open_
+        if add.sum() < 4:
+            continue
+        add = cv2.morphologyEx(add.astype(np.uint8), cv2.MORPH_OPEN, ker3) > 0
+        n, cl, st, _ = cv2.connectedComponentsWithStats(add.astype(np.uint8), 8)
+        _, (iy, ix) = ndi.distance_transform_edt(win == 0, return_indices=True)
+        zs, ns = R.z[y0:y1, x0:x1], R.nrm[y0:y1, x0:x1]
+        for i in range(1, n):
+            if st[i, cv2.CC_STAT_AREA] < 6:
+                continue
+            m = cl == i
+            box = (x0, y0, x1, y1)
+            poly = S2.mask_outline(box, m, R.s, sigma=1.2)
+            if poly is None:
+                continue
+            k = len(parts)
+            near = sub[iy[m], ix[m]]
+            vals, cnt = np.unique(near, return_counts=True)
+            src = parts[int(vals[np.argmax(cnt)])]
+            pt = A2._part(f"hair-mass{i}", "blob", "hair", subj, "hair", rad=float(src["rad"]),
+                          pts=np.zeros((1, 3)), line=True)
+            parts.append(pt)
+            o = {"poly": poly, "j2d": {}, "rpx": outs[int(vals[np.argmax(cnt)])]["rpx"],
+                 "zc": outs[int(vals[np.argmax(cnt)])]["zc"]}
+            outs.append(o)
+            sub[m] = k
+            zs[m] = zs[iy[m], ix[m]] + 0.002
+            ns[m] = ns[iy[m], ix[m]]
 
 
 def _fill_cloth_holes(parts: list, R, S: float) -> None:
