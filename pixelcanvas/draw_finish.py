@@ -411,6 +411,24 @@ def _pm_blur(img: np.ndarray, m: np.ndarray, sig: float) -> Tuple[np.ndarray, np
     return c / np.maximum(a[..., None], 1e-4), a
 
 
+def _fill_from(img: np.ndarray, src: np.ndarray, sig0: float) -> np.ndarray:
+    """``img`` with every pixel outside ``src`` filled from the nearest ``src`` pixels (premultiplied blurs of
+    growing size, each used where the smaller ones did not reach): no pixel is left without colour (a pixel far
+    from ``src`` would otherwise divide nothing by nearly nothing and turn black)."""
+    out = img.copy()
+    done = src.copy()
+    sig = sig0
+    for _ in range(8):
+        if done.all():
+            break
+        c, a = _pm_blur(img, src, sig)
+        put = ~done & (a > 0.02)
+        out[put] = c[put]
+        done |= put
+        sig *= 3.0
+    return out
+
+
 def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> Tuple[np.ndarray, float]:
     """Shallow focus by camera distance, in layers: the background (scene kit or plain ground) blurs by its own
     depth, each other figure blurs as one unit by its depth (premultiplied by its mask, so no background colour
@@ -444,8 +462,7 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
         out = out * (1 - t[..., None]) + c * t[..., None]
         prev = frac * sig_max
     # background pixels hidden behind figures: filled from the blurred background so a blurred figure has no hole
-    fill, _ = _pm_blur(out, bg, max(2.0, sig_max))
-    base = np.where(anyfig[..., None], fill, out)
+    base = np.where(anyfig[..., None], _fill_from(out, bg, max(2.0, sig_max)), out)
     order = sorted(fm["figs"], key=lambda k_: -float(np.median(fm["z"][fm["figs"][k_]])) if fm["figs"][k_].any() else 0)
     for k_ in order:
         m = figs_d[k_]
@@ -507,7 +524,8 @@ def figure_fringe(p, fm: dict, line_a: Optional[np.ndarray]) -> np.ndarray:
         if not F.any():
             continue
         near = cv2.dilate(F.astype(np.uint8), dc.disk(0.01 * S)) > 0
-        Lf = cv2.morphologyEx((L & near).astype(np.uint8), cv2.MORPH_CLOSE, dc.disk(0.004 * S)) > 0
+        # closed across the outline's own breaks (a light break on the lit edge is up to 1.5% of the picture)
+        Lf = cv2.morphologyEx((L & near).astype(np.uint8), cv2.MORPH_CLOSE, dc.disk(0.009 * S)) > 0
         core = cv2.erode(F.astype(np.uint8), dc.disk(0.006 * S)) > 0
         closed = ndi.binary_fill_holes(Lf | core)
         bgd = cv2.distanceTransform(F.astype(np.uint8), cv2.DIST_L2, 3)
@@ -670,6 +688,7 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
     d2 /= np.linalg.norm(d2)
     w_px = max(2.0, 0.0065 * S)         # past the outline's own width: the rim lies just inside the line
     tot = np.zeros(img.shape[:2], bool)
+    lit_line = np.zeros(img.shape[:2], bool)
     col = np.asarray(light_rgb, np.float32) / 255.0
     for subj, m in fm["figs"].items():
         if not m.any():
@@ -679,8 +698,18 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
         rim = m & ~sh & ~fm["faces"].get(subj, np.zeros_like(m))
         rim = cv2.morphologyEx(rim.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
         tot |= rim
+        if keep is not None:
+            # the outline on the lit side: the line art there (just outside and inside the edge)
+            md = cv2.dilate(m.astype(np.uint8), dc.disk(max(2.0, 0.004 * S))) > 0
+            shd = cv2.warpAffine(md.astype(np.uint8), M, (p.W, p.H), flags=cv2.INTER_NEAREST, borderValue=0) > 0
+            lit_line |= md & ~shd & keep
     if not tot.any():
         return img, 0.0
+    if lit_line.any():
+        # colour trace: the line facing the light takes a warmer, lighter tone of the light (the ink catches it)
+        t = lit_line.astype(np.float32) * 0.4 * amount
+        mix = img * 0.55 + col[None, None, :] * 0.3
+        img = img * (1 - t[..., None]) + mix * t[..., None]
     if keep is not None:
         tot &= ~keep                         # the line art keeps its colour
     wmap = cv2.GaussianBlur(tot.astype(np.float32), (0, 0), 0.6) * 0.55 * amount
