@@ -70,14 +70,14 @@ PRESET_HANDS = {"run": ("fist", "fist"), "sprint": ("fist", "fist"), "walk": ("r
                 "swing": ("grip", "grip"), "wave": ("open", "relaxed"), "reach-up": ("open", "relaxed"),
                 "reach-viewer": ("open", "relaxed"), "stretch": ("open", "open"), "hold-front": ("cup", "cup"),
                 "hold-side": ("grip", "relaxed"), "carry-shoulder": ("grip", "relaxed"),
-                "sit-ledge": ("open", "open"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed"),
-                "arms-crossed": ("fist", "fist")}
+                "sit-ledge": ("flat", "relaxed"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed"),
+                "arms-crossed": ("flat", "relaxed"), "run-cover": ("grip", "grip")}
 
 # how a preset moves (figure frame: x her right, y up, z forward; metres per second-ish)
 MOTION = {"run": (0, 0.1, 1.0), "sprint": (0, 0.1, 1.3), "walk": (0, 0, 0.35), "walk-together": (0, 0, 0.35),
           "jump": (0, 0.8, 0.1), "leap": (0, 0.3, 0.9), "land": (0, -0.6, 0.2), "dance-twirl": (0.7, 0.1, 0),
           "kick": (0, 0, 0.3), "punch": (0, 0, 0.4), "swing": (0.3, 0, 0.4),
-          "run-toward": (0, 0.1, 1.0), "sprint-side": (0, 0.1, 1.3), "jump-toward": (0, 0.6, 0.6),
+          "run-toward": (0, 0.1, 1.0), "run-cover": (0, 0.1, 1.0), "sprint-side": (0, 0.1, 1.3), "jump-toward": (0, 0.6, 0.6),
           "jump-strike": (0, 0.7, 0.3), "jump-tuck": (0, 0.9, 0.1), "fall": (0, -1.4, 0.0), "dance-step": (0.4, 0.1, 0.2),
           "cheer": (0, 0.5, 0)}
 

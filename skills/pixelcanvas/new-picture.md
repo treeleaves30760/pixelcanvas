@@ -57,7 +57,9 @@ pixelcanvas figure girl --pose run --at 420,900 --heads 6.5 --yaw 30 --set "head
   none), colour, accessories (hairband hairpin bow ribbon), `bows:<colour>`, `wind:left|right|dx,dy`.
 - `--face`: expression (neutral smile open grin laugh shout angry sad crying teary surprised panicked smug
   embarrassed sleepy closed shut wink), eye colour, gaze (center left right up down up-left up-right ...).
-- Every other option is a `pose` option: `--pose <preset>` (`pixelcanvas pose list`: 73 presets in groups),
+- `--prop <kind>[:r|l|both]` puts a stick, sword, umbrella, bag, ball, book or cup in the hand (`--prop none`: none);
+  `--pose umbrella` holds an umbrella and `--pose run-cover` a bag over the head by themselves.
+- Every other option is a `pose` option: `--pose <preset>` (`pixelcanvas pose list`: 74 presets in groups),
   `--at x,y` (ground point, 0-1000), `--heads` or `--height`, `--yaw`, `--lean --twist --bend <deg>`, `--look
   camera|left|right|up|down|back|at:x,y`, `--energy 0..1`, `--arm-r/-l raised|forward|back|down|bent|out|hip|
   behind|crossed|face|chin|hair`, `--leg-r/-l forward|back|bent|raised|kick|out|tucked|relaxed`, `--hand-shape-r/-l

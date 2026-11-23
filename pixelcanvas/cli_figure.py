@@ -99,7 +99,28 @@ def face_cmd(who: str, spec: str) -> str:
 
 
 FIGURE_OPTS = ("wear", "dress", "clothes", "outfit", "color", "colour", "hair", "hair3d", "face", "expression",
-               "eyes", "gaze")
+               "eyes", "gaze", "prop")
+
+
+def prop_cmds(who: str, preset: str, spec) -> List[str]:
+    """The thing the pose holds: --prop kind[:r|l|both] (or none); without it, the preset's own prop (an umbrella
+    for umbrella, a bag over the head for run-cover)."""
+    from . import pose3d as P3
+    if spec is not None:
+        s = str(spec).strip().lower()
+        if s in ("", "none", "no", "off"):
+            return []
+        kind, _, hand = s.partition(":")
+        return [f"prop {_q(who + '-' + kind)} --kind {_q(kind)} --hand {_q(hand or 'r')} --of {_q(who)}"]
+    try:
+        pk = P3.preset_key(preset) if preset else None
+    except UsageError:
+        return []
+    pr = P3.PRESETS[pk].get("prop") if pk else None
+    if not pr:
+        return []
+    kind, hand = pr
+    return [f"prop {_q(who + '-' + kind)} --kind {kind} --hand {hand} --of {_q(who)}"]
 
 
 def figure_cmds(args: List[str]) -> List[str]:
@@ -124,12 +145,17 @@ def figure_cmds(args: List[str]) -> List[str]:
                 val = rest[i]
             own[{"dress": "wear", "clothes": "wear", "outfit": "wear", "colour": "color",
                  "hair3d": "hair"}.get(key, key)] = val
-        elif key == "pose":
-            pose.append("--preset" + ("=" + val if val is not None else ""))
+        elif key in ("pose", "preset"):
+            if val is None and i + 1 < len(rest):
+                i += 1
+                val = rest[i]
+            own["preset"] = val or ""
+            pose += ["--preset", val or ""]
         else:
             pose.append(t)
         i += 1
     cmds = [" ".join(["pose", _q(who)] + [_q(x) if not x.startswith("--") else x for x in pose])]
+    cmds += prop_cmds(who, own.get("preset", ""), own.get("prop"))
     if own.get("wear"):
         cmds += wear_cmds(who, own["wear"], own.get("color", ""))
     if own.get("hair"):

@@ -33,7 +33,7 @@ pixelcanvas/
                                scene, surface, detail, text, checks, canvas, finish) and hand mode (draw_ref.py);
                                draw_finish.py is `pixelcanvas polish`, the finishing pass of a drawn picture
   cli_figure.py                `pixelcanvas figure`: one line that expands into pose, dress, hair3d and face
-  pose3d.py                    camera, ground plane, anime-proportioned figures, 73 pose presets, modifiers, balance,
+  pose3d.py                    camera, ground plane, anime-proportioned figures, 74 pose presets, modifiers, balance,
                                --check
   figure3d.py, render3d.py     the dressed 3D figure (body, clothes, hair, hands); ray-cast z-buffer rendering
   face3d.py, toon3d.py         anime faces on a 3D head (expressions, gaze); toon line art and cel shading of 3D parts

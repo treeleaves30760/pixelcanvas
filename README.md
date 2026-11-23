@@ -209,7 +209,7 @@ figure boy --pose arms-crossed --at 680,860 --heads 6.5 --yaw -25 --look left --
 - `scene list`: corridor, room, classroom, bedroom, street, platform, outdoor, field, beach, rooftop, stairs, park, track, studio, sky, with
   `--time day|sunset|night` and a colour per surface.
 - `figure <who>`: `--wear` pieces `piece[:colour][:style]`, `--hair` style, bangs, colour and accessories,
-  `--face` expression (18), eye colour and gaze; every other option is a `pose` option: 73 presets
+  `--face` expression (18), eye colour and gaze; `--prop umbrella[:r|l|both]|none` (umbrella and run-cover bring their own); every other option is a `pose` option: 74 presets
   (`pixelcanvas pose list`), `--lean --twist --bend`, `--look`, `--arm-r`, `--leg-l`, `--hand-shape-r`,
   `--hand-r-to`, `--check`.
 - A re-pose updates the guide by itself; `pixelcanvas draw girl --part arm-r` redraws one part;
