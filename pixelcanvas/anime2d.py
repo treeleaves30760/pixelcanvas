@@ -1089,19 +1089,21 @@ def _hair(rig, hair: dict, motion, floating: bool, subj: str, h: float) -> List[
     for name, prs in acc.items():
         out.append(_solid(name, prs[0]["mat"], subj, "hair", prs, rad=0.04 * h, bias=-0.03 * h))
     style = str(hair.get("style") or "medium")
-    clumps = _clumps(rig, locks, style, h)
+    clumps = _clumps(rig, locks, style, h, hair.get("wind"))
     for ci, cl in enumerate(clumps):
-        pts, rr = cl[0], cl[1]
-        # bangs are named apart: the crown highlight and the shading leave them out
-        bang = len(cl) > 2 and bool(cl[2])
+        pts, rr, bang, kind = cl
+        # bangs are named apart: the crown highlight and the shading leave them out; a stray lock or a split tip
+        # is a "strand" (no strand lines of its own)
         frames, dr = _lock_frames(rig, pts, bang)
-        part = _tube(f"{'bangs' if bang else 'clump'}{ci}", "hair", subj, "hair", pts, rr, {"scalp": pts[0]},
+        part = _tube(f"{kind}{ci}", "hair", subj, "hair", pts, rr, {"scalp": pts[0]},
                      point_end=True, n_rings=max(10, 3 * len(pts)), n_pts=14, bias=-0.002 * h, frames=frames,
                      depth_ratio=dr)
         # inner strand lines: one or two confident lines per clump, from near its root toward the tip
         P = np.asarray(pts)
         L = float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1)))
         n_lines = int(np.clip(round(L / (1.0 * h)) + 1, 1, 2)) if L > 3.0 * float(np.max(rr)) else 0
+        if kind == "strand":
+            n_lines = 0
         for li in range(n_lines):
             off = (0.3 if ci % 2 else -0.3, -0.05 if ci % 2 else 0.1)[li]
             t0, t1 = 0.1 + 0.12 * li, 0.55 + 0.12 * ((ci + li) % 3)
@@ -1134,7 +1136,7 @@ def _lock_frames(rig, pts, bang: bool):
     return frames, np.full(len(P), 0.45 if bang else 0.5)
 
 
-CLUMPS = {"long": 9, "medium": 8, "bob": 7, "short": 11, "ponytail": 7, "twintails": 10, "braid": 6, "bun": 6,
+CLUMPS = {"long": 10, "medium": 9, "bob": 7, "short": 11, "ponytail": 7, "twintails": 10, "braid": 6, "bun": 6,
           "buns": 6, "braids": 6}
 
 
@@ -1165,61 +1167,215 @@ def _kmeans(X: np.ndarray, k: int, iters: int = 20) -> np.ndarray:
 
 
 def _taper(t: np.ndarray, bang: bool = False) -> np.ndarray:
-    """Width profile of a drawn lock along its length (0 root .. 1 tip): full near the root, a gentle swell, then
-    narrowing to a sharp point (a leaf, not a sausage)."""
-    t = np.asarray(t, float)
-    sw = 1.0 + 0.12 * np.sin(np.pi * np.clip(t / 0.6, 0, 1))
-    k = 1.3 if bang else 1.7
-    return np.maximum(sw * (1.0 - t ** k) ** 0.9, 0.0) + 0.004
+    """Width profile of a drawn lock along its length (0 root .. 1 tip): a little narrower at the root, widest about
+    a quarter of the way down, then a long narrowing to a sharp point (a leaf, not a sausage or a slab)."""
+    t = np.clip(np.asarray(t, float), 0.0, 1.0)
+    peak = 0.2 if bang else 0.28
+    rise = 0.8 + 0.3 * np.sin(0.5 * np.pi * np.clip(t / peak, 0, 1))
+    u = np.clip((t - peak) / (1.0 - peak), 0.0, 1.0)
+    fall = (1.0 - u ** 1.5) * (1.0 - u) ** 0.45
+    return np.maximum(rise * fall, 0.0) + 0.004
 
 
-def _clumps(rig, locks: Dict[str, list], style: str, h: float) -> List[Tuple[np.ndarray, np.ndarray]]:
-    """The 3D locks gathered into a few big clumps (bangs apart from the rest), each with an S-curve and a sharp
-    tip: an anime head of hair is 6-10 clumps, not a curtain of strands."""
-    chains = []
+def _hash01(i: int, salt: int) -> float:
+    """A fixed pseudo-random number in 0..1 for clump ``i`` (the same hair every time)."""
+    x = math.sin(i * 12.9898 + salt * 78.233) * 43758.5453
+    return x - math.floor(x)
+
+
+def _cut_chain(P: np.ndarray, frac: float) -> np.ndarray:
+    """The first ``frac`` of a chain's length (above 1: the chain goes on the way its last third points),
+    resampled to the same number of points."""
+    P = np.asarray(P, float)
+    n = len(P)
+    if frac > 1.001 and n >= 3:
+        d = P[-1] - P[-1 - n // 3]
+        P = np.vstack([P, P[-1] + d * (frac - 1.0) * 3.0])
+        frac = 1.0
+    s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    if s[-1] <= 1e-9:
+        return P[:n]
+    ts = np.linspace(0, s[-1] * min(frac, 1.0), n)
+    return np.stack([np.interp(ts, s, P[:, c]) for c in range(3)], 1)
+
+
+def _across(rig, P: np.ndarray) -> np.ndarray:
+    """Per point, the direction across the hair surface (perpendicular to the lock and to the outward normal)."""
+    T = np.gradient(P, axis=0)
+    out = []
+    for i in range(len(P)):
+        n = P[i] - rig.cr_c
+        x = np.cross(T[i], n)
+        out.append(unit(x) if np.linalg.norm(x) > 1e-9 else perp_basis(T[i])[0])
+    return np.array(out)
+
+
+def _outward(rig, p: np.ndarray) -> np.ndarray:
+    """The horizontal direction from the head's axis out to ``p`` (where a tip flicks away from the face)."""
+    up = rig.Hd[:, 1]
+    d = p - rig.cr_c
+    d = d - up * float(d @ up)
+    return unit(d) if np.linalg.norm(d) > 1e-9 else rig.Hd[:, 0]
+
+
+def _shape_lock(rig, P: np.ndarray, r_root: float, ci: int, h: float, *, bang: bool = False, lf: float = 1.0,
+                s_amp: float = 0.45, flick: float = 0.0, wind=None, sink: bool = True):
+    """One drawn lock from a chain: cut to ``lf`` of its length, given an S-curve across the hair, a tip that
+    flicks out (secondary motion; with wind, more toward the wind) and the leaf taper."""
+    P = _cut_chain(np.asarray(P, float), lf)
+    t = np.linspace(0, 1, len(P))
+    rr = r_root * _taper(t, bang)
+    L = float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1)))
+    X = _across(rig, P)
+    ph = 2 * math.pi * _hash01(ci, 3)
+    sgn = 1.0 if ci % 2 == 0 else -1.0
+    # an S across the lock: zero at the root, the swing grows toward the tip
+    # waves of about a head and a half whatever the lock's length (a long lock is two or three S's, visible in a
+    # close-up too), growing from the root over its first half head
+    arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    lam = max(0.6 * L, 1.6 * h) if L > 1.6 * h else L / 0.9
+    amp = s_amp * (float(np.mean(rr)) + 0.06 * min(L, 1.6 * h))
+    s = sgn * amp * np.sin(2 * math.pi * arc / max(lam, 1e-6) + ph) * np.clip(arc / (0.5 * h), 0, 1)
+    # the swing is across the lock and out from the head (a lock beside the face waves in the picture, not
+    # toward the viewer)
+    out_ = np.array([_outward(rig, q) for q in P])
+    Xs = X if bang else np.array([unit(0.5 * x_ + o_) for x_, o_ in zip(X, out_)])
+    P = P + Xs * s[:, None]
+    if flick and L > 0:
+        tip = np.clip((t - 0.55) / 0.45, 0, 1) ** 2
+        d = _outward(rig, P[-1])
+        if wind is not None:
+            d = unit(d * 0.4 + wind)
+        P = P + d[None] * (flick * L * tip)[:, None]
+    if sink and not bang:
+        # the root sinks under the cap: the crown outline stays one smooth curve, the tips carry the rhythm
+        P = P.copy()
+        P[0] = P[0] + unit(rig.cr_c - P[0]) * 0.7 * float(rr[0])
+    return P, rr
+
+
+def _clumps(rig, locks: Dict[str, list], style: str, h: float, wind=None) -> List[tuple]:
+    """The 3D locks gathered into a few big clumps per mass (bangs, the back and sides, a tail), each an S-curve
+    lock with a pointed tip, of varied widths and lengths so the silhouette breaks into locks; a few split tips and
+    thin stray locks on long hair; a tail is a bundle of separate locks. Each item: (points, radii, bang, kind)."""
+    chains, names = [], []
     for name, chain in locks.items():
         P = np.array([c["a"] for c in chain] + [chain[-1]["b"]], float)
         r = np.array([c["ra"] for c in chain] + [max(chain[-1]["rb"], 0.004)], float)
-        chains.append(_resample_chain(P, r, 8))
+        chains.append(_resample_chain(P, r, 10))
+        names.append(name)
     if not chains:
         return []
     if style == "spiky":
-        return [(P, float(r[0]) * 1.1 * _taper(np.linspace(0, 1, len(r)), True)) for P, r in chains]
+        out = []
+        for i, (P, r) in enumerate(chains):
+            # spikes of different sizes, a few bent: a crown of points, not a hedgehog of identical spikes
+            wf = 0.75 + 0.55 * _hash01(i, 1)
+            lf = 0.62 + 0.38 * _hash01(i, 2)
+            Pm, rr = _shape_lock(rig, P, float(r[0]) * 1.1 * wf, i, h, bang=True, lf=lf, s_amp=0.6,
+                                 flick=0.05 * _hash01(i, 4), sink=False)
+            out.append((Pm, rr, False, "clump"))
+        return out
     Hd = rig.Hd
-    front = []
-    for P, r in chains:
-        q = Hd.T @ (P[0] - rig.J["head"])
-        front.append(q[2] > 0.12 * h and (Hd.T @ (P[-1] - P[0]))[1] < 0)
-    out = []
-    for grp, k in ((True, 4), (False, CLUMPS.get(style, 8))):
-        idx = [i for i, f in enumerate(front) if f == grp]
-        if not idx:
+    wv = None
+    if wind is not None:
+        wv = np.array([float(wind[0]), -float(wind[1]), 0.0])
+        wv = unit(wv) if np.linalg.norm(wv) > 1e-6 else None
+    tail = [i for i, n in enumerate(names) if n.startswith("tail")]
+    front, rest = [], []
+    for i, (P, r) in enumerate(chains):
+        if i in tail:
             continue
-        X = np.array([chains[i][0].ravel() / h for i in idx])
-        lab = _kmeans(X, min(k, len(idx)))
-        for c in sorted(set(lab.tolist())):
-            mem = [chains[idx[i]] for i in np.flatnonzero(lab == c)]
+        q = Hd.T @ (P[0] - rig.J["head"])
+        # bangs: roots on the front of the crown (a braid's tail end down on the chest is not a bang)
+        (front if (q[2] > 0.12 * h and q[1] > 0.0 and (Hd.T @ (P[-1] - P[0]))[1] < 0) else rest).append(i)
+    out = []
+    # ---- bangs: clumps of different widths in a fixed rhythm (narrow, wide, narrow at the centre, wide, narrow);
+    # the clumps over the eyes end higher, the centre and the temples reach lower, so the eyes stay in the gaps
+    if front:
+        front.sort(key=lambda i: float((Hd.T @ (chains[i][0][0] - rig.cr_c))[0]))
+        n = len(front)
+        cuts = [0, 1, 3, 4, 6, 7] if n == 7 else sorted({0, n} | {round(n * f) for f in (0.15, 0.42, 0.58, 0.85)})
+        groups = [front[a:b] for a, b in zip(cuts[:-1], cuts[1:]) if b > a]
+        G = len(groups)
+        for gi, g in enumerate(groups):
+            mem = [chains[i] for i in g]
             Pm = np.mean([m[0] for m in mem], 0)
             spread = np.max([np.linalg.norm(m[0] - Pm, axis=1) + m[1] for m in mem], 0)
-            rr = np.maximum(spread * 0.55, np.mean([m[1] for m in mem], 0) * 1.3)
-            t = np.linspace(0, 1, len(Pm))
-            # rhythm: big and small clumps in turn, the small ones a little shorter
-            big = 1.0 if c % 3 != 1 else 0.72
-            if big < 1.0 and len(Pm) > 2:
-                Pm = Pm[0] + (Pm - Pm[0]) * 0.86
-            r_root = float(np.max(rr[:max(2, len(rr) // 3)]))
+            r_root = float(np.max(np.maximum(spread * 0.62, np.mean([m[1] for m in mem], 0) * 1.25)[:4]))
+            edge = gi in (0, G - 1)
+            centre = G >= 3 and gi == G // 2
+            lf = 1.06 if edge else (1.04 if centre else 0.88)
+            Pm, rr = _shape_lock(rig, Pm, r_root * (0.85 if (edge or centre) else 1.05), 40 + gi, h, bang=True,
+                                 lf=lf, s_amp=0.3, flick=0.0)
+            out.append((Pm, rr, True, "bangs"))
+    # ---- the back and sides: k-means clumps, then each one shaped on its own
+    if rest:
+        k = CLUMPS.get(style, 8)
+        X = np.array([chains[i][0].ravel() / h for i in rest])
+        lab = _kmeans(X, min(k, len(rest)))
+        longish = style in ("long", "medium")
+        for c in sorted(set(lab.tolist())):
+            mem = [chains[rest[i]] for i in np.flatnonzero(lab == c)]
+            Pm = np.mean([m[0] for m in mem], 0)
+            spread = np.max([np.linalg.norm(m[0] - Pm, axis=1) + m[1] for m in mem], 0)
+            rr0 = np.maximum(spread * 0.5, np.mean([m[1] for m in mem], 0) * 1.3)
+            r_root = float(np.max(rr0[:max(2, len(rr0) // 3)]))
             if style == "short":
                 r_root = min(r_root, 0.12 * h)       # a short cut hugs the skull: no puffs
-            rr = r_root * big * _taper(t, grp)
-            # the root sinks under the cap: the crown outline stays one smooth curve, the tips carry the rhythm
-            Pm = Pm.copy()
-            if not grp:
-                Pm[0] = Pm[0] + unit(rig.cr_c - Pm[0]) * 0.7 * float(rr[0])
-            # an S-curve across the clump
-            X3, _ = perp_basis(Pm[-1] - Pm[0])
-            sgn = 1.0 if c % 2 == 0 else -1.0
-            Pm = Pm + X3[None] * (sgn * 0.3 * float(np.mean(rr)) * np.sin(2 * math.pi * t) * t)[:, None]
-            out.append((Pm, rr, grp))
+            # a clump is a lock, not a curtain: at most about a quarter of the head wide
+            r_root = min(r_root, 0.17 * h)
+            # rhythm: big and small clumps, long and shorter ones, never two alike
+            wf = 0.78 + 0.42 * _hash01(c, 1)
+            lf = (0.72 + 0.28 * _hash01(c, 2)) if longish else (0.85 + 0.15 * _hash01(c, 2))
+            flick = (0.03 + 0.04 * _hash01(c, 4)) if longish else 0.02
+            if wv is not None:
+                flick *= 2.2
+            # calm straight hair: gentle S's; hair in the wind: stronger waves
+            sa = (0.55 if wv is not None else 0.32) if longish else 0.22
+            P2, rr = _shape_lock(rig, Pm, r_root * wf, c, h, lf=lf, s_amp=sa, flick=flick,
+                                 wind=wv)
+            out.append((P2, rr, False, "clump"))
+            if longish:
+                # the back layer: a wider, calmer copy of the clump set back behind it, so the gaps between the
+                # clumps in front show hair (the darker under-layer), not the sky through a curtain of slats
+                Pu = np.asarray(Pm, float) - Hd[:, 2][None] * 0.9 * r_root
+                Pu, ru = _shape_lock(rig, Pu, r_root * 1.25, c, h, lf=min(1.0, lf * 0.88),
+                                     s_amp=sa, flick=flick, wind=wv)
+                out.append((Pu, ru, False, "under"))
+            L = float(np.sum(np.linalg.norm(np.diff(P2, axis=0), axis=1)))
+            if longish and c % 3 == 0 and L > 6 * r_root:
+                # a split tip: a thinner lock leaves the clump half way down and ends beside its point
+                j0 = len(P2) // 2
+                Q = P2[j0:].copy()
+                t = np.linspace(0, 1, len(Q))
+                X3 = _across(rig, Q)
+                sg = 1.0 if _hash01(c, 5) > 0.5 else -1.0
+                Q = Q + X3 * (sg * 0.9 * float(rr[j0]) * t ** 1.2)[:, None]
+                Q = _cut_chain(Q, 0.8 + 0.3 * _hash01(c, 6))
+                out.append((Q, 0.55 * float(rr[j0]) * _taper(t), False, "strand"))
+        # stray locks: two or three thin long S-curves at the edge of the mass (flyaways)
+        if longish:
+            def reach(i):
+                v = chains[rest[i]][0][-1] - rig.cr_c
+                return -float(np.linalg.norm(v - Hd[:, 1] * float(v @ Hd[:, 1])))
+            for si, i in enumerate(sorted(range(len(rest)), key=reach)[:2]):
+                P, r = chains[rest[i]]
+                d = _outward(rig, P[len(P) // 2])
+                t = np.linspace(0, 1, len(P))
+                Q = P + d[None] * (float(r[0]) * 0.9 * np.sin(np.pi * t * 0.8))[:, None]
+                Q, rq = _shape_lock(rig, Q, float(r[0]) * 0.42, 60 + si, h, lf=0.7 + 0.25 * _hash01(si, 7),
+                                    s_amp=1.2, flick=0.1, wind=wv)
+                out.append((Q, rq, False, "strand"))
+    # ---- a tail (ponytail, twintails): every lock of the bundle drawn on its own, of different lengths, so it
+    # widens from the tie and ends in several points
+    for ti, i in enumerate(tail):
+        P, r = chains[i]
+        wf = 0.8 + 0.4 * _hash01(ti, 8)
+        lf = 0.7 + 0.3 * _hash01(ti, 9)
+        Pm, rr = _shape_lock(rig, P, float(np.max(r[:3])) * 1.25 * wf, 80 + ti, h, lf=lf, s_amp=0.6,
+                             flick=0.04 + 0.05 * _hash01(ti, 10), wind=wv, sink=False)
+        out.append((Pm, rr, False, "clump"))
     return out
 
 

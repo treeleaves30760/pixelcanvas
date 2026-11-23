@@ -593,6 +593,14 @@ def _strand_rgb(p, pt: dict, cache: dict) -> Optional[Tuple[int, int, int]]:
     return dc.lch_to_rgb(0.62 * L, min(60.0, 1.2 * C + 6.0), h)
 
 
+def _air_pockets(lab: np.ndarray, size: float) -> np.ndarray:
+    """Small areas of air enclosed by the figures (not touching the picture's edge, smaller than ``size`` across)."""
+    n, cl, st, _ = cv2.connectedComponentsWithStats((lab < 0).astype(np.uint8), 4)
+    border = set(np.unique(np.concatenate([cl[0], cl[-1], cl[:, 0], cl[:, -1]])).tolist())
+    keep = [i for i in range(1, n) if i not in border and max(st[i, cv2.CC_STAT_WIDTH], st[i, cv2.CC_STAT_HEIGHT]) < size]
+    return np.isin(cl, keep)
+
+
 def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     """Stroke specs (canvas px) for the parts of the subjects in ``subj_keep`` (and groups)."""
     R = sc["R"]
@@ -602,6 +610,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     out = []
     rgb_cache: dict = {}
     torso_rad = {pt["subj"]: float(pt.get("rad", 0.17)) for pt in sc["parts"] if pt["name"] == "torso"}
+    pockets = None
     for k, (pt, o) in enumerate(zip(sc["parts"], sc["outs"])):
         if o is None or not pt.get("line", True) or pt["subj"] not in subj_keep:
             continue
@@ -621,6 +630,15 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 far = np.concatenate([R.at(st["pts"] + st["nrm"] * d_) for d_ in (0.006 * S, 0.012 * S)])
                 if np.isin(far, own_k).mean() > 0.5:
                     c = 3 if hair_k else 2
+            if hair_k and c == 1 and st.get("nrm") is not None and len(st["pts"]) >= 3:
+                # the edge of a small window of air walled in by the hair (between waving locks, the neck and a
+                # shoulder): a lock edge, not the figure's contour (no heavy black ring round each gap)
+                if pockets is None:
+                    pockets = _air_pockets(R.lab, 0.09 * S * R.s)
+                q_ = np.round((st["pts"] + st["nrm"] * 0.004 * S) * R.s).astype(int)
+                ok_ = (q_[:, 0] >= 0) & (q_[:, 1] >= 0) & (q_[:, 0] < R.W) & (q_[:, 1] < R.H)
+                if ok_.any() and pockets[q_[ok_, 1], q_[ok_, 0]].mean() > 0.5:
+                    c = 3
             if hair_k and st.get("nrm") is not None:
                 if c == 3:
                     # a lock edge inside the hair tapers into the mass at both ends; a short scrap of one is
@@ -1999,7 +2017,11 @@ def _hair_bands(p, mp: dict, subjects: List[str], lv) -> list:
         th0 = ang_up - side * 0.22     # turned toward the light
         r_out, r_in = 0.8 * R, 0.7 * R
         n_teeth = 8
-        teeth = np.abs(np.sin((th + 1.05) / 2.1 * math.pi * n_teeth)) ** 1.5
+        # teeth of uneven width and depth (strokes of a brush, not a saw)
+        u_ = (th + 1.05) / 2.1
+        u_ = u_ + 0.035 * np.sin(u_ * 17.0)
+        teeth = np.abs(np.sin(u_ * math.pi * n_teeth)) ** 1.5 * (0.6 + 0.5 * np.abs(np.sin(3.7 * np.floor(u_ * n_teeth)
+                                                                                           + 1.0)))
         outer = [(cx + r_out * math.cos(th0 + t), cy - r_out * math.sin(th0 + t)) for t in th]
         inner = [(cx + (r_in - 0.09 * R * tt) * math.cos(th0 + t), cy - (r_in - 0.09 * R * tt) * math.sin(th0 + t))
                  for t, tt in zip(th, teeth)]
@@ -2015,6 +2037,16 @@ def _hair_bands(p, mp: dict, subjects: List[str], lv) -> list:
                                   for a_ in np.linspace(a0, a1, 6)]
             band &= ~dc.poly_mask(p.H, p.W, np.array(wedge))
         band &= hm
+        # the ring lies on the locks: it breaks where one lock meets the next (not across the cap's own edge)
+        locks_ = [k for k in hair_ids if tb[k]["name"] != "hair-cap"]
+        if locks_:
+            up_ = cv2.resize(lab, (p.W, p.H), interpolation=cv2.INTER_NEAREST)
+            lk_ = np.isin(up_, locks_)
+            seam = np.zeros_like(lk_)
+            seam[:, 1:] |= (up_[:, 1:] != up_[:, :-1]) & lk_[:, 1:] & lk_[:, :-1]
+            seam[1:, :] |= (up_[1:] != up_[:-1]) & lk_[1:] & lk_[:-1]
+            rr_ = max(1, int(round(0.004 * max(p.W, p.H))))
+            band &= ~(cv2.dilate(seam.astype(np.uint8), np.ones((2 * rr_ + 1, 2 * rr_ + 1), np.uint8)) > 0)
         face = _smooth_up(np.isin(lab, [k for k, t in enumerate(tb) if t["subj"] == el["subject"]
                                         and t["group"] == "head"]), p)
         band &= ~face
