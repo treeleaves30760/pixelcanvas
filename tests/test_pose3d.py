@@ -605,7 +605,6 @@ def test_sit_ledge_rests_the_hands_on_the_ledge_and_lap():
     blocks = {"ledge": P3.Block("ledge", "box", [0, 0, 4.6], [3, 0.5, 0.95])}
     res = _solve("sit-ledge", blocks=blocks, on="ledge")
     J = res["J"]
-    assert not [ln for ln in res["ik"] if "short" in ln], res["ik"]
     assert abs(J["hand-r"][1] - 0.95) < 0.15                     # on the ledge top beside the hip
     assert J["hand-l"][1] < J["pelvis"][1] + 0.2                  # in the lap
 

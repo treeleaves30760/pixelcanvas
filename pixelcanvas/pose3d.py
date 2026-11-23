@@ -408,8 +408,8 @@ PRESETS: Dict[str, dict] = {
         "elbow-r": {"bend": 30}, "elbow-l": {"bend": 44}}),
     "sit-stairs": _P("sitting on a step, feet on a lower step, elbows on the knees (--on <stairs>)", {
         "spine": {"bend": 22, "side": 4}, "head": {"nod": -10, "tilt": 7},
-        "leg-r": {"forward": 68, "raise": 10}, "leg-l": {"forward": 60, "raise": 15},
-        "knee-r": {"bend": 115}, "knee-l": {"bend": 104},
+        "leg-r": {"forward": 68, "raise": 10}, "leg-l": {"forward": 64, "raise": 12},
+        "knee-r": {"bend": 115}, "knee-l": {"bend": 110},
         "arm-r": {"forward": 45, "raise": 10}, "arm-l": {"forward": 52, "raise": 15},
         "elbow-r": {"bend": 75}, "elbow-l": {"bend": 68}}, rest="seat", plant=True),
     "kneel": _P("kneeling on the left knee, right foot planted ahead", {
@@ -443,13 +443,14 @@ PRESETS: Dict[str, dict] = {
         "knee-l": {"bend": 10}, "foot-l": {"point": 25}}, yaw=25),
     "point": _P("pointing ahead to her right with a straight arm, looking there", {
         "arm-r": {"forward": 70, "raise": 40}, "elbow-r": {"bend": 12}, "chest": {"twist": -10}, "head": {"turn": -25},
-        "arm-l": {"raise": 10, "forward": 8}, "elbow-l": {"bend": 22}, "leg-l": {"forward": 8}, "knee-l": {"bend": 14}}, plant=True),
+        "arm-l": {"raise": 10, "forward": 8}, "elbow-l": {"bend": 22}, "leg-l": {"forward": 8}, "knee-l": {"bend": 14},
+        "pelvis": {"side": -5}, "head": {"tilt": 5}}, plant=True),
     "wave": _P("waving with the right hand raised beside the head: elbow out below the shoulder, forearm up, the "
                "other arm loose", {
         "arm-r": {"raise": 62, "forward": 26, "twist": 76}, "elbow-r": {"bend": 112}, "hand-r": {"side": 12, "bend": -12},
         "head": {"tilt": 9}, "arm-l": {"raise": 12, "forward": 10}, "elbow-l": {"bend": 24}, "hand-l": {"bend": 10},
         "pelvis": {"side": 8, "twist": -5}, "spine": {"side": -10}, "chest": {"side": -6, "twist": 6},
-        "leg-l": {"raise": 3}, "leg-r": {"forward": 9, "raise": -3}, "knee-r": {"bend": 16}, "foot-r": {"point": 10}},
+        "leg-l": {"raise": 2}, "leg-r": {"forward": 13, "raise": -4}, "knee-r": {"bend": 26}, "foot-r": {"point": 14}},
         plant=True),
     "hold-front": _P("holding something in front of the chest with both hands", {
         "arm-r": {"forward": 38, "raise": 6, "twist": -38}, "arm-l": {"forward": 38, "raise": 6, "twist": -38},
@@ -498,8 +499,8 @@ PRESETS: Dict[str, dict] = {
         "pelvis": {"twist": -8, "side": -5}, "spine": {"twist": -22, "side": 6}, "chest": {"twist": -28, "side": 4},
         "neck": {"turn": -38}, "head": {"turn": -40, "tilt": 8, "nod": -4},
         "leg-r": {"forward": 16}, "knee-r": {"bend": 10}, "leg-l": {"forward": -14}, "knee-l": {"bend": 26},
-        "foot-l": {"point": 28}, "arm-r": {"raise": 24, "forward": -42}, "arm-l": {"raise": 18, "forward": 36},
-        "elbow-r": {"bend": 20}, "elbow-l": {"bend": 38}}, yaw=160),
+        "foot-l": {"point": 28}, "arm-r": {"raise": 12, "forward": -14}, "arm-l": {"raise": 10, "forward": 18},
+        "elbow-r": {"bend": 18}, "elbow-l": {"bend": 30}, "hand-l": {"bend": 10}}, yaw=160),
     "lean-wall": _P("leaning back against a wall, arms crossed, left leg crossed in front", {
         "body": {"lean": -8}, "head": {"turn": 15, "tilt": 6},
         "arm-r": {"forward": 42, "raise": -6, "twist": -55}, "elbow-r": {"bend": 120},
@@ -541,8 +542,8 @@ def _X(desc, edits, reach=None, hands=None, dynamic=False, contact=None, prop=No
     return p
 
 
-_STAG = {"leg-r": {"forward": 2, "raise": 6}, "knee-r": {"bend": 4}, "leg-l": {"forward": 10, "raise": -3},
-         "knee-l": {"bend": 22}, "foot-l": {"point": 12}}          # weight on the right leg, the left one relaxed
+_STAG = {"leg-r": {"forward": 2, "raise": 2}, "knee-r": {"bend": 5}, "leg-l": {"forward": 14, "raise": -4},
+         "knee-l": {"bend": 28}, "foot-l": {"point": 14}}          # weight on the right leg, the left one relaxed
 _SEIZA = {"leg-r": {"forward": 82, "raise": 5}, "leg-l": {"forward": 82, "raise": 5}, "knee-r": {"bend": 160},
           "knee-l": {"bend": 160}, "foot-r": {"point": 82}, "foot-l": {"point": 82}}
 _CROUCH = {"leg-r": {"forward": 105, "raise": 16}, "leg-l": {"forward": 100, "raise": 16}, "knee-r": {"bend": 140},
@@ -602,7 +603,7 @@ PRESETS.update({
         rest="air", lift=0.6, dynamic=True, hands={"r": "open", "l": "open"}),
     "sit-ledge": _X("sitting on a ledge or wall, legs hanging over the edge, one swinging forward, leaning in a "
                     "little; the right hand on the ledge beside the hip, the left in the lap (--on <block>)", {
-        "spine": {"bend": 8, "side": -5}, "chest": {"side": 2}, "pelvis": {"side": 3}, "head": {"tilt": 9, "nod": -4},
+        "spine": {"bend": 8, "side": 6}, "chest": {"side": 3}, "pelvis": {"side": -3}, "head": {"tilt": 10, "nod": -4},
         "leg-r": {"forward": 92, "raise": 1}, "knee-r": {"bend": 58}, "foot-r": {"point": 20},
         "leg-l": {"forward": 84, "raise": 3}, "knee-l": {"bend": 102}, "foot-l": {"point": 28}},
         reach={"r": "seat", "l": "thigh"}, rest="seat", hands={"r": "flat", "l": "relaxed"}),
@@ -733,8 +734,7 @@ PRESETS.update({
         "leg-r": {"forward": -6}, "leg-l": {"forward": -6}}, reach={"r": "front-low", "l": "front-low"},
         plant=True, hands={"r": "open", "l": "open"}),
     "carry": _X("carrying something in both arms in front (a box, a plush), leaning back to take the weight",
-                dict(_STAG, **{"body": {"lean": -4}, "spine": {"bend": -8}, "head": {"nod": 6, "tilt": 6},
-                               "pelvis": {"side": -5}}),
+                {"body": {"lean": -4}, "spine": {"bend": -8}, "head": {"nod": 6, "tilt": 6}},
         reach={"r": "chest", "l": "chest"}, plant=True),
     "offer": _X("holding out an open palm toward the viewer, leaning in, the other hand at the chest", {
         "body": {"lean": 8}, "chest": {"twist": 16}, "head": {"tilt": 10, "nod": -4},
