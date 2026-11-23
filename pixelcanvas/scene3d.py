@@ -402,6 +402,7 @@ def kit_room(k: Kit, classroom: bool = False, bedroom: bool = False) -> None:
         k.line([sx, cyc, D - 0.03], [sx + 0.07, cyc - 0.04, D - 0.03], 3, 0.6)
         # the teacher's dais along the front wall, the teacher's desk on it (both stand on the floor plane)
         dh_ = 0.2
+        _floor_shadow(k, sx - bw / 2 - 0.62, D - 1.33, sx + bw / 2 + 0.66, D - 1.2, 0.35, 0.003)
         k.box(sx - bw / 2 - 0.6, 0, D - 1.25, sx + bw / 2 + 0.6, dh_, D - 0.01, _mix(k.col("floor"), (0, 0, 0), 0.12),
               "dais", 2, 0.8)
         k.item = "lectern"
@@ -569,6 +570,18 @@ def kit_cliff(k: Kit) -> None:
     k.clouds = [(300, 0.4, 1.0), (760, 0.55, 1.3)]
 
 
+def _floor_shadow(k: Kit, x0: float, z0: float, x1: float, z1: float, strength: float = 0.35,
+                  soft: float = 0.004) -> None:
+    """A soft darker patch on the floor under a piece of furniture (its contact / occlusion shadow)."""
+    f = k.face([[x0, 0.002, z0], [x1, 0.002, z0], [x1, 0.002, z1], [x0, 0.002, z1]], (0, 0, 0), "floor-shadow", 1,
+               outline=False)
+    f["normal"] = np.array([0, 1.0, 0])
+    if k.item:
+        f["item"] = k.item                               # it goes with its furniture when that is cleared
+    f["shadow"] = strength
+    f["soft"] = soft
+
+
 def _turn_since(k: Kit, nf: int, nl: int, cx: float, cz: float, ang: float) -> None:
     """Turn the faces and lines added since (``nf``, ``nl``) about the vertical axis through (cx, cz)."""
     if abs(ang) < 1e-6:
@@ -597,6 +610,7 @@ def _desk(k: Kit, x: float, z: float, rgb, rng=None, ang: float = 0.0) -> None:
     for lx in (x - w / 2 + 0.03, x + w / 2 - 0.06):
         k.box(lx, 0, z + d - 0.06, lx + 0.03, h - t, z + d - 0.03, leg, "desk", 3, 0.6)
         k.box(lx, 0, z + 0.03, lx + 0.03, h - t, z + 0.06, leg, "desk", 3, 0.6)
+    _floor_shadow(k, x - w / 2 + 0.02, z + 0.02, x + w / 2 + 0.05, z + d + 0.03, 0.3)
     k.box(x - w / 2, h - t, z, x + w / 2, h, z + d, rgb, "desk", 3, 0.8)
     k.box(x - w / 2 + 0.04, h - 0.22, z + 0.04, x + w / 2 - 0.04, h - t, z + d - 0.04, _mix(rgb, (0, 0, 0), 0.35),
           "desk", 3, 0.6)
@@ -630,6 +644,7 @@ def _chair(k: Kit, x: float, z: float, rgb, ang: float = 0.0) -> None:
     for lx in (x - w / 2 + 0.02, x + w / 2 - 0.04):
         for lz in (z - d / 2 + 0.02, z + d / 2 - 0.04):
             k.box(lx, 0, lz, lx + 0.025, h, lz + 0.025, leg, "chair", 3, 0.5)
+    _floor_shadow(k, x - w / 2 + 0.02, z - d / 2 + 0.02, x + w / 2 + 0.04, z + d / 2 + 0.02, 0.26)
     k.box(x - w / 2, h, z - d / 2, x + w / 2, h + 0.03, z + d / 2, rgb, "chair", 3, 0.7)
     zb = z - d / 2
     for lx in (x - w / 2 + 0.02, x + w / 2 - 0.045):
@@ -1158,6 +1173,10 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
         haze = _mix(kit.col("wall"), (255, 255, 255), 0.35) * mult
     else:
         haze = np.asarray(sky_hor, float)
+        # far grass fades into a ground-tinted air, not into the bare sky colour (no band under the far trees)
+        sea = any(f_["kind"] == "sea" for f_ in kit.far)
+        if kit.ground is not None and kit.ground["region"] == "ground" and not sea:
+            haze = _mix(haze, np.asarray(kit.ground["rgb"], float) * mult, 0.4)
     # the sky: one soft gradient top to horizon
     if kit.sky:
         t = np.clip(ys / max(hz, 1.0), 0, 1) ** 1.4
@@ -1331,6 +1350,11 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
             col = base * mult * (1.0 if lam > -0.05 else 0.84)
             if abs(nrm[1]) > 0.9 and nrm[1] < 0:              # an underside: in shadow
                 col = base * mult * 0.8
+        if f.get("shadow"):
+            a_ = cv2.GaussianBlur(mb.astype(np.float32), (0, 0), max(1.0, float(f.get("soft", 0.004)) * S))
+            a_ = a_ * float(f["shadow"]) * (depth < 1e3)
+            img[:] = img * (1 - 0.55 * a_[..., None])
+            continue
         if f.get("glow"):
             # a soft glint (a lamp mirrored in a polished floor): blurred and laid over later
             glows.append((mb, np.asarray(col, np.float32), float(f["glow"])))
@@ -2001,7 +2025,7 @@ def scene_files(p) -> List[str]:
     return SCENE_FILES + [f"regions/{n}.png" for n in p.state.get("regions", {})] +         [f"regions/{n}.png" for n in ("wall", "floor", "ceiling", "sky", "ground")]
 
 
-FURNITURE = ("desk", "chair", "lectern", "bench", "vending", "bed", "blanket", "pillow")
+FURNITURE = ("desk", "chair", "lectern", "bench", "vending", "bed", "blanket", "pillow", "floor-shadow")
 
 
 def clear_round_figures(kit: Kit, p) -> None:
