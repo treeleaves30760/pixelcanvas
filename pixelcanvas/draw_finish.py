@@ -475,7 +475,11 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
             continue
         c, a = _pm_blur(img, m, sk)
         base = base * (1 - a[..., None]) + c * a[..., None]
-    base = background_air(base, ~figs_d[focus], zb, zf, amount)
+    # the air reaches right up to the figure's painted edge and its outline (a ring left out reads as a halo)
+    keep_f = fmask.copy()
+    if fm.get("line_a") is not None:
+        keep_f |= (cv2.dilate((fm["line_a"] > 0.1).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & figs_d[focus]
+    base = background_air(base, ~keep_f, zb, zf, amount)
     base = paste_figure(base, img, fmask, fm.get("line_a"), S)
     return base, float((sb > 0.5).mean())
 
@@ -537,10 +541,12 @@ def figure_fringe(p, fm: dict, line_a: Optional[np.ndarray]) -> np.ndarray:
         g = np.stack([gx[ys, xs], gy[ys, xs]], 1)
         g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-6)
         hit = np.zeros(len(ys), bool)
-        for t in np.arange(1.0, 2.0 * r + 1.0, 1.0):
+        # the line met must be the outline itself (at the shape's edge), not a strand or fold line further in
+        Le = L & (bgd <= 1.5 * r)
+        for t in np.arange(1.0, r + 1.0, 1.0):
             qx = np.clip(np.round(xs + g[:, 0] * t).astype(int), 0, p.W - 1)
             qy = np.clip(np.round(ys + g[:, 1] * t).astype(int), 0, p.H - 1)
-            hit |= L[qy, qx]
+            hit |= Le[qy, qx]
         out[ys[hit], xs[hit]] = True
     return out
 
@@ -803,6 +809,30 @@ def cmd_polish(ctx, args: List[str]):
     if fm is not None:
         la_ = p.layer("line", create=False)
         fm["line_a"] = la_[..., 3] if la_ is not None else None
+        # each figure's shape is what is painted of it: its fills and its lines (the label map can run a few
+        # pixels past the drawn outline; a rim or a paste there would put a halo on the background)
+        fl_ = p.layer("flat", create=False)
+        if fl_ is not None and (fl_[..., 3] > 0.5).any():
+            painted = fl_[..., 3] > 0.5
+            for ln_ in ("shade", "paint"):
+                l2_ = p.layer(ln_, create=False)
+                if l2_ is not None:
+                    painted |= l2_[..., 3] > 0.5
+            if la_ is not None:
+                painted |= la_[..., 3] > 0.1
+            from scipy import ndimage as ndi
+            S_ = float(max(p.W, p.H))
+            for k_ in fm["figs"]:
+                m_ = fm["figs"][k_]
+                # small pockets the label map leaves open inside a figure (between locks of hair) but the fills
+                # cover: part of the figure (no rim light round each)
+                holes = ndi.binary_fill_holes(m_) & ~m_
+                if holes.any():
+                    lab_h, n_h = ndi.label(holes)
+                    sz = np.bincount(lab_h.ravel())
+                    small = np.flatnonzero(sz < (0.03 * S_) ** 2)
+                    m_ = m_ | (np.isin(lab_h, small[small > 0]) & painted)
+                fm["figs"][k_] = m_ & painted
     fig_default = 1.0 if fm is not None else 0.0
     # the rim by the scene's light: strong against a low sun or a lamp at night, light by day
     t_key = str((dc.dstate(p).get("key_light") or {}).get("time", "day"))
