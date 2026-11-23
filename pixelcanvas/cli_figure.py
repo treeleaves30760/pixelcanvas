@@ -44,7 +44,7 @@ def wear_cmds(who: str, spec: str, default_color: str = "") -> List[str]:
         for x in parts[1:]:
             xl = x.lower()
             key = next((k for k, vals in DRESS_VALUES.items() if xl in vals), None)
-            if xl in ("short", "long") and piece in ("shirt", "blouse", "hoodie") and "sleeve" not in opts:
+            if xl in ("short", "long") and piece in ("shirt", "blouse", "sailor", "hoodie") and "sleeve" not in opts:
                 key = "sleeve"
             if "=" in x:
                 k, v = x.split("=", 1)

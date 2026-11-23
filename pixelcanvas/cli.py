@@ -605,7 +605,10 @@ HELP_NOTES = {
 
 HELP_SYNTAX = {"figure": "figure <who>   options: --wear --color --hair --face --expression --eyes --gaze --prop kind[:r|l|both]"
                          "|none, and every pose "
-                         "option (--pose <preset> --at --heads --yaw --lean --twist --look --arm-r --hand-shape-r ...)",
+                         "option (--pose <preset> --at --heads --yaw --lean --twist --look --arm-r --hand-shape-r ...); "
+                         "--wear \"piece:colour:option,...\" (pieces: `dress list`; a uniform: "
+                         "\"sailor:white,ribbon:red,skirt:navy:pleated\" or \"blazer:navy,shirt:white,tie:#a03040,"
+                         "pants:navy\"; a hoodie has its hood, drawstrings, pocket and ribbed bands)",
                "face": "face <who>   options: --expression --eyes --gaze --weight --keep-eyes   (a 3D figure's face)"}
 HELP_SUBWORDS = {"line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
                  "dress": ("list",), "block": ("list",), "stage": ("done",), "region": ("add", "list", "rest"),

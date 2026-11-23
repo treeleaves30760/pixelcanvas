@@ -165,7 +165,30 @@ def material_colours(p, el: dict) -> Dict[str, Tuple[int, int, int]]:
         lum = 0.3 * sh[0] + 0.59 * sh[1] + 0.11 * sh[2]
         tgt, f = ((120, 116, 120), 0.5) if lum > 150 else ((24, 20, 20), 0.6)
         out["sole"] = tuple(int(round(c + (t - c) * f)) for c, t in zip(sh, tgt))
+    gs = lk["garments"]
+    if "sailor" in gs:
+        # the sailor collar: its own colour (--trim), else the skirt's, else navy
+        sc = (gs["sailor"] or {}).get("trim")
+        out["sailor-collar"] = _col(p, sc, "#24305a") if sc else out.get("skirt", dc.from_hex("#24305a"))
+    # a jacket and trousers (a skirt) of one colour: the jacket a step lighter, the trousers a step darker, so the
+    # hem reads as a hem (an illustrator separates them by value, not only by a line)
+    for top in ("blazer", "jacket", "coat", "hoodie"):
+        for low in ("pants", "shorts", "skirt"):
+            if top in out and low in out and top in gs and low in gs:
+                a, b = dc.rgb_to_lch(out[top]), dc.rgb_to_lch(out[low])
+                dh = abs((a[2] - b[2] + 180.0) % 360.0 - 180.0)
+                if abs(a[0] - b[0]) < 9.0 and abs(a[1] - b[1]) < 14.0 and dh < 30.0:
+                    # a dark cloth needs the larger step (a near-black suit reads as one mass otherwise)
+                    up = 12.0 if a[0] < 22.0 else (8.0 if a[0] < 32.0 else 4.5)
+                    out[top] = shift_l(out[top], up)
+                    out[low] = shift_l(out[low], -4.5)
     return out
+
+
+def shift_l(rgb, dl: float) -> Tuple[int, int, int]:
+    """``rgb`` lighter (dl > 0) or darker by dl in LCh lightness, its hue kept."""
+    L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
+    return tuple(int(v) for v in dc.lch_to_rgb(float(np.clip(L + dl, 3.0, 98.0)), C, h))
 
 
 def block_colour(p, el: dict) -> Tuple[int, int, int]:
@@ -182,6 +205,7 @@ def block_colour(p, el: dict) -> Tuple[int, int, int]:
 
 SKIN_PARTS = ("skin",)
 PART_WORDS = {"skin": ("skin",), "hair": ("hair",), "blouse": ("blouse", "shirt", "top"), "shirt": ("shirt", "top"),
+              "sailor": ("sailor", "top"),
               "blazer": ("blazer", "jacket"), "jacket": ("jacket",), "coat": ("coat",), "hoodie": ("hoodie",),
               "skirt": ("skirt",), "dress": ("dress",), "pants": ("pants", "trousers"), "shorts": ("shorts",),
               "socks": ("socks",), "thigh-highs": ("thigh", "stockings"), "shoes": ("shoes", "loafers"),
