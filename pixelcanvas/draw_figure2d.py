@@ -668,7 +668,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 # bigger forms take a heavier line (torso > leg > arm > neck > hand > foot)
                 ref = torso_rad.get(pt["subj"], 0.17) * 0.4
                 if str(pt["group"]).startswith("hand-"):
-                    w *= 0.62               # a hand: a light line, so narrow fingers and the gaps between them read
+                    w *= 0.55               # a hand: a light line, so narrow fingers and the gaps between them read
                 else:
                     w *= float(np.clip((float(pt.get("rad", ref)) / max(ref, 1e-6)) ** 0.3, 0.72, 1.1))
             pts_ = st["pts"] if block else _ease_corners(st["pts"], st["closed"], 0.0028 * S / step)

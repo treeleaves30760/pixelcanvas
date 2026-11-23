@@ -7,8 +7,10 @@ is read off that buffer the way an illustrator draws a hand:
 
 - the silhouette: the outline of everything, closed and smoothed (fingers closer than a pixel or two on the canvas
   merge, so a small hand reads as a mitten with a thumb and an index finger);
-- one to four inner lines: where a finger lies over the palm or another finger (depth edges: the curled fingers of
-  a fist, the thumb across them) and the separations between neighbouring fingers.
+- inner lines by priority, as many as the hand's size on the canvas carries (one on a mitten-sized hand, two on a
+  full-shot hand, four on a close one): the thumb's own edge first (what tells a hand from a mitten), then for a
+  curled hand the knuckle arc, then the separations between fingers. Fingers closer than about two lines' width
+  are closed into one shape with a thin separation line (no slit filled with ink).
 
 The part returned is a flat shape2d blob (``flat3`` outline, ``details`` lines) lying in that plane, so it
 foreshortens exactly as the posed hand does, front or back, left or right. A hand gripping a prop is two parts:
@@ -30,7 +32,8 @@ from .shape2d import unit
 # thumb (two segment directions in (u, t, n): along the fingers, toward the thumb side, out of the palm)
 _FIST_THUMB = ((0.7, 0.05, 0.7), (0.26, -0.94, 0.21))
 SHAPES: Dict[str, dict] = {
-    "relaxed": {"curl": [(14, 22, 12), (22, 28, 14), (28, 32, 16), (34, 36, 18)], "spread": (8, 0, -3, -7),
+    # relaxed: a gentle curl that grows from the index to the little finger (never a hook: a claw)
+    "relaxed": {"curl": [(8, 12, 6), (12, 16, 8), (16, 20, 10), (21, 24, 12)], "spread": (7, 0, -3, -6),
                 "thumb": ((0.8, 0.48, 0.35), (0.92, 0.08, 0.38))},       # along the index, a little forward
     "open": {"curl": [(4, 6, 4), (3, 5, 3), (4, 6, 4), (6, 8, 5)], "spread": (10, 2, -5, -12), "thumb": ((0.5, 0.85, 0.08), (0.7, 0.7, 0.0))},
     "spread": {"curl": [(2, 3, 2)] * 4, "spread": (18, 4, -9, -24), "thumb": ((0.3, 0.95, 0.0), (0.5, 0.86, 0.0))},
@@ -344,7 +347,7 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     grid_per_canvas = (GRID / (ext / L)) / canvas_px if canvas_px else 1.0
     # a slit between two fingers narrower than about two of the hand's lines would fill with ink: it is closed and
     # drawn as one thin separation line instead
-    close_r = int(max(1, round((1.6 if small else 1.4) * grid_per_canvas)))
+    close_r = int(max(1, round((2.0 if (small or medium) else 1.4) * grid_per_canvas)))
     ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_r + 1, 2 * close_r + 1))
     covm = cv2.morphologyEx(cover.astype(np.uint8), cv2.MORPH_CLOSE, ker)
     gL = GRID / (ext / L)                                   # grid px per hand length
