@@ -89,7 +89,7 @@ _BROW = {"angry": (-0.34, 0.2), "shout": (-0.36, 0.22), "sad": (0.3, -0.16), "cr
 _LID = {"sleepy": 0.42, "smug": 0.3}
 
 
-def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round"):
+def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round", detail=1, key=1.0):
     W, Hh = EYE_W, EYE_H
     _, opn = _EYE.get(e, ("open", 1.0))
     tilt_in = {"angry": -0.2, "shout": -0.2, "sad": 0.14, "teary": 0.12, "embarrassed": 0.06}.get(e, 0.0)
@@ -115,26 +115,51 @@ def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round
     icx = cx + gx * W                         # gaze x is in the picture frame, the same for both eyes
     icy = cy + (-0.06 + gy) * Hh
     out.append({"name": f"iris-{s}", "pts": _ell(icx, icy, ir * W, iry * Hh, 32), "closed": True,
-                "weight": 0.0, "taper": "none", "kind": "iris", "fill": iris_rgb, "clip": f"white-{s}"})
+                "weight": 0.0, "taper": "none", "kind": "iris", "clip": f"white-{s}",
+                "fill": _tint(iris_rgb, -0.5) if detail >= 2 else iris_rgb})
+    if detail >= 2:
+        # a large eye: a dark rim round the iris, the colour inside it
+        out.append({"name": f"irisin-{s}", "pts": _ell(icx, icy - 0.02 * Hh, 0.88 * ir * W, 0.9 * iry * Hh, 32),
+                    "closed": True, "weight": 0.0, "taper": "none", "kind": "iris", "fill": iris_rgb,
+                    "clip": f"iris-{s}"})
     # a darker upper band under the lid
     band = np.vstack([_ell(icx, icy, ir * W, iry * Hh, 18, 0.0, math.pi),
                       _curve([[icx - ir * W, icy + 0.02 * Hh], [icx, icy - 0.12 * Hh],
                               [icx + ir * W, icy + 0.02 * Hh]], 10)])
+    if detail >= 2:
+        # the gradient: a middle step under the dark band, so the iris goes dark -> colour -> light top to bottom
+        mid = np.vstack([_ell(icx, icy, ir * W, iry * Hh, 18, 0.0, math.pi),
+                         _curve([[icx - ir * W, icy - 0.16 * Hh], [icx, icy - 0.3 * Hh],
+                                 [icx + ir * W, icy - 0.16 * Hh]], 10)])
+        out.append({"name": f"irismid-{s}", "pts": mid, "closed": True, "weight": 0.0, "taper": "none",
+                    "kind": "iris", "fill": _tint(iris_rgb, -0.2), "clip": f"irisin-{s}"})
     out.append({"name": f"irisdark-{s}", "pts": band, "closed": True, "weight": 0.0, "taper": "none",
-                "kind": "iris", "fill": _tint(iris_rgb, -0.45), "clip": f"iris-{s}"})
+                "kind": "iris", "fill": _tint(iris_rgb, -0.45), "clip": f"irisin-{s}" if detail >= 2 else f"iris-{s}"})
     # a lighter lower crescent
     cres = np.vstack([_ell(icx, icy, 0.82 * ir * W, 0.86 * iry * Hh, 16, math.pi * 1.1, math.pi * 1.9),
                       _ell(icx, icy - 0.28 * iry * Hh, 0.6 * ir * W, 0.38 * iry * Hh, 16, math.pi * 1.95,
                            math.pi * 1.05)])
     out.append({"name": f"irislight-{s}", "pts": cres, "closed": True, "weight": 0.0, "taper": "none",
-                "kind": "iris", "fill": _tint(iris_rgb, 0.5), "clip": f"iris-{s}"})
+                "kind": "iris", "fill": _tint(iris_rgb, 0.5), "clip": f"irisin-{s}" if detail >= 2 else f"iris-{s}"})
+    if detail >= 2:
+        # the ring of light colour at the bottom: a brighter, thinner crescent inside the first
+        glow = np.vstack([_ell(icx, icy - 0.1 * iry * Hh, 0.7 * ir * W, 0.72 * iry * Hh, 16, math.pi * 1.18,
+                               math.pi * 1.82),
+                          _ell(icx, icy - 0.36 * iry * Hh, 0.5 * ir * W, 0.34 * iry * Hh, 16, math.pi * 1.9,
+                               math.pi * 1.1)])
+        out.append({"name": f"irisglow-{s}", "pts": glow, "closed": True, "weight": 0.0, "taper": "none",
+                    "kind": "iris", "fill": _tint(iris_rgb, 0.72), "clip": f"irisin-{s}"})
     pr = 0.42 if e != "panicked" else 0.26
     out.append({"name": f"pupil-{s}", "pts": _ell(icx, icy + 0.03 * Hh, ir * W * pr, iry * Hh * pr * 1.05, 24),
                 "closed": True, "weight": 0.0, "taper": "none", "kind": "pupil", "clip": f"iris-{s}",
                 "fill": _tint(iris_rgb, -0.75)})
-    # catch-lights: a big one high on the light's side (the picture's left), a small one low on the other side
-    for k, (dx, dy, r) in enumerate(((0.36, 0.3, 0.13), (-0.42, -0.45, 0.06))):
-        hx, hy = icx + dx * ir * W, icy + dy * iry * Hh
+    # catch-lights on the key light's side (``key``: +1 = the head's +x, the picture's left when she faces you):
+    # a big one high, a small one low; a large eye adds a tiny third high on the other side
+    shines = [(0.36, 0.3, 0.13), (0.3, -0.5, 0.06)]
+    if detail >= 2:
+        shines.append((-0.46, 0.12, 0.035))
+    for k, (dx, dy, r) in enumerate(shines):
+        hx, hy = icx + key * dx * ir * W, icy + dy * iry * Hh
         out.append({"name": f"shine-{s}{k}", "pts": _ell(hx, hy, r * W, r * W * 1.15, 16), "closed": True,
                     "weight": 0.0, "taper": "none", "kind": "shine", "fill": (255, 255, 255), "clip": f"white-{s}"})
     drop = _LID.get(e, 0.0)
@@ -168,8 +193,11 @@ def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round
     out.append({"name": f"lash-{s}", "pts": lash, "closed": False, "weight": 2.2, "taper": "both", "kind": "lash",
                 "rgb": lash_rgb, "wprof": [[0, 0.35], [0.3, 0.9], [0.65, 1.3], [0.85, 1.15], [1, 0.5]]})
     if shape != "narrow":
-        # lash flicks past the outer corner: two short tapered strokes sweeping out and up
-        for k_, (u0, v0, du, dv) in enumerate(((0.5, out_y + 0.12, 0.2, 0.2), (0.36, top * 0.9 + 0.1, 0.16, 0.24))):
+        # lash flicks past the outer corner: two short tapered strokes sweeping out and up (three on a large eye)
+        fl = [(0.5, out_y + 0.12, 0.2, 0.2), (0.36, top * 0.9 + 0.1, 0.16, 0.24)]
+        if detail >= 2:
+            fl.append((0.18, top + 0.2, 0.1, 0.2))
+        for k_, (u0, v0, du, dv) in enumerate(fl):
             out.append({"name": f"flick-{s}{k_}", "pts": _curve([P(u0, v0), P(u0 + 0.6 * du, v0 + 0.55 * dv),
                                                                  P(u0 + du, v0 + dv)], 6),
                         "closed": False, "weight": 1.0, "taper": "end", "kind": "lash", "rgb": lash_rgb})
@@ -179,18 +207,23 @@ def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round
                 "closed": False, "weight": 0.8, "taper": "both", "kind": "lid", "rgb": lash_rgb})
     # the lid crease above
     out.append({"name": f"lid-{s}", "pts": _curve([P(-0.26, top + 0.2), P(0.15, top + 0.3), P(0.5, out_y + 0.25)]),
-                "closed": False, "weight": 0.55, "taper": "both", "kind": "lid", "rgb": lash_rgb})
+                "closed": False, "weight": 0.55 if detail >= 1 else 0.4, "taper": "both", "kind": "lid",
+                "rgb": lash_rgb})
+
 
 
 EYE_SHAPES = ("round", "narrow", "droopy", "sharp")
 
 
 def features(expression: str, iris_rgb=(70, 110, 190), lash_rgb=(40, 28, 34), gaze=(0.0, 0.0),
-             brow_rgb=None, shape: str = "round", marks=()) -> List[dict]:
+             brow_rgb=None, shape: str = "round", marks=(), detail: int = 1, key: float = 1.0) -> List[dict]:
     """Head-frame specs of the face. Each open eye: lid crease, white with the lash's shadow, iris (a darker upper
     band under the lid, a lighter lower crescent), pupil, two catch-lights, the upper lash line (heavy, tapered, a
     flick at the outer corner) and a lower lash hint. ``gaze`` moves the irises (head units, x toward the picture's
-    left when she faces you, y up)."""
+    left when she faces you, y up). ``detail`` follows the face's size on the canvas: 0 a small face (clean), 1 the
+    default, 2 a large face (iris rim and gradient steps, a ring of light colour, a third catch-light, a third
+    lash flick, a nose shadow, the mouth's inside, the lower lip, blush hatching). ``key`` is the key
+    light's side on the head (+1: the head's +x)."""
     e = expression_key(expression) or "neutral"
     out: List[dict] = []
     W, Hh = EYE_W, EYE_H
@@ -251,11 +284,17 @@ def features(expression: str, iris_rgb=(70, 110, 190), lash_rgb=(40, 28, 34), ga
                     out.append({"name": f"drop-{s}{k}", "pts": drop, "closed": True, "weight": 0.6, "taper": "none",
                                 "kind": "tear", "fill": (190, 228, 255), "float": True, "rgb": (84, 140, 196)})
             continue
-        _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape)
+        _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape, detail, key)
     # nose: a small mark on the shadow side
-    out.append({"name": "nose", "pts": np.array([[0.014, -0.17], [0.018, -0.2], [0.002, -0.214]]), "closed": False,
-                "weight": 0.85, "taper": "both", "kind": "nose"})
-    _mouth(out, e)
+    ns = -1.0 if key > 0 else 1.0               # the nose's mark and shadow on the side away from the light
+    out.append({"name": "nose", "pts": np.array([[ns * 0.014, -0.17], [ns * 0.018, -0.2], [ns * 0.002, -0.214]]),
+                "closed": False, "weight": 0.85, "taper": "both", "kind": "nose"})
+    if detail >= 2:
+        # a soft shadow beside and under the nose tip
+        out.append({"name": "noseshade", "pts": np.array([[ns * 0.004, -0.15], [ns * 0.03, -0.2], [ns * 0.014, -0.224],
+                                                          [-ns * 0.01, -0.222]]),
+                    "closed": True, "weight": 0.0, "taper": "none", "kind": "shade", "fill": None, "alpha": 0.5})
+    _mouth(out, e, detail)
     if e in ("crying", "smile", "grin", "laugh", "panicked", "surprised", "embarrassed", "teary", "wink", "shut"):
         strong = e in ("embarrassed", "crying")
         for s, sg in (("r", 1.0), ("l", -1.0)):
@@ -263,13 +302,13 @@ def features(expression: str, iris_rgb=(70, 110, 190), lash_rgb=(40, 28, 34), ga
                                                           0.038 if strong else 0.032, 24),
                         "closed": True, "weight": 0.0, "taper": "none", "kind": "blush", "fill": (240, 130, 140),
                         "alpha": 0.55 if strong else 0.38})
-            if e == "embarrassed":
+            if e == "embarrassed" or detail >= 2:
                 for k in range(3):
                     x0 = sg * (0.15 + 0.04 * k)
                     out.append({"name": f"hatch-{s}{k}", "pts": np.array([[x0 + 0.012, -0.196],
                                                                           [x0 - 0.012, -0.234]]),
-                                "closed": False, "weight": 0.7, "taper": "both", "kind": "hatch",
-                                "rgb": (206, 92, 108)})
+                                "closed": False, "weight": 0.7 if e == "embarrassed" else 0.5, "taper": "both",
+                                "kind": "hatch", "rgb": (206, 92, 108) if e == "embarrassed" else (226, 128, 136)})
     _marks(out, e, set(marks or ()))
     if e == "panicked" and "sweat" not in set(marks or ()):
         out.append({"name": "sweat", "pts": _curve([[0.5, 0.3], [0.47, 0.15], [0.5, 0.1], [0.53, 0.15], [0.5, 0.3]]),
@@ -317,13 +356,19 @@ def _marks(out: List[dict], e: str, marks: set) -> None:
                             "closed": False, "weight": 0.7, "taper": "both", "kind": "hatch", "rgb": (206, 92, 108)})
 
 
-def _mouth(out: List[dict], e: str) -> None:
+def _mouth(out: List[dict], e: str, detail: int = 1) -> None:
     mx, my = 0.0, -0.33
     mouth_fill = (150, 50, 62)
 
     def line(pts, w=1.0):
         out.append({"name": "mouth", "pts": _curve(pts), "closed": False, "weight": w, "taper": "both",
                     "kind": "mouth"})
+        if detail >= 2:
+            # the lower lip: a short soft stroke under the mouth's middle
+            y0 = float(np.asarray(pts, float)[:, 1].min()) - 0.03
+            out.append({"name": "lip", "pts": _curve([[-0.018, y0 + 0.002], [0.0, y0 - 0.002], [0.018, y0 + 0.002]],
+                                                     6),
+                        "closed": False, "weight": 0.55, "taper": "both", "kind": "lip", "rgb": (196, 120, 116)})
     if e in ("neutral", "sleepy", "closed"):
         line([[-0.045, my], [0.0, my - 0.006], [0.045, my]])
         return
@@ -372,7 +417,14 @@ def _mouth(out: List[dict], e: str) -> None:
                           _curve([[0.1, my + 0.02], [0.06, my - 0.1], [-0.06, my - 0.1], [-0.1, my + 0.02]])])
     out.append({"name": "mouth", "pts": loop, "closed": True, "weight": 1.0, "taper": "none", "kind": "mouth",
                 "fill": mouth_fill})
-    if e in ("shout", "laugh"):
+    if detail >= 2:
+        # the mouth's inside: a darker shadow under the upper lip
+        ty = float(loop[:, 1].max())
+        out.append({"name": "mouthshade", "pts": np.array([[-0.2, ty + 0.02], [0.2, ty + 0.02], [0.2, ty - 0.022],
+                                                           [0.0, ty - 0.03], [-0.2, ty - 0.022]]),
+                    "closed": True, "weight": 0.0, "taper": "none", "kind": "teeth", "fill": (104, 30, 44),
+                    "clip": "mouth"})
+    if e in ("shout", "laugh") or (detail >= 2 and e in ("grin", "crying")):
         ty = float(loop[:, 1].max())
         out.append({"name": "teeth", "pts": np.array([[-0.09, ty + 0.01], [0.09, ty + 0.01], [0.09, ty - 0.018],
                                                       [-0.09, ty - 0.018]]),
@@ -384,6 +436,9 @@ def _mouth(out: List[dict], e: str) -> None:
                                                   0.03 if e != "open" else 0.02, 20),
                     "closed": True, "weight": 0.0, "taper": "none", "kind": "tongue", "fill": (226, 120, 132),
                     "clip": "mouth"})
+
+
+_FRONT_KINDS = ("mouth", "lip", "teeth", "tongue", "nose", "shade", "hatch", "blush")
 
 
 def project(rig, cam, specs: List[dict], depth: Optional[np.ndarray] = None, depth_scale: float = 1.0,
@@ -416,6 +471,14 @@ def project(rig, cam, specs: List[dict], depth: Optional[np.ndarray] = None, dep
         nrm = Wp - rig.cr_c
         toward = cam.C - Wp
         vis &= (nrm * toward).sum(1) > -0.002
+        if sp["kind"] in _FRONT_KINDS:
+            # the mouth, nose and cheek marks turn with the front of the face: where that surface turns past about
+            # 70 degrees from the viewer (toward the far contour) they are left out, never drawn along the outline
+            Ai = np.linalg.inv(rig.Hd @ np.diag([0.4, 0.55, 0.42]) * rig.h)
+            g = ((Wp - (rig.cr_c - rig.Hd[:, 1] * 0.08 * rig.h)) @ Ai.T) @ Ai
+            g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-12)
+            tw = toward / np.maximum(np.linalg.norm(toward, axis=1, keepdims=True), 1e-12)
+            vis &= (g * tw).sum(1) > 0.34
         q = dict(sp)
         q["px"], q["vis"] = px, vis
         out.append(q)

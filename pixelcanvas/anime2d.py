@@ -354,12 +354,11 @@ def _face_profile(rig, h: float) -> List[dict]:
     for a_, b_, ra, rb in ((nose_root - Hd[:, 2] * 0.02 * h, tip, 0.012 * h, 0.012 * h),
                            (nose_tip - Hd[:, 2] * 0.03 * h - Hd[:, 1] * 0.015 * h, tip, 0.016 * h, 0.011 * h)):
         out.append(rcone(a_, b_, ra, rb))
-    # lips and a soft chin for the side view
+    # the lips for the side view
     from .render3d import ell_prim
-    lip, chin = F3.face_surface(rig, np.array([[0.0, -0.3], [0.0, -0.42]]))
-    # (the jaw cone recedes under the nose: the lips and chin sit forward of it, under the nose tip)
-    out.append(ell_prim(lip + Hd[:, 2] * 0.002 * h, Hd, (0.04 * h, 0.026 * h, 0.03 * h)))
-    out.append(ell_prim(chin + Hd[:, 2] * 0.005 * h + Hd[:, 1] * 0.01 * h, Hd, (0.06 * h, 0.05 * h, 0.045 * h)))
+    lip = F3.face_surface(rig, np.array([[0.0, -0.3]]))[0]
+    # (the jaw's front wedge carries the chin: only a small lip bump, set mostly into the face)
+    out.append(ell_prim(lip - Hd[:, 2] * 0.012 * h, Hd, (0.04 * h, 0.024 * h, 0.03 * h)))
     for pr in out:
         pr.update({"owner": "x", "piece": "head", "part": "head", "mat": "skin", "seam": "mat", "group": "head"})
     return out
@@ -374,6 +373,7 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     tpl = template(body.heads, is_male(subj, el))
     J = fit_joints(J, F, tpl, h, k)
     rig = F3.Rig(body, J, F)
+    rig.male = is_male(subj, el)
     garments = (look or {}).get("garments") or {}
     tor = Torso(body, J, F, h, k, tpl, female=not is_male(subj, el))
     _limb_tops(J, F, tpl, h, k)
@@ -399,9 +399,6 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     head_pr = []
     for pr in hp:
         if pr["piece"] == "head":
-            if pr["t"] == "rcone":
-                # a small pointed chin; a boy's jaw a little longer
-                pr = dict(pr, rb=0.045 * h, b=pr["b"] + rig.Hd[:, 1] * (0.02 if not is_male(subj, el) else -0.012) * h)
             head_pr.append(pr)
     if eye is not None:
         # the nose's outline only near profile: in three-quarter view it would leave an arc past the far cheek
@@ -409,7 +406,9 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
         if abs(float(rig.Hd[:, 0] @ to_eye)) > 0.8 * float(np.linalg.norm(to_eye)):
             head_pr += _face_profile(rig, h)
     # no joint shared with the neck: the chin's line is always drawn
-    parts.append(_solid("head", "skin", subj, "head", head_pr, {"head": J["head"]}, rad=0.42 * h, bias=0.08 * h))
+    parts.append(_solid("head", "skin", subj, "head", head_pr, {"head": J["head"]}, rad=0.42 * h, bias=0.08 * h,
+                        # the head shades as one rounded form (no creases where the cheeks and jaw meet the skull)
+                        smooth_nrm=(rig.cr_c + rig.Hd[:, 1] * (-0.08 * h), rig.Hd @ np.diag([0.4, 0.55, 0.42]) * h)))
     for pr in hp:
         if pr["piece"].startswith("ear-"):
             parts.append(_solid(pr["piece"], "skin", subj, "head", [pr], {"ear": None}, rad=0.08 * h, bias=0.09 * h))

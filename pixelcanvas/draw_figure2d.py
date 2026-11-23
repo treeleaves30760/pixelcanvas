@@ -318,7 +318,7 @@ def _outline(p, cam, pt: dict, R) -> Optional[dict]:
             return None
         pad = 0.15 * (q.max(0) - q.min(0)).max() + 4
         hit = R.hits(cam, pt["prims"], (q[:, 0].min() - pad, q[:, 1].min() - pad, q[:, 0].max() + pad,
-                                        q[:, 1].max() + pad))
+                                        q[:, 1].max() + pad), smooth=pt.get("smooth_nrm"))
         if hit is None:
             return None
         poly = S2.mask_outline(hit[0], hit[1], R.s)
@@ -775,6 +775,24 @@ def _profile_face(rig, cam, specs: List[dict], expression: str, side: float, hp:
     return keep + out
 
 
+FACE_DETAIL_PX = (90.0, 170.0)       # head heights (canvas px) from which a face gets the default / the full detail
+
+
+def _key_side(p, rig, cam) -> float:
+    """+1 when the key light falls on the side of the head's +x (the picture's left when the face looks at you),
+    -1 for the other side: the catch-lights sit on the light's side, the nose's shadow on the other."""
+    sl = scene_light(p)
+    d = dc.dstate(p)
+    lt = d.get("light", {}) if d.get("light", {}).get("set") or sl is None else {"deg": sl["deg"], "z": sl["z"]}
+    lx = math.cos(math.radians(float(lt.get("deg", 135.0))))
+    hc = rig.J["head"]
+    q, _ = cam.project(np.array([hc, hc + rig.Hd[:, 0] * rig.h]))
+    hx = float(q[1][0] - q[0][0])
+    if abs(lx) < 0.08 or abs(hx) < 1e-6:
+        return 1.0
+    return 1.0 if (lx > 0) == (hx > 0) else -1.0
+
+
 def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     """Face fills (Fill ops for the paint layer) and line specs on the 2D head of figure ``el``."""
     from .draw_render import HAIR, _col, look_of
@@ -798,14 +816,18 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     brow = tuple(int(v * 0.62) for v in dc.shadow_of(_col(p, (lk.get("hair") or {}).get("color"), HAIR), 1.5))
     gz = FC.gaze_key(fc.get("gaze")) if fc.get("gaze") else (0.0, 0.0)
     from .anime2d import is_male
+    rig.male = is_male(el["subject"], el)
     shape = str(fc.get("eye-shape") or ("narrow" if is_male(el["subject"], el) else "round"))
-    specs = FC.project(rig, cam, FC.features(fc.get("expression", "neutral"), iris, lash, gz or (0.0, 0.0),
-                                             brow_rgb=brow, shape=shape, marks=fc.get("marks") or ()))
-    # the face's line weights follow the head's size on the canvas: a small face keeps thin, readable lines
+    # the face's line weights and detail follow the head's size on the canvas: a small face keeps thin, readable
+    # lines and a clean eye, a large one gets the full anime eye
     from .draw_line import base_width
     hc = rig.J["head"]
     hp = max(float(np.linalg.norm(np.subtract(*cam.project(np.array([hc, hc + rig.Hd[:, a] * rig.h]))[0])))
              for a in (0, 1))
+    detail = 2 if hp >= FACE_DETAIL_PX[1] else (1 if hp >= FACE_DETAIL_PX[0] else 0)
+    specs = FC.project(rig, cam, FC.features(fc.get("expression", "neutral"), iris, lash, gz or (0.0, 0.0),
+                                             brow_rgb=brow, shape=shape, marks=fc.get("marks") or (),
+                                             detail=detail, key=_key_side(p, rig, cam)))
     side = float(rig.Hd[:, 0] @ ((cam.C - hc) / max(1e-9, float(np.linalg.norm(cam.C - hc)))))
     if abs(side) > 0.85 and float(rig.Hd[:, 2] @ (cam.C - hc)) > -0.2 * float(np.linalg.norm(cam.C - hc)):
         specs = _profile_face(rig, cam, specs, fc.get("expression", "neutral"), side, hp, iris, lash, shape)
@@ -843,7 +865,7 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
         if far_eye:
             vis = vis & ~cut(P)
         sp["vis2"] = vis
-        if sp.get("fill") is None and sp["kind"] != "skin":
+        if sp.get("fill") is None and sp["kind"] not in ("skin", "shade"):
             continue
         if vis.mean() < (0.25 if sp["kind"] == "tear" else 0.5):
             continue
@@ -861,7 +883,8 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
         clips[sp["name"]] = m
         if m.sum() < 3:
             continue
-        col = tuple(int(c) for c in (sp["fill"] if sp.get("fill") is not None else skin))
+        col = tuple(int(c) for c in (sp["fill"] if sp.get("fill") is not None else
+                                     (_skin_shadow(skin, 0.8) if sp["kind"] == "shade" else skin)))
         if sp["kind"] in ("white", "shine") and sp["name"].split("-")[0] in ("white", "shine"):
             # the eye whites and catch-lights stay bright under a scene's night / sunset light
             sc["eye_glow"] = m if sc.get("eye_glow") is None else (sc["eye_glow"] | m)
@@ -870,14 +893,26 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
         elif sp["kind"] == "blush":
             fills.append(Fill(mask_rle=mask_to_rle(m), color=col, feather=0.003 * max(p.W, p.H),
                               opacity=float(sp.get("alpha", 0.4))))
+        elif sp["kind"] == "shade":
+            fills.append(Fill(mask_rle=mask_to_rle(m), color=col, feather=max(1.0, 0.04 * hp),
+                              opacity=float(sp.get("alpha", 0.5))))
         else:
             fills.append(Fill(mask_rle=mask_to_rle(m), color=col, feather=0.6,
                               opacity=0.85 if sp["kind"] == "tear" else 1.0))
+    # an eye turned almost out of sight (the far eye near the contour): none of its marks, no lash scraps on the
+    # outline
+    gone = {sp["name"].partition("-")[2] for sp in specs if sp["name"].startswith("white-") and
+            float(np.mean(sp["vis2"])) < 0.5}
     for sp in specs:
         if sp["weight"] <= 0:
             continue
+        nm_, _, side_ = sp["name"].partition("-")
+        if side_[:1] in gone and nm_ in _EYE_PARTS:
+            continue
         P, vis = sp["px"], sp["vis2"]
         for run in S2.runs(vis, False):
+            if sp["kind"] in ("mouth", "lip") and len(run) < 0.4 * len(P):
+                continue                    # a scrap of the mouth at the edge of the visible face
             if len(run) >= 2:
                 lines.append({"name": sp["name"], "px": P[run], "closed": bool(sp["closed"] and vis.all()),
                               "weight": round(sp["weight"] * wk, 3), "taper": sp["taper"], "rgb": sp.get("rgb"),
