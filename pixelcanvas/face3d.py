@@ -160,13 +160,19 @@ def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round
     # the lash mass: a filled dark shape above the line, thickest over the pupil's outer third, tapering to
     # both corners (it carries the eye at small sizes)
     t = np.linspace(0, 1, len(lash))
-    th = np.interp(t, [0, 0.25, 0.55, 0.78, 0.92, 1], [0.0, 0.1, 0.2, 0.24, 0.14, 0.0])
-    th = th * Hh * (0.75 if shape == "narrow" else 1.0)
+    th = np.interp(t, [0, 0.2, 0.5, 0.75, 0.9, 1], [0.02, 0.14, 0.27, 0.32, 0.18, 0.0])
+    th = th * Hh * (0.7 if shape == "narrow" else 1.0)
     top_edge = lash + np.stack([np.zeros(len(lash)), th], 1)
     out.append({"name": f"lashfill-{s}", "pts": np.vstack([lash, top_edge[::-1]]), "closed": True, "weight": 0.0,
                 "taper": "none", "kind": "lashfill", "fill": tuple(int(v) for v in lash_rgb)})
-    out.append({"name": f"lash-{s}", "pts": lash, "closed": False, "weight": 2.0, "taper": "both", "kind": "lash",
-                "rgb": lash_rgb, "wprof": [[0, 0.4], [0.3, 0.85], [0.72, 1.25], [1, 0.6]]})
+    out.append({"name": f"lash-{s}", "pts": lash, "closed": False, "weight": 2.2, "taper": "both", "kind": "lash",
+                "rgb": lash_rgb, "wprof": [[0, 0.35], [0.3, 0.9], [0.65, 1.3], [0.85, 1.15], [1, 0.5]]})
+    if shape != "narrow":
+        # lash flicks past the outer corner: two short tapered strokes sweeping out and up
+        for k_, (u0, v0, du, dv) in enumerate(((0.5, out_y + 0.12, 0.2, 0.2), (0.36, top * 0.9 + 0.1, 0.16, 0.24))):
+            out.append({"name": f"flick-{s}{k_}", "pts": _curve([P(u0, v0), P(u0 + 0.6 * du, v0 + 0.55 * dv),
+                                                                 P(u0 + du, v0 + dv)], 6),
+                        "closed": False, "weight": 1.0, "taper": "end", "kind": "lash", "rgb": lash_rgb})
     # the lower lash: a short thin hint at the outer side
     out.append({"name": f"lower-{s}", "pts": _curve([P(0.5, out_y - 0.17), P(0.28, -0.84 * lo - 0.02),
                                                       P(0.0, -lo - 0.02)]),

@@ -601,7 +601,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 w = W_IN
             if pt["name"] == "head" and pt["mat"] == "skin":
                 # the cheek against the air at the body's contour weight; the jaw over the neck lighter
-                w = 0.9 * W_SIL if c == 1 else max(w, 0.62 * W_SIL)
+                w = 0.9 * W_SIL if c == 1 else max(w, 0.5 * W_SIL)
             rgb = None
             if c == 3 and pt["mat"] == "hair":
                 rgb = _strand_rgb(p, pt, rgb_cache)
@@ -732,6 +732,9 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     iris = _col(p, fc.get("eyes"), "#4a78c0")
     lash = dc.shadow_of(_col(p, (lk.get("hair") or {}).get("color"), HAIR), 1.6)
     lash = tuple(int(v * 0.55) for v in lash)
+    # the lash line is the darkest mark of the face: near black, with a trace of the hair's hue
+    lL, lC, lh = dc.rgb_to_lch(lash)
+    lash = dc.lch_to_rgb(min(lL, 16.0), min(lC + 4.0, 26.0), lh)
     brow = tuple(int(v * 0.62) for v in dc.shadow_of(_col(p, (lk.get("hair") or {}).get("color"), HAIR), 1.5))
     gz = FC.gaze_key(fc.get("gaze")) if fc.get("gaze") else (0.0, 0.0)
     from .anime2d import is_male
