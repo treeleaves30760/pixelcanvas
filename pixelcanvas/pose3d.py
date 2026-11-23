@@ -1450,6 +1450,10 @@ def prop_prims(kind: str, hand: str, length: Optional[float], body: Body, J, F, 
         box(grip + axis * (0.1 + L / 2), axis, side, [0.022, L / 2, 0.005], f"{owner} blade")
     elif kind == "umbrella":
         a2 = unit(axis + 1.5 * up)
+        lean = J["head"] - grip
+        if hand != "both" and lean[1] > -0.1:
+            # held at the shoulder: the shaft leans in so the canopy covers her head
+            a2 = unit(np.array([lean[0], L, lean[2]]))
         top = grip + a2 * L
         cyl(grip - a2 * 0.05, top, 0.012, f"{owner} shaft")
         x = unit(np.cross(a2, [0, 0, 1.0]) if abs(a2[2]) < 0.9 else np.cross(a2, [1.0, 0, 0]))
