@@ -70,7 +70,8 @@ PRESET_HANDS = {"run": ("fist", "fist"), "sprint": ("fist", "fist"), "walk": ("r
                 "swing": ("grip", "grip"), "wave": ("open", "relaxed"), "reach-up": ("open", "relaxed"),
                 "reach-viewer": ("open", "relaxed"), "stretch": ("open", "open"), "hold-front": ("cup", "cup"),
                 "hold-side": ("grip", "relaxed"), "carry-shoulder": ("grip", "relaxed"),
-                "sit-ledge": ("open", "open"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed")}
+                "sit-ledge": ("open", "open"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed"),
+                "arms-crossed": ("fist", "fist")}
 
 # how a preset moves (figure frame: x her right, y up, z forward; metres per second-ish)
 MOTION = {"run": (0, 0.1, 1.0), "sprint": (0, 0.1, 1.3), "walk": (0, 0, 0.35), "walk-together": (0, 0, 0.35),

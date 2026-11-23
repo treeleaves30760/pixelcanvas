@@ -30,9 +30,9 @@ HAND_SCALE = 0.86
 LEG_PROF = [(0.0, 0.22, 0.0, 0.0), (0.25, 0.21, 0.012, 0.004), (0.55, 0.182, 0.014, 0.0), (0.85, 0.13, 0.006, -0.006),
             (1.0, 0.116, 0.008, -0.004), (1.12, 0.12, 0.0, 0.004), (1.3, 0.142, -0.024, 0.014),
             (1.5, 0.128, -0.02, 0.0), (1.72, 0.09, -0.008, -0.006), (1.9, 0.062, 0.0, -0.002), (2.0, 0.06, 0.0, 0.0)]
-ARM_PROF = [(0.0, 0.122, 0.0, 0.0), (0.22, 0.122, 0.0, 0.006), (0.6, 0.1, 0.006, 0.0), (0.92, 0.084, 0.0, 0.0),
-            (1.0, 0.082, -0.004, 0.0), (1.16, 0.094, 0.004, 0.008), (1.45, 0.08, 0.002, 0.004),
-            (1.8, 0.06, 0.0, 0.0), (2.0, 0.052, 0.0, 0.0)]
+ARM_PROF = [(0.0, 0.122, 0.0, 0.0), (0.22, 0.128, 0.0, 0.008), (0.6, 0.106, 0.008, 0.0), (0.92, 0.088, 0.0, 0.0),
+            (1.0, 0.086, -0.004, 0.0), (1.16, 0.1, 0.004, 0.01), (1.45, 0.086, 0.002, 0.005),
+            (1.8, 0.064, 0.0, 0.0), (2.0, 0.054, 0.0, 0.0)]
 # a limb bent less than this at the knee / elbow is drawn as one shape with one silhouette (no seam at the joint)
 MERGE_BEND = 58.0
 
@@ -737,7 +737,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             if g == "dress":
                 out += _shell_parts(F3.garment_prims(rig, "x", "skirt", {"length": o.get("length", "knee"),
                                                                        "style": "flared"}, motion, hands, grips),
-                                    g, subj, tor, h, bias + 0.002 * h, legs=_legs_of(J, h, k))
+                                    g, subj, tor, h, bias + 0.002 * h, legs=_legs_of(J, h, k, L))
             if g == "hoodie":
                 for pr in F3.garment_prims(rig, "x", g, o, motion, hands, grips):
                     if pr["piece"] == "hood":
@@ -747,7 +747,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                                     bias + 0.002 * h, only="coat-tails")
         elif g == "skirt":
             out += _shell_parts(F3.garment_prims(rig, "x", "skirt", o, motion, hands, grips), g, subj, tor, h, bias,
-                                legs=_legs_of(J, h, k))
+                                legs=_legs_of(J, h, k, L))
         elif g in ("pants", "shorts"):
             ax, a, dr, fr = tor.tube(3.0, 5.0, ease * 0.6, n=5)
             out.append(_tube(g, g, subj, "clothes", ax, a, {"hip-r": J["hip-r"], "hip-l": J["hip-l"],
@@ -872,10 +872,15 @@ def _fan_samples(poly3: np.ndarray, normal: np.ndarray, n: int = 6) -> Tuple[np.
     return P, np.repeat(unit(normal)[None], len(P), 0)
 
 
-def _legs_of(J, h: float, k: float) -> List[tuple]:
-    """The drawn thighs as capsules (start, knee, start radius, knee radius) for the cloth to lie on."""
+def _legs_of(J, h: float, k: float, limbs: Optional[Limbs] = None) -> List[tuple]:
+    """The drawn thighs (down to just past the knee) as capsules (start, end, start radius, end radius) for the cloth
+    to lie on: a chain along the drawn leg's axis, so the cloth clears the thigh's swell."""
     out = []
     for s in "rl":
+        if limbs is not None:
+            ax, r = limbs.span("leg", s, 0.0, 1.15, 7)
+            out += [(ax[i], ax[i + 1], float(r[i]), float(r[i + 1])) for i in range(len(ax) - 1)]
+            continue
         A = J.get(f"top-thigh-{s}", J[f"hip-{s}"])
         out.append((np.asarray(A, float), np.asarray(J[f"knee-{s}"], float), LEG_PROF[0][1] * h * k,
                     float(np.interp(1.0, [q[0] for q in LEG_PROF], [q[1] for q in LEG_PROF])) * h * k))
