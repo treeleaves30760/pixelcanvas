@@ -22,7 +22,8 @@ def test_a_jacket_over_nothing_closes_over_a_white_shirt_with_uniform_details():
     assert all("nrm" in d for d in parts["jacket"]["details"])        # drawn on the front only
     # sleeves: a shoulder seam and a cuff band; trousers: waistband and fly
     assert len(parts["jacket-sleeve-r"]["details"]) >= 1
-    assert len(parts["jacket-forearm-r"]["details"]) >= 1
+    # a standing figure's sleeve is one piece from the shoulder to the cuff: seam and cuff band both on it
+    assert "jacket-forearm-r" not in parts and len(parts["jacket-sleeve-r"]["details"]) >= 2
     assert len(parts["pants"]["details"]) == 2
     # a shoe is one closed solid with a sole line
     assert parts["foot-r"]["kind"] == "blob" and parts["foot-r"]["prims"] and parts["foot-r"]["details"]
@@ -34,11 +35,11 @@ def test_the_thigh_continues_the_hip_line_and_the_arm_starts_below_the_shoulder(
     tpl = A2.template(res["body"].heads, True)
     J = A2.fit_joints(res["J"], res["F"], tpl, h, k)
     X = res["F"]["pelvis"][:, 0]
-    top = parts["thigh-r"]["prims"][0]
+    top = parts["leg-r"]["prims"][0]                                   # a straight leg is one shape
     x_out = abs(float((np.asarray(top["a"]) - J["pelvis"]) @ X)) + top["ra"]
     assert x_out <= tpl["hip"] * h * 1.08                              # no hip bulge
     Y = res["F"]["chest"][:, 1]
-    a = parts["upperarm-r"]["prims"][0]
+    a = parts["arm-r"]["prims"][0]
     assert float((np.asarray(a["a"]) - J["shoulder-r"]) @ Y) < -0.1 * h
 
 

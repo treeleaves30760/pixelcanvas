@@ -225,6 +225,9 @@ def test_draw_makes_line_records_parts_and_areas_over_the_guide(draw):
         m = p.region_mask(rn)
         rgb = np.array(__import__("pixelcanvas.draw_core", fromlist=["x"]).from_hex(
             st["draw"]["palette"]["swatches"][rn]))
+        if rn == "hair":                                # black hair is painted a deep blue-grey
+            from pixelcanvas.draw_figure2d import hair_base
+            rgb = np.array(hair_base(rgb))
         assert (np.abs(flat[m][:, :3].astype(int) - rgb).max(1) < 12).mean() > 0.9, rn
     out = ok(draw("shade", "all"))
     assert "cel shapes" in out
