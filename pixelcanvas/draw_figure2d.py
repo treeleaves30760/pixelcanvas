@@ -493,7 +493,7 @@ def _ink_rgb(rgb, kind: str) -> Tuple[int, int, int]:
 
 
 def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], light_deg: float, seed: int,
-                 n_knots: int = 28, ends=None) -> List[List[float]]:
+                 n_knots: int = 28, ends=None, join_w=None) -> List[List[float]]:
     """A hand-inked weight along one line, as ``wprof`` knots [[arc fraction, factor], ...] (mean about 1):
     heavier where the outline's outer side faces away from the light (the shadow side and the underside), thinner
     toward the light, thinner on tight curves (thinner than 6 widths of radius), and a slow pressure swell of a
@@ -532,7 +532,13 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
             dist = s if j == 0 else L - s
             ln = min(0.25 * L, 3.0 * w_px + 2.0)
             f *= 0.72 + 0.28 * np.clip(dist / max(ln, 1e-6), 0, 1)
-    e_f = min(0.25, (3.0 * w_px + 2.0) / L)
+    for j, r_ in enumerate(join_w or ()):
+        if r_ < 0.98:
+            dist = s if j == 0 else L - s
+            ln = min(0.3 * L, 6.0 * w_px + 4.0)
+            x_ = np.clip(dist / max(ln, 1e-6), 0, 1)
+            f *= r_ + (1.0 - r_) * x_ * x_ * (3 - 2 * x_)
+    e_f = min(0.3, (6.0 * w_px + 4.0) / L)
     tk = np.unique(np.concatenate([np.linspace(0, 1, n_knots), np.linspace(0, e_f, 5), np.linspace(1 - e_f, 1, 5)]))
     return [[round(float(a), 3), round(float(b), 3)] for a, b in zip(tk, np.interp(tk, t, f))]
 
@@ -569,6 +575,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     min_len = 0.004 * S
     out = []
     rgb_cache: dict = {}
+    torso_rad = {pt["subj"]: float(pt.get("rad", 0.17)) for pt in sc["parts"] if pt["name"] == "torso"}
     for k, (pt, o) in enumerate(zip(sc["parts"], sc["outs"])):
         if o is None or not pt.get("line", True) or pt["subj"] not in subj_keep:
             continue
@@ -577,6 +584,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
         block = pt["kind"] == "plane" or pt.get("block")
         own_k = [q for q, pq in enumerate(sc["parts"]) if pq["subj"] == pt["subj"]] if not block else []
         hair_k = pt["mat"] == "hair"
+        mine: List[dict] = []
         for st in S2.outline_strokes(o["poly"], k, R, _keep_fn(sc, k, R), step, min_len * 1.5,
                                      sigma=0.6 if block else (3.0 if pt["name"] == "head" else 2.5),
                                      bridge=int(round(0.006 * S / step))):
@@ -589,7 +597,10 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                     c = 3 if hair_k else 2
             if hair_k and st.get("nrm") is not None:
                 if c == 3:
-                    # a lock edge inside the hair tapers into the mass at both ends
+                    # a lock edge inside the hair tapers into the mass at both ends; a short scrap of one is
+                    # left out (scratchy hair)
+                    if len(st["pts"]) * step < 0.014 * S and not st["closed"]:
+                        continue
                     st = dict(st, ends=("merge", "merge"))
             if block:
                 w = W_BLOCK
@@ -609,8 +620,27 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 rgb = _inner_rgb(p, pt, rgb_cache)
             if rgb is not None and pt["mat"] != "hair":
                 w = max(w, 1.0)                 # a near dark limb over a far one: a clear separation line
+            if not block and pt["mat"] != "hair" and c in (1, 2):
+                # bigger forms take a heavier line (torso > leg > arm > neck > hand > foot)
+                ref = torso_rad.get(pt["subj"], 0.17) * 0.4
+                w *= float(np.clip((float(pt.get("rad", ref)) / max(ref, 1e-6)) ** 0.3, 0.72, 1.1))
             out.append({"pts": st["pts"], "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
-                        "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block)})
+                        "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block),
+                        "i0": st.get("i0"), "i1": st.get("i1"), "n": st.get("n")})
+            mine.append(out[-1])
+        # where one outline turns into a line of another weight, the heavier line eases to the lighter one's
+        # weight at the join (one continuous contour, no knot)
+        for e_ in mine:
+            if e_["closed"] or e_.get("n") is None:
+                continue
+            fr = [1.0, 1.0]
+            for j, (want, key) in enumerate((((e_["i0"] - 1) % e_["n"], "i1"), ((e_["i1"] + 1) % e_["n"], "i0"))):
+                if (e_.get("ends") or ("", ""))[j] != "turn":
+                    continue
+                nb = next((x for x in mine if x is not e_ and x.get(key) == want), None)
+                if nb is not None:
+                    fr[j] = min(1.0, nb["w"] / max(e_["w"], 1e-6))
+            e_["join_w"] = fr
         cam = sc["cam"]
         for q in o.get("details_px", []):
             dense = S2.resample(q, step)
@@ -1000,7 +1030,7 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
                 # a small overlap where the stroke meets another line: it runs on a little into it (not at a
                 # free, tapered end)
                 for end, nb in ((0, 3), (-1, -4)):
-                    if ends and ends[0 if end == 0 else 1] in ("merge", "free"):
+                    if ends and ends[0 if end == 0 else 1] in ("merge", "free", "turn"):
                         continue
                     d_ = S2.unit(pts[end] - pts[nb])
                     pts = np.vstack([pts[:1] + d_ * over, pts]) if end == 0 else np.vstack([pts, pts[-1:] + d_ * over])
@@ -1014,14 +1044,12 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
             if len(path) < 2 or dc.path_length(path) < 3:
                 continue
             w_rec = st["w"] * wscale.get(pt["subj"], 1.0)
-            if str(pt.get("group", "")).startswith("hand") and not st.get("block"):
-                w_rec *= 0.8                    # small forms take a lighter line (leg > arm > finger)
             rec = draw_line.make_record(p, path, ctrl_u, weight=w_rec, taper=end_taper(ends, st["closed"]),
                                         color="line", closed=st["closed"], src=f"draw {pt['subj']} {pt['name']}")
             if not st.get("block"):
                 seed = int(hashlib.md5(f"{pt['subj']}{pt['name']}{len(d['lines'])}".encode()).hexdigest()[:8], 16)
                 rec["wprof"] = line_profile(path, draw_line.base_width(p) * w_rec, st.get("nrm"), light_deg, seed,
-                                            ends=ends)
+                                            ends=ends, join_w=st.get("join_w"))
             rec["d2d"] = pt["subj"]
             rec["d2d_group"] = pt["group"]
             rec["d2d_part"] = pt["name"]
