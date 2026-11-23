@@ -629,14 +629,24 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         # thin lines trailing behind the figure, clear of its silhouette
         back = -d
         y0, y1 = ys.min(), ys.max()
+        x0, x1 = xs.min(), xs.max()
         gap = 0.02 * S
-        for yy in np.linspace(y0 + 0.2 * (y1 - y0), y1 - 0.15 * (y1 - y0), 4) + rng.uniform(-0.03, 0.03, 4) * S:
-            yy = int(np.clip(yy, 0, H - 1))
-            row = np.nonzero(fmask[yy])[0]
-            if len(row) == 0:
-                continue
-            x_edge = row.min() if back[0] < 0 else row.max()
-            st = np.array([x_edge, yy], float) + back * gap
+        vertical = abs(back[1]) > abs(back[0])
+        a0, a1 = (x0, x1) if vertical else (y0, y1)
+        for t_ in np.linspace(a0 + 0.2 * (a1 - a0), a1 - 0.15 * (a1 - a0), 4) + rng.uniform(-0.03, 0.03, 4) * S:
+            if vertical:                     # up or down: lines trail from the figure's lower (upper) edge
+                xx = int(np.clip(t_, 0, W - 1))
+                col = np.nonzero(fmask[:, xx])[0]
+                if len(col) == 0:
+                    continue
+                st = np.array([xx, col.max() if back[1] > 0 else col.min()], float) + back * gap
+            else:
+                yy = int(np.clip(t_, 0, H - 1))
+                row = np.nonzero(fmask[yy])[0]
+                if len(row) == 0:
+                    continue
+                x_edge = row.min() if back[0] < 0 else row.max()
+                st = np.array([x_edge, yy], float) + back * gap
             ln = rng.uniform(0.2, 0.32) * S * (0.5 + amount)
             _wedge(lines, st + back * ln, st, max(1.2, rng.uniform(0.0025, 0.004) * S))
         mode = "sideways: background blurred along the motion, speed lines trailing behind"
