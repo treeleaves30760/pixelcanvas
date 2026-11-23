@@ -1657,7 +1657,7 @@ def _desliver(lab: np.ndarray, tb: List[dict]) -> np.ndarray:
                     sl |= cl == i
         # an inner layer (a shirt, the bare torso) showing in small pieces walled in by the outer clothes (a blazer
         # hem and trousers): a hole in the uniform, not a garment; where it meets the skin (a collar's V) it stays
-        if t["mat"] in ("shirt", "blouse") or t["name"] == "torso":
+        if t["mat"] in ("shirt", "blouse") or t.get("name") == "torso":
             for i in range(1, nc):
                 if st[i, cv2.CC_STAT_AREA] >= 0.25 * small:
                     continue
