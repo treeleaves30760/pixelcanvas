@@ -165,6 +165,12 @@ def fit_joints(J: Dict[str, np.ndarray], F, tpl: Dict[str, float], h: float, k: 
         sg = 1.0 if cur >= 0 else -1.0
         want = sg * max(0.05 * h, tpl["shoulder"] * h - r_up)
         d = C[:, 0] * (want - cur)
+        # the shoulder girdle rises with the arm: an arm raised above the horizontal lifts its shoulder (and the
+        # whole arm with it) and pulls it in a little toward the neck
+        u = unit(J[f"elbow-{s}"] - J[f"shoulder-{s}"])
+        elev = math.degrees(math.acos(float(np.clip(-(u @ C[:, 1]), -1.0, 1.0))))
+        f = float(np.clip((elev - 70.0) / 90.0, 0.0, 1.0))
+        d = d + C[:, 1] * 0.08 * h * f - C[:, 0] * sg * 0.025 * h * f
         for n in (f"shoulder-{s}", f"elbow-{s}", f"wrist-{s}", f"hand-{s}"):
             J[n] = J[n] + d
     return J
@@ -180,13 +186,17 @@ class Torso:
         # a girl's chest: a little deeper and forward at the bust line (the profile curves out and back in)
         bust = 0.035 * h if female else 0.0
         sh = 0.5 * (J["shoulder-r"] + J["shoulder-l"])
+        # the shoulder line tilts when one shoulder is lifted by a raised arm (fit_joints)
+        dsh = J["shoulder-r"] - J["shoulder-l"]
+        Xs = unit(C[:, 0] * max(float(dsh @ C[:, 0]), 0.2 * h) + C[:, 1] * float(dsh @ C[:, 1]))
         lv = [  # (centre, X, Z, a, b)
             (J["neck"] + C[:, 1] * 0.02 * h, C[:, 0], C[:, 2], tpl["neck"] * h, tpl["neck"] * h),
-            (sh - C[:, 1] * 0.07 * h, C[:, 0], C[:, 2], (tpl["shoulder"] - 0.07) * h, 0.22 * h),
+            (sh - C[:, 1] * 0.07 * h, Xs, C[:, 2], (tpl["shoulder"] - 0.07) * h, 0.22 * h),
             (sh + (J["spine"] - sh) * 0.42 + C[:, 2] * 0.5 * bust, C[:, 0], C[:, 2], tpl["chest"] * h, 0.27 * h + bust),
             (J["spine"], S[:, 0], S[:, 2], tpl["waist"] * h, 0.22 * h),
             (J["pelvis"] + P[:, 1] * 0.02 * h, P[:, 0], P[:, 2], tpl["hip"] * h, 0.26 * h),
-            (J["pelvis"] - P[:, 1] * 0.17 * h, P[:, 0], P[:, 2], 0.78 * tpl["hip"] * h, 0.2 * h),
+            # the crotch: the pelvis narrows to a wedge between the thigh roots (not a round seat under them)
+            (J["pelvis"] - P[:, 1] * 0.19 * h + P[:, 2] * 0.015 * h, P[:, 0], P[:, 2], 0.5 * tpl["hip"] * h, 0.17 * h),
         ]
         # a sideways bend (the chest leaning over the hips): the waist moves toward the compressed side, so that side
         # pinches in and the stretched side runs as one long curve from the ribs to the hip
@@ -437,10 +447,14 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     for pr in hp:
         if pr["piece"].startswith("ear-"):
             parts.append(_solid(pr["piece"], "skin", subj, "head", [pr], {"ear": None}, rad=0.08 * h, bias=0.09 * h))
-    parts.append(_tube("neck", "skin", subj, "head", [J["neck"] - F["neck"][:, 1] * 0.02 * h,
-                                                      J["neck-top"] + F["neck"][:, 1] * 0.1 * h],
+    # the neck: a cylinder that goes up behind the jaw into the skull (its top set back under the ears, so the chin
+    # and jaw stand in front of it) and widens at its base into the slope of the trapezius
+    Nn = F["neck"]
+    n_top = J["neck-top"] + rig.Hd[:, 1] * 0.1 * h - rig.Hd[:, 2] * 0.035 * h
+    n_base = J["neck"] - Nn[:, 1] * 0.02 * h
+    parts.append(_tube("neck", "skin", subj, "head", [n_base, n_base + (n_top - n_base) * 0.3, n_top],
                        # an anime neck: about 0.35-0.4 of the head's width, a little slimmer for a girl
-                       [tpl["neck"] * 1.4 * h * k, tpl["neck"] * 1.3 * h * k],
+                       [tpl["neck"] * 1.62 * h * k, tpl["neck"] * 1.34 * h * k, tpl["neck"] * 1.28 * h * k],
                        {"neck": J["neck"], "neck-top": J["neck-top"]},
                        round_start=False, round_end=False, n_rings=6, bias=0.1 * h))
 
@@ -450,6 +464,11 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
                                                                "shoulder-l": J["shoulder-l"], "hip-r": J["hip-r"],
                                                                "hip-l": J["hip-l"]},
                        frames=fr, depth_ratio=dr, round_start=False, n_rings=18, n_pts=24))
+    # the collar bones: from the pit of the neck out to each shoulder, a shallow S (seen where the trunk is bare)
+    if _faces(tor, 0.6, 0.0, eye):
+        for sg in (1.0, -1.0):
+            parts[-1]["details"].append(_front_line(tor, [0.62, 0.58, 0.5, 0.42], [sg * 0.1, sg * 0.32, sg * 0.55,
+                                                                                    sg * 0.74], 0.002 * h, 0.4))
 
     # ---- limbs
     limbs = Limbs(J, F, h, k, is_male(subj, el))
@@ -671,11 +690,18 @@ def _waist_folds(F, tor: "Torso", lift: float) -> List[dict]:
     """Where the trunk bends sideways (the shoulder line against the hip line): two short folds at the waist on the
     compressed side."""
     C, P = F["chest"], F["pelvis"]
+    out = []
+    # a twist (the ribcage turned against the pelvis): the side the chest turns toward overlaps the hip, one long
+    # curve sweeping from the side of the ribs down over the waist
+    tw = float(C[:, 2] @ P[:, 0])
+    if abs(tw) > math.sin(math.radians(12)):
+        sw = 1.0 if tw > 0 else -1.0
+        out.append(dict(_front_line(tor, [2.6, 2.95, 3.3, 3.55], [sw * 0.98, sw * 0.9, sw * 0.72, sw * 0.5], lift,
+                                    0.8), fold="fold"))
     side = float(C[:, 1] @ P[:, 0])                  # the chest leans toward +X: that side compresses
     if abs(side) < math.sin(math.radians(8)):
-        return []
+        return out
     sg = 1.0 if side > 0 else -1.0
-    out = []
     for t0 in (2.75, 3.15):
         out.append(dict(_front_line(tor, [t0 - 0.08, t0, t0 + 0.06], [sg * 0.97, sg * 0.82, sg * 0.66], lift, 0.75),
                         fold="fold"))
@@ -768,7 +794,8 @@ def _limb_tops(J, F, tpl: Dict[str, float], h: float, k: float) -> None:
         H = J[f"hip-{s}"]
         cur = float((H - J["pelvis"]) @ P[:, 0])
         want = math.copysign(max(0.12 * h, min(abs(cur), tpl["hip"] * h - 0.92 * r_th)), cur if cur else 1.0)
-        J[f"top-thigh-{s}"] = H + P[:, 0] * (want - cur) - P[:, 1] * 0.03 * h
+        # the thigh root sits a little in front of the hip joint: the leg grows from the front of the pelvis
+        J[f"top-thigh-{s}"] = H + P[:, 0] * (want - cur) - P[:, 1] * 0.03 * h + P[:, 2] * 0.025 * h
 
 
 def _limb_cover(limbs: Limbs, J, s, kind, t0, t1, ease, scale=1.08):
@@ -977,7 +1004,8 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             out += _shell_parts(F3.garment_prims(rig, "x", "skirt", o, motion, hands, grips), g, subj, tor, h, bias,
                                 legs=_legs_of(J, h, k, L))
         elif g in ("pants", "shorts"):
-            ax, a, dr, fr = tor.tube(3.0, 5.0, ease * 0.6, n=5)
+            # the seat hugs the hips (shorts a little closer than trousers: no balloon over the hips)
+            ax, a, dr, fr = tor.tube(3.0, 5.0, ease * (0.4 if g == "shorts" else 0.6), n=5)
             out.append(_tube(g, g, subj, "clothes", ax, a, {"hip-r": J["hip-r"], "hip-l": J["hip-l"],
                                                              "waist": J["spine"]},
                              frames=fr, depth_ratio=dr, round_start=False, round_end=True, n_rings=8, n_pts=20,
@@ -1003,7 +1031,8 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                     th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=True,
                                bias=bias - 0.002 * h, n_rings=26)
                 else:
-                    axs, rs, js = _limb_cover(L, J, s, "thigh", 0.0, t1, ease * (0.7 if g == "shorts" else 1.0), 1.06)
+                    axs, rs, js = _limb_cover(L, J, s, "thigh", 0.0, t1, ease * (0.6 if g == "shorts" else 1.0),
+                                              1.02 if g == "shorts" else 1.06)
                     th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=g == "shorts",
                                bias=bias - 0.002 * h)
                 out.append(th)
@@ -1426,12 +1455,60 @@ def _drape(P: np.ndarray, legs: List[tuple], margin: float) -> np.ndarray:
     return P
 
 
+def _seated(legs: Optional[List[tuple]]) -> bool:
+    """Whether the thighs run out level (sitting): the first capsules of each leg chain point mostly sideways."""
+    if not legs:
+        return False
+    ys = [abs(float(unit(B - A)[1])) for A, B, _, _ in legs if np.linalg.norm(B - A) > 1e-9]
+    return bool(ys) and float(np.mean(ys)) < 0.5
+
+
+def _rest_on(P: np.ndarray, legs: List[tuple], margin: float, widen: float = 1.3) -> np.ndarray:
+    """Cloth points that hang below the top of a level thigh, inside the thigh's footprint seen from above, lifted
+    onto it: a skirt lies on the lap and only falls where the thighs end (over the knees, at the sides). Next to a
+    thigh (between the knees) the cloth sags from the thigh's top in a shallow hammock instead of a curtain; over
+    the seat (behind the thigh roots) it lies on what she sits on."""
+    P = np.asarray(P, float).copy()
+    sup = np.full(len(P), -np.inf)
+    for A, B, ra, rb in legs:
+        d = (B - A) * np.array([1.0, 0.0, 1.0])
+        L2 = float(d @ d)
+        if L2 < 1e-12:
+            continue
+        t = ((P - A) @ d) / L2
+        ok = (t >= -0.05) & (t <= 1.05)
+        tc = np.clip(t, 0.0, 1.0)
+        Q = A + tc[:, None] * (B - A)
+        dh = np.linalg.norm((P - Q) * np.array([1.0, 0.0, 1.0]), axis=1)
+        r = ra + (rb - ra) * tc
+        rw = r * widen
+        top = Q[:, 1] + r * np.sqrt(np.clip(1.0 - (dh / np.maximum(rw, 1e-9)) ** 2, 0.0, 1.0)) + margin
+        # beside the thigh: a sag that deepens away from it (about half the distance, never below the thigh's axis
+        # by more than its radius)
+        sag = Q[:, 1] - np.clip(0.6 * (dh - rw), 0.0, r)
+        tier = np.where(dh < rw, top, np.where(dh < 3.2 * r, sag, -np.inf))
+        sup = np.where(ok, np.maximum(sup, tier), sup)
+    lift = np.isfinite(sup) & (P[:, 1] < sup)
+    P[lift, 1] = sup[lift]
+    # over the seat, behind the thigh roots: nothing hangs below the thighs' undersides
+    tops = [legs[0], legs[len(legs) // 2]]
+    for A, B, ra, _ in tops:
+        d = (B - A) * np.array([1.0, 0.0, 1.0])
+        L2 = float(d @ d)
+        if L2 < 1e-12:
+            continue
+        behind = ((P - A) @ d) / L2 < 0.2
+        P[behind, 1] = np.maximum(P[behind, 1], float(A[1]) - ra - margin)
+    return P
+
+
 def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, bias: float,
                  only: Optional[str] = None, legs: Optional[List[tuple]] = None) -> List[dict]:
     """A skirt (or coat tails) from the 3D cloth shell: rings from the waist to the hem, narrowed at the waist to
     the drawn trunk, with pleat lines on the front. With ``legs`` the cloth flares less and lies on the thighs (it
     lifts over a raised thigh and drapes over the lap when seated)."""
     out = []
+    seated = only != "coat-tails" and _seated(legs)
     for pr in prims:
         if pr["t"] != "shell" or (only and pr["piece"] != only):
             continue
@@ -1461,14 +1538,23 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
             u = th * m_ / (2 * math.pi) - 0.5
             tri = 1.0 - 2.0 * np.abs(u - np.round(u))
             y_hem = y_hem - 0.07 * tri
+        fl_k = np.ones(n)
+        if seated:
+            # sitting on it: the back of the skirt is sat on and hugs the seat (short, no flare); only the front
+            # spreads over the lap
+            m_th = sum((B - A) for A, B, _, _ in legs) * np.array([1.0, 0.0, 1.0])
+            m_th = unit(m_th) if np.linalg.norm(m_th) > 1e-9 else unit(Az)
+            fwd = np.array([float(unit(np.cos(a_) * Ax + np.sin(a_) * Az) @ m_th) for a_ in th])
+            fl_k = np.clip(0.15 + 0.85 * fwd, 0.15, 1.0)
+            y_hem = y_hem * np.clip(0.4 + 0.6 * fwd, 0.4, 1.0)
         rings = []
         for kk in range(10):
             fy = kk / 9.0
             y = y_hem * fy
-            rr = (1 + flare * np.abs(y)) * (1 + 0.1 * fy * fy * tri)
+            rr = (1 + flare * fl_k * np.abs(y)) * (1 + 0.1 * fy * fy * tri)
             P = c[None] + np.outer(rr * cs, Ax) + np.outer(y, Ay) + np.outer(rr * sn, Az)
             if legs and kk:
-                D = _drape(P, legs, 0.012 * h) - P
+                D = (_rest_on(P, legs, 0.012 * h) if seated else _drape(P, legs, 0.012 * h)) - P
                 D = np.stack([ndi_gauss(D[:, q], 1.5) for q in range(3)], 1)
                 P = P + D
             rings.append((P.mean(0), P))
@@ -1483,7 +1569,7 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
                 rr = (1 + flare * np.abs(ys)) * (1 + 0.1 * (ys / yh) ** 2)
                 pts = c[None] + np.outer(rr * math.cos(a_), Ax) + np.outer(ys, Ay) + np.outer(rr * math.sin(a_), Az)
                 if legs:
-                    pts = _drape(pts, legs, 0.014 * h)
+                    pts = _rest_on(pts, legs, 0.014 * h) if seated else _drape(pts, legs, 0.014 * h)
                 part["details"].append({"pts": pts, "w": 0.5, "fold": "pleat",
                                         "nrm": unit(np.outer(math.cos(a_), Ax) +
                                                     np.outer(math.sin(a_), Az)).repeat(len(pts), 0)})
