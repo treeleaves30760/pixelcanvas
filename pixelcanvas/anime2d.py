@@ -438,6 +438,14 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
                 ax, r = limbs.span(limb, s, 0.0, 2.0, 19)
                 parts.append(_tube(f"{limb}-{s}", "skin", subj, f"{limb}-{s}", ax, r,
                                    {jA: J[jA], jM: J[jM], jB: J[jB]}, n_rings=30, n_pts=18))
+                if limb == "leg" and "pants" not in garments and "thigh-highs" not in garments:
+                    # a straight bare knee: the kneecap's lower edge, so the supporting knee reads
+                    kh = _knee_hint(J, F, s, limbs.radius("leg", s, 1.0), eye)
+                    if kh is not None:
+                        parts[-1]["details"].append(kh)
+                        # the kneecap a little proud of the leg's front: the knee's bump in profile
+                        parts[-1]["prims"].append(kh.pop("prim"))
+                        parts[-1]["mask_poly"] = True
                 continue
             for nm, u0, u1, ja, jb in ((nA, 0.0, 1.0, jA, jM), (nB, 1.0, 2.0, jM, jB)):
                 ax, r = limbs.span(limb, s, u0, u1, 10)
@@ -608,16 +616,30 @@ def _kneecap2d(J, s: str, garments: dict, h: float, k: float, limbs: "Limbs") ->
 
 # ============================================================================================ clothes
 
-def _knee_hint(J, s: str, r: float, eye) -> Optional[dict]:
-    """A straight leg's kneecap: a short arc just below the knee on the side toward the viewer."""
+def _knee_hint(J, F, s: str, r: float, eye) -> Optional[dict]:
+    """A straight leg's kneecap: the patella's lower edge as a small U on the front of the knee (drawn only where
+    the front of the knee faces the viewer)."""
     if eye is None:
         return None
-    K, A, H_ = J[f"knee-{s}"], J[f"ankle-{s}"], J[f"hip-{s}"]
+    K, A, H_ = (np.asarray(J[f"{q}-{s}"], float) for q in ("knee", "ankle", "hip"))
     d1, d2 = unit(K - H_), unit(A - K)
-    if math.degrees(math.acos(float(np.clip(d1 @ d2, -1, 1)))) > 30:
+    if math.degrees(math.acos(float(np.clip(d1 @ d2, -1, 1)))) > 40:
         return None
-    b = _band(K + d2 * r * 0.55, d2, r * 0.45, eye, n=7)
-    return {"pts": b["pts"][1:6] + unit(np.asarray(eye, float) - K) * r * 0.55, "w": 0.38}
+    y = unit(d1 + d2)
+    fw = np.asarray(F[f"leg-{s}"], float)[:, 2]
+    a = unit(fw - y * float(fw @ y))
+    x = unit(np.cross(y, a))
+    c = K + a * r * 0.62 + y * r * 0.15
+    semi = np.array([0.55, 0.62, 0.42]) * r
+    R = np.stack([x, y, a], 1)
+    pts, nrm = [], []
+    for th in np.radians(np.linspace(-95, 95, 11)):
+        q = np.array([0.8 * math.sin(th), 0.8 * math.cos(th), 0.6])
+        pts.append(c + R @ (q * semi))
+        nrm.append(unit(R @ (q / semi)))
+    from .render3d import ell_prim
+    prim = ell_prim(K + a * r * 0.72 + y * r * 0.1, R, tuple(np.array([0.5, 0.62, 0.4]) * r))
+    return {"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.34, "prim": prim}
 
 
 def _waist_folds(F, tor: "Torso", lift: float) -> List[dict]:
