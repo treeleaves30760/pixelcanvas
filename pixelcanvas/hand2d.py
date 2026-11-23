@@ -33,7 +33,7 @@ from .shape2d import unit
 _FIST_THUMB = ((0.7, 0.05, 0.7), (0.26, -0.94, 0.21))
 SHAPES: Dict[str, dict] = {
     # relaxed: a gentle curl that grows from the index to the little finger (never a hook: a claw)
-    "relaxed": {"curl": [(8, 12, 6), (12, 16, 8), (16, 20, 10), (21, 24, 12)], "spread": (7, 0, -3, -6),
+    "relaxed": {"curl": [(12, 18, 8), (22, 26, 12), (28, 30, 14), (34, 34, 16)], "spread": (7, 0, -3, -6),
                 "thumb": ((0.8, 0.48, 0.35), (0.92, 0.08, 0.38))},       # along the index, a little forward
     "open": {"curl": [(4, 6, 4), (3, 5, 3), (4, 6, 4), (6, 8, 5)], "spread": (10, 2, -5, -12), "thumb": ((0.5, 0.85, 0.08), (0.7, 0.7, 0.0))},
     "spread": {"curl": [(2, 3, 2)] * 4, "spread": (18, 4, -9, -24), "thumb": ((0.3, 0.95, 0.0), (0.5, 0.86, 0.0))},
@@ -46,9 +46,22 @@ SHAPES: Dict[str, dict] = {
     "peace": {"curl": [(0, 2, 2), (0, 2, 2), (92, 100, 70), (92, 100, 70)], "spread": (10, -9, -1, -3),
               "thumb": _FIST_THUMB},
     "cup": {"curl": [(30, 24, 14)] * 4, "spread": (3, 0, -2, -4), "thumb": ((0.7, 0.4, 0.55), (0.8, 0.0, 0.55))},
+    # fingers curled down over an edge (a ledge, a desk, a railing), the thumb along the edge apart from them
+    "ledge": {"curl": [(62, 22, 10), (66, 24, 10), (66, 24, 10), (62, 22, 10)], "spread": (4, 0, -2, -5),
+              "thumb": ((0.45, 0.88, 0.12), (0.75, 0.66, 0.0))},
+    # fingers wrapped over a forearm or an upper arm (arms crossed, hugging): a loose grip, the thumb apart
+    "wrap": {"curl": [(40, 35, 18), (44, 38, 20), (46, 40, 20), (48, 40, 22)], "spread": (4, 0, -2, -5),
+             "thumb": ((0.6, 0.75, 0.2), (0.85, 0.5, 0.15))},
+    # a hand holding up a flat object (a bag over the head) by its edge: the back of the hand to the viewer, the
+    # fingers over the object's front face, the thumb under it
+    "lift": {"curl": [(22, 16, 8), (26, 18, 8), (26, 18, 8), (24, 16, 8)], "spread": (4, 0, -2, -5),
+             "thumb": ((0.6, 0.75, 0.2), (0.85, 0.5, 0.15))},
+    # a hand resting on the thigh or the lap: palm down, fingers following the curve, the index a little apart
+    "drape": {"curl": [(18, 16, 8), (26, 20, 12), (28, 22, 12), (30, 24, 14)], "spread": (9, 0, -3, -6),
+              "thumb": ((0.8, 0.5, 0.25), (0.9, 0.25, 0.3))},
 }
 SHAPES["grip"] = SHAPES["fist"]
-ALIASES = {"wave": "spread", "rest": "flat", "hip": "flat", "palm": "flat", "reach-out": "reach", "claw": "cup",
+ALIASES = {"wave": "spread", "rest": "drape", "lap": "drape", "edge": "ledge", "hip": "flat", "palm": "flat", "reach-out": "reach", "claw": "cup",
            "v": "peace", "hold": "grip"}
 
 # the hand in hand lengths (L): palm outline (x along the fingers, y toward the thumb), knuckles, finger lengths
@@ -62,6 +75,58 @@ PHALANX = (0.45, 0.3, 0.25)
 MITTEN_PX = 0.022          # a hand shorter than this share of the canvas is drawn as a mitten (one inner line)
 DETAIL_PX = 0.06           # below this share a hand takes two inner lines (the thumb, the knuckles), above it four
 GRID = 300                 # depth-buffer size across the hand (px)
+
+
+# how each shape is shown, the way an artist turns a hand for its clearest silhouette: (phi, max roll, strength).
+# The hand turns about the forearm (pronation, within ``max roll`` degrees) so that the direction
+# cos(phi) * palm normal + sin(phi) * thumb side faces the viewer as nearly as it can: an open hand shows its palm,
+# a fist its curled fingers with the thumb across them, a relaxed hand its thumb side with the index apart.
+# A hand on a surface (ledge, drape) turns its palm down onto it instead.
+PRESENT = {"open": (0, 100, 1.0), "spread": (0, 100, 1.0), "reach": (10, 90, 1.0), "cup": (20, 80, 0.8),
+           "fist": (35, 90, 1.0), "point": (60, 80, 0.8), "peace": (0, 90, 1.0), "relaxed": (100, 70, 0.7),
+           "ledge": (0, 120, 1.0), "drape": (0, 120, 1.0), "lift": (180, 120, 1.0), "wrap": (180, 110, 1.0)}
+ONTO = {"ledge": (0.0, -1.0, 0.0), "drape": (0.0, -1.0, 0.0)}
+SCALE = 1.2                # an anime hand is drawn a little larger than life: it reads at full-shot size
+
+
+def _rot(axis, deg: float) -> np.ndarray:
+    a = math.radians(deg)
+    x, y, z = unit(np.asarray(axis, float))
+    K = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K
+
+
+def present(W, u, t, n, name: str, eye):
+    """The hand frame turned toward the viewer for its shape (see PRESENT): a roll about the forearm, and a wrist
+    bend of up to 35 degrees out of the line of sight when the fingers point at or away from the viewer (a hand seen
+    end-on reads as a stump)."""
+    if name not in PRESENT:
+        return u, t, n
+    v = unit(np.asarray(eye, float) - np.asarray(W, float))
+    view = v
+    if name in ONTO:
+        v = np.array(ONTO[name])                             # the palm onto the surface it rests on
+    phi, lim, k = PRESENT[name]
+    best, bs = 0.0, -9.0
+    for th in np.arange(-lim, lim + 0.1, 5.0):
+        R = _rot(u, th)
+        a = math.cos(math.radians(phi)) * (R @ n) + math.sin(math.radians(phi)) * (R @ t)
+        sc = float(a @ v) - 0.0015 * abs(th)                 # the smallest turn that shows the shape
+        if sc > bs:
+            best, bs = th, sc
+    R = _rot(u, k * best)
+    t, n = R @ t, R @ n
+    v = view
+    c = float(u @ v)
+    if abs(c) > 0.6 and name in ("open", "spread", "reach", "peace", "relaxed", "cup"):
+        ax = np.cross(u, v)
+        if np.linalg.norm(ax) > 1e-6:
+            cur = math.degrees(math.acos(min(1.0, abs(c))))
+            want = math.degrees(math.acos(0.6))
+            ang = min(35.0, want - cur) * (1.0 if c > 0 else -1.0)
+            R = _rot(ax, -ang)
+            u, t, n = R @ u, R @ t, R @ n
+    return unit(u), unit(t), unit(n)
 
 
 def shape_of(shape: str) -> Tuple[str, dict]:
@@ -307,15 +372,36 @@ def _trace(mask: np.ndarray, min_len: float) -> List[np.ndarray]:
     return out
 
 
+def _chain(pieces, i: int) -> np.ndarray:
+    """The 3D midline of finger i (0 index .. 3 little), knuckle to tip."""
+    cs = [pc for pc in pieces if pc["kind"] == "cap" and pc["label"] >= 20 and (pc["label"] - 20) // 4 == i]
+    return np.array([cs[0]["a"]] + [c["b"] for c in cs])
+
+
+def _runs(ok) -> List[List[int]]:
+    out, cur = [], []
+    for m, v in enumerate(ok):
+        if v:
+            cur.append(m)
+        elif cur:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
 def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: float, cam=None,
                grip_r: Optional[float] = None, prop_axis=None) -> List[dict]:
     """The drawn hand of side s as shape2d parts (one, or two for a grip around a prop)."""
     from .anime2d import _part
     W, u, t, n = F3.hand_frame(rig, s)
     W = np.asarray(W, float)
-    L = 0.5 * h * min(k, 1.15) * 1.05              # wrist to fingertip about half the head (0.7 of the face)
+    L = 0.5 * h * min(k, 1.15) * 1.05 * SCALE      # wrist to fingertip a little over half the head
     name, _ = shape_of(shape)
     eye = np.asarray(eye, float)
+    if not (name == "grip" and grip_r):
+        u, t, n = present(W, u, t, n, name, eye)
     shift = np.zeros(3)
     G = None
     if name == "grip" and grip_r:
@@ -351,7 +437,7 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_r + 1, 2 * close_r + 1))
     covm = cv2.morphologyEx(cover.astype(np.uint8), cv2.MORPH_CLOSE, ker)
     gL = GRID / (ext / L)                                   # grid px per hand length
-    if name in ("relaxed", "flat", "reach", "cup"):
+    if name in ("relaxed", "flat", "reach", "cup", "wrap", "drape", "ledge"):
         # the anime grouping: middle, ring and little finger one tapered shape (the index stays apart)
         grp = np.isin(_finger_of(lb), [3, 4, 5]).astype(np.uint8)
         rg = int(max(2, round((0.11 if small else 0.07) * gL)))
@@ -385,6 +471,7 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     other = [ln for ln in lines if not on_thumb(ln)]
     lines = thumb_lines[:1] + other + thumb_lines[1:]
     curled_shape = name in ("fist", "point", "peace", "grip")
+    palm_faces0 = float(n @ unit(eye - W)) > 0.15
     arc = None
     if curled_shape:
         # the curled fingers' fold: a curve through the middle knuckles (the line every drawn fist has)
@@ -413,7 +500,13 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
             arc = knuckle_arc(0, "a")
         # the thumb, the knuckle arc, then the separations of the curled fingers (never a loop round them: a box)
         rest = [ln for ln in other if straightish(ln)]
-        lines = thumb_lines[:1] + ([arc] if arc is not None else []) + rest
+        if G is not None and palm_faces0:
+            # fingers wrapped round a shaft: the rows of fingers across it read, a knuckle box does not
+            lines = thumb_lines[:1] + rest
+        else:
+            # a curled hand seen from the back at full-shot size: the thumb and the knuckle line say it all
+            # (more straight separations there box the fist in)
+            lines = thumb_lines[:1] + ([arc] if arc is not None else []) +                 (rest if (palm_faces0 or not (small or medium)) else [])
     if not lines and name not in ("fist", "point", "grip"):
         # no edge to read (a hand seen from its side): the separation between the index and the middle finger
         def chain(i):
@@ -464,17 +557,30 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
             front_d = dG - 1.5 * float(grip_r) - 0.02 * h          # over the hilt or handle (often thicker)
             fpart = _part(f"fingers-{s}", "blob", mat, subj, f"hand-{s}", {f"fingers-{s}": None}, rad=0.08 * h,
                           flat3=pl.lift(to_plane(fpoly), front_d), normal=view, bias=-0.004 * h, mitten=small)
-            # the separations between the wrapped fingers lie on the front part
-            for ln in lines:
-                mid = ln[len(ln) // 2].astype(int)
-                if fing[min(mid[1], fing.shape[0] - 1), min(mid[0], fing.shape[1] - 1)]:
-                    fpart["details"].append({"pts": pl.lift(to_plane(ln), front_d - 0.001 * h), "w": wd})
+            # the rows of wrapped fingers: the line between two neighbours where it passes in front of the
+            # shaft (2 groups on a small hand, 3 on a full-shot one, 4 close up)
+            fin = cv2.erode(fm, np.ones((3, 3), np.uint8)) > 0
+            pairs = [(1, 2)] if small else ([(0, 1), (2, 3)] if medium else [(0, 1), (1, 2), (2, 3)])
+            for i, j in pairs:
+                mid = 0.5 * (_chain(pieces, i) + _chain(pieces, j))
+                dense = np.vstack([a + (b - a) * f for a, b in zip(mid[:-1], mid[1:]) for f in np.linspace(0, 1, 8,
+                                                                                                         endpoint=False)])
+                g, _ = pl.xy(dense)
+                g = (g - lo) * px
+                dz = pl.depth(dense)
+                ok = np.array([dz[m] < dG and 0 <= int(q[1]) < fin.shape[0] and 0 <= int(q[0]) < fin.shape[1]
+                               and fin[int(q[1]), int(q[0])] for m, q in enumerate(g)])
+                best = max(_runs(ok), key=len, default=[])
+                if len(best) >= 3 and np.linalg.norm(g[best[-1]] - g[best[0]]) > 0.08 * gL:
+                    fpart["details"].append({"pts": pl.lift(to_plane(g[best]), front_d - 0.001 * h), "w": wd})
             parts.append(fpart)
         return parts
     # in front of the wrist's end of the forearm, so the hand is never cut by the cloth it hangs beside
     depth = min(d_near, float(pl.depth(W[None])[0]) - 0.03 * h) - 0.004 * h
     if G is not None:
         depth = min(depth, float(pl.depth(G[None])[0]) - 1.5 * float(grip_r) - 0.02 * h)
+    if name == "lift":
+        depth -= 1.6 * h                                    # the fingers over the front of what it holds up
     part = _part(f"hand-{s}", "blob", mat, subj, f"hand-{s}", joints, rad=0.12 * h,
                  flat3=pl.lift(to_plane(poly), depth), normal=view, bias=-0.004 * h, mitten=small)
     for ln in lines:
