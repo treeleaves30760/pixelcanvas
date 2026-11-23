@@ -438,8 +438,13 @@ def do_render(ctx, line: Optional[float] = None, bands: Optional[int] = None, li
     t1 = time.time()
     img = guide_image(p, T, sc, s)
     gm = guide_maps(T, sc)
-    step = p.begin_step(["layers/guide.png", "draw/guide.npz"])
+    from . import scene3d as SC
+    restage = SC.is_stale(p)                 # a framed shot resolved after the scene was painted: paint it again
+    step = p.begin_step(["layers/guide.png", "draw/guide.npz"] + (SC.scene_files(p) if restage else []))
     try:
+        if restage:
+            SC.paint(p, SC.scene_rec(p))
+            rep.add(f"scene {SC.scene_rec(p)['kit']}: painted again from the framed camera")
         _guide_layer(p)
         p._write_layer_file("guide", img)
         np.savez_compressed(p.root / "draw" / "guide.npz", fig=gm["fig"])

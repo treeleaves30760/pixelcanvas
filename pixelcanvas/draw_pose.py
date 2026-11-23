@@ -38,7 +38,8 @@ FORM_MAX = 800
 KINDS_3D = ("block", "prop")
 
 USAGE = {
-    "camera": "pixelcanvas camera --horizon 700 --eye-height 0.9 --fov 50",
+    "camera": "pixelcanvas camera --horizon 700 --eye-height 0.9 --fov 50 [--frame girl:cowboy|girl,boy:full|"
+              "closeup|none]",
     "pose": "pixelcanvas pose girl --preset run --at 520,900 --yaw 30 [--lean 15 --twist 20 --bend 10 --look camera|left|right|up|down|back|at:x,y --energy 0..1 --mirror --arm-r raised|forward|back|down|bent|out|hip|behind|crossed|face|chin|hair --leg-l forward|back|bent|raised|kick|out|tucked --hand-r fist|open|relaxed|point|grip|peace|cup --hand-l-to hip|chest|x,y|<block>|<figure>:hand-r --foot-r-to x,y --on <block> --fit x0,y0,x1,y1 --check]",
     "block": "pixelcanvas block wall box --at 300,820 --size 4,0.3,1.0",
     "prop": "pixelcanvas prop sword --kind sword --hand r",
@@ -55,15 +56,40 @@ def camera_record(p) -> Optional[dict]:
     return None
 
 
-def camera_of(p, W: Optional[int] = None, H: Optional[int] = None) -> P3.Camera:
+def camera_of(p, W: Optional[int] = None, H: Optional[int] = None, base: bool = False) -> P3.Camera:
+    """The picture's camera: a framed shot's camera (``camera --frame``) with the layout camera as its placer, or
+    the layout camera itself (``base``: the one --at picture points are read in)."""
     el = camera_record(p)
     W = W or p.W
     H = H or p.H
     if el is None:
         return P3.Camera(W, H)
     c = el["camera"]
-    return P3.Camera(W, H, float(el["y"]), float(c.get("eye", 1.5)), float(c.get("fov", 50)),
-                     float(c.get("tilt", 0)))
+    cam = P3.Camera(W, H, float(el["y"]), float(c.get("eye", 1.5)), float(c.get("fov", 50)),
+                    float(c.get("tilt", 0)))
+    fr = c.get("framed")
+    if base or not fr or not c.get("frame"):
+        return cam
+    out = P3.Camera(W, H, float(fr["horizon"]), cam.eye, float(fr["fov"]), cam.tilt, float(fr["x"]),
+                    float(fr["z"]))
+    out.placer = cam
+    return out
+
+
+def parse_frame(v: str) -> Optional[dict]:
+    """--frame girl:cowboy | girl,boy:full | cowboy (every figure) | none -> {"who": [...], "shot": key} or None."""
+    s = str(v or "").strip().lower()
+    if s in ("", "none", "off", "no", "free"):
+        return None
+    who, _, shot = s.rpartition(":")
+    if not shot:
+        shot = "full"
+    key = P3.shot_key(shot)
+    if key is None:
+        raise UsageError(f"--frame: unknown shot {shot!r}; shots: {', '.join(P3.SHOTS)} (girl:cowboy, "
+                         f"girl,boy:full, closeup, none)", "pixelcanvas camera --frame girl:cowboy")
+    names = [w.strip() for w in who.replace("+", ",").split(",") if w.strip()]
+    return {"who": names, "shot": key}
 
 
 def is_rigged(el: dict) -> bool:
@@ -110,13 +136,18 @@ def solve_scene(p) -> Tuple[Dict[str, dict], List[str]]:
     """Place every block, figure and prop again from its record (the camera may have moved, a block a figure sits
     on may have changed). Returns the solved figures by subject and notes."""
     d = dc.dstate(p)
-    cam = camera_of(p)
+    cam = camera_of(p, base=True)
     notes: List[str] = []
     blocks: Dict[str, P3.Block] = {}
+    try:
+        from .scene3d import kit_blocks          # a scene kit's ledges, benches and railings: --on <name>
+        blocks.update(kit_blocks(p))
+    except ImportError:
+        pass
     for el in sorted(blocks_rec(p), key=lambda e: e.get("n", 0)):
         solve_block(el, cam)
         blocks[el["name"]] = _block(el)
-    solved: Dict[str, dict] = {}
+    figs = []
     for el in sorted([e for e in d["sketch"] if e["kind"] == "figure" and e.get("rig")], key=lambda e: e.get("n", 0)):
         if el.get("rig_joints") != el.get("joints"):
             for k in ("rig", "rig_joints", "j3d", "j2d", "frames", "head_view"):
@@ -124,9 +155,37 @@ def solve_scene(p) -> Tuple[Dict[str, dict], List[str]]:
             notes.append(f"{el['id']} ({el.get('subject')}): its joints were moved by hand, so it is a flat "
                          f"mannequin now (pixelcanvas pose {el.get('subject')} poses it in 3D again)")
             continue
-        res = P3.solve_figure(el["rig"], cam, blocks, solved)
-        write_figure(el, res, cam)
-        solved[el["subject"]] = res
+        figs.append(el)
+
+    def solve_all(cam_):
+        out: Dict[str, dict] = {}
+        for el in figs:
+            out[el["subject"]] = P3.solve_figure(el["rig"], cam_, blocks, out)
+        return out
+    solved = solve_all(cam)
+    view = cam
+    crec = camera_record(p)
+    fr = (crec or {}).get("camera", {}).get("frame") if crec else None
+    if fr:
+        who = [w for w in (fr.get("who") or []) if w in solved] or list(solved)
+        if fr.get("who") and len(who) < len(fr["who"]):
+            miss = [w for w in fr["who"] if w not in solved]
+            if solved:
+                notes.append(f"frame: no posed figure {', '.join(miss)} yet: framing {', '.join(who)}")
+        if who:
+            for _ in range(2):                     # look at the framed camera, then frame the looking figures
+                view, fl = P3.frame_camera(cam, [solved[w] for w in who], fr["shot"])
+                solved = solve_all(view)
+            view, fl = P3.frame_camera(cam, [solved[w] for w in who], fr["shot"])
+            crec["camera"]["framed"] = {"x": round(view.x, 4), "z": round(view.z, 4),
+                                        "horizon": round(view.horizon, 2), "fov": round(view.fov, 3)}
+            notes.extend(fl)
+        else:
+            crec["camera"].pop("framed", None)
+    elif crec is not None:
+        crec["camera"].pop("framed", None)
+    for el in figs:
+        write_figure(el, solved[el["subject"]], view)
         notes.extend(_follow_head(p, el))
     return solved, notes
 
@@ -552,15 +611,19 @@ def cmd_camera(ctx, args):
     cli, C = _ctx_parts()
     p = ctx.project
     a = parse(args, Spec(USAGE["camera"], [], {"horizon": "value", "eye-height": "value", "fov": "value",
-                                               "tilt": "value", "show": "flag"},
+                                               "tilt": "value", "show": "flag", "frame": "value"},
                          alias={"eye": "eye-height", "height": "eye-height", "y": "horizon", "angle": "tilt",
-                                "pitch": "tilt", "lens": "fov"}))
+                                "pitch": "tilt", "lens": "fov", "shot": "frame", "crop": "frame"}))
     cur = camera_record(p)
-    if cur is not None and not any(a.get(k) is not None for k in ("horizon", "eye-height", "fov", "tilt")):
+    if cur is not None and not any(a.get(k) is not None for k in ("horizon", "eye-height", "fov", "tilt", "frame")):
         cam = camera_of(p)
         rep = Report()
         rep.add(f"camera: horizon {cam.horizon:g}, eye height {cam.eye:g} m, fov {cam.fov:g}, tilt {cam.tilt:g}: "
                 f"{_camera_words(cam)}")
+        fr = cur["camera"].get("frame")
+        if fr:
+            rep.add(f"frame: {','.join(fr.get('who') or []) or 'every figure'}:{fr['shot']} (the camera walks to "
+                    f"x {cam.x:.2f} m, z {cam.z:.2f} m, fov {cam.fov:.0f}, horizon {cam.horizon:.0f})")
         rep.add(_person_table(cam))
         if not ctx.batch:
             img = _overlay(p)(p.composite_u8("view"), (0, 0, p.W, p.H))
@@ -568,7 +631,10 @@ def cmd_camera(ctx, args):
                        f"camera-{cli._view_counter(p):04d}")
         rep.next = cli._finish_next(ctx)
         return rep
-    old = camera_of(p)
+    old = camera_of(p, base=True)
+    frame = (cur or {}).get("camera", {}).get("frame") if cur else None
+    if a.get("frame") is not None:
+        frame = parse_frame(a["frame"])
     hz = coords.parse_float(a["horizon"], "horizon", -500, 1500, ctx.notes, USAGE["camera"]) if a.get("horizon") \
         else old.horizon
     eye = coords.parse_float(a["eye-height"], "eye-height", 0.05, 200, ctx.notes, USAGE["camera"]) \
@@ -583,11 +649,18 @@ def cmd_camera(ctx, args):
         from . import draw_sketch
         for el in [e for e in d["sketch"] if e["kind"] == "horizon"]:
             d["sketch"].remove(el)
-        draw_sketch.new_element(p, "horizon", y=round(float(hz), 1), vps=[],
-                                camera={"eye": float(eye), "fov": float(fov), "tilt": float(tilt), "auto": False})
+        camd = {"eye": float(eye), "fov": float(fov), "tilt": float(tilt), "auto": False}
+        if frame:
+            camd["frame"] = frame
+        draw_sketch.new_element(p, "horizon", y=round(float(hz), 1), vps=[], camera=camd)
         solved, notes = solve_scene(p)
-        cam = camera_of(p)
+        cam = camera_of(p, base=True)
         lines.append(f"camera: horizon {hz:g}, eye height {eye:g} m, fov {fov:g}, tilt {tilt:g}: {_camera_words(cam)}")
+        if frame:
+            lines.append(f"frame: {','.join(frame['who']) or 'every figure'}:{frame['shot']} - the figures fill the "
+                         f"picture at that crop (resolved again after every pose; --at places them in the layout "
+                         f"camera above, the picture is seen from the framed one)" +
+                         ("" if solved else "; no figure is posed yet"))
         lines.append(_person_table(cam))
         moved = list(solved) + [el["name"] for el in blocks_rec(p)]
         if moved:

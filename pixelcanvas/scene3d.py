@@ -99,6 +99,12 @@ class Kit:
         self.far: List[dict] = []                             # far silhouettes (hills, skyline, trees) in 2D units
         self.floor_y: Optional[float] = None                  # a floor that mirrors the lamps (polished)
         self.underwater = False
+        self.anchors: List[dict] = []                         # things to sit / stand / lean on: pose --on <name>
+
+    def anchor(self, name: str, kind: str, pos, size, rot: float = 0.0) -> None:
+        """A kit surface a figure can use (``pose girl --on ledge``): a block that the kit itself draws."""
+        self.anchors.append({"name": name, "type": kind, "pos": [float(v) for v in pos],
+                             "size": [float(v) for v in size], "rot": float(rot)})
 
     def col(self, key: str) -> np.ndarray:
         return _rgb(self.o.get(key) or DEFAULTS[key])
@@ -657,16 +663,25 @@ def kit_rooftop(k: Kit) -> None:
         k.line([sx - W, 0, z], [sx + W, 0, z], 1, 0.35)
     for x in np.arange(sx - W, sx + W, 1.5):
         k.line([x, 0, 0.3], [x, 0, D], 1, 0.35)
-    k.box(sx - W, 0, D, sx + W, 0.3, D + 0.3, _mix(k.col("concrete"), (0, 0, 0), 0.1), "parapet", 1, 0.9)
-    fc = k.col("fence")
-    fh = 2.2
-    for x in np.arange(sx - W, sx + W + 0.01, 2.0):
-        k.box(x - 0.04, 0.3, D + 0.1, x + 0.04, fh + 0.3, D + 0.18, fc, "fence", 3, 0.7)
-    for y in (0.35, fh + 0.25):
-        k.box(sx - W, y, D + 0.12, sx + W, y + 0.05, D + 0.16, fc, "fence", 3, 0.6)
-    for x in np.arange(sx - W, sx + W, 0.25):                  # the mesh: a diagonal lattice
-        k.line([x, 0.35, D + 0.14], [x + 1.9, fh + 0.25, D + 0.14], 3, 0.25, rgb=_mix(fc, (60, 60, 70), 0.3))
-        k.line([x + 1.9, 0.35, D + 0.14], [x, fh + 0.25, D + 0.14], 3, 0.25, rgb=_mix(fc, (60, 60, 70), 0.3))
+    lh = float(o.get("ledge") or 0.3)                            # the parapet's height (sit on it: --ledge 0.9)
+    ld = 0.35
+    k.box(sx - W, 0, D, sx + W, lh, D + ld, _mix(k.col("concrete"), (0, 0, 0), 0.1), "parapet", 1, 0.9)
+    k.box(sx - W, lh, D - 0.03, sx + W, lh + 0.05, D + ld + 0.03, _mix(k.col("concrete"), (255, 255, 255), 0.12),
+          "parapet", 2, 0.8)                                       # the coping on top
+    k.anchor("ledge", "box", [sx, 0.0, D - 0.03], [2 * W, ld + 0.06, lh + 0.05])
+    fc = k.col("fence") if str(o.get("fence") or "").lower() != "none" else None
+    fh = 2.0
+    if fc is not None:
+        y0 = lh + 0.05
+        for x in np.arange(sx - W, sx + W + 0.01, 2.0):
+            k.box(x - 0.04, y0, D + 0.1, x + 0.04, fh + y0, D + 0.18, fc, "fence", 3, 0.7)
+        for y in (y0 + 0.05, fh + y0 - 0.05):
+            k.box(sx - W, y, D + 0.12, sx + W, y + 0.05, D + 0.16, fc, "fence", 3, 0.6)
+        for x in np.arange(sx - W, sx + W, 0.25):                  # the mesh: a diagonal lattice
+            k.line([x, y0 + 0.05, D + 0.14], [x + 1.9, fh + y0 - 0.05, D + 0.14], 3, 0.25,
+                   rgb=_mix(fc, (60, 60, 70), 0.3))
+            k.line([x + 1.9, y0 + 0.05, D + 0.14], [x, fh + y0 - 0.05, D + 0.14], 3, 0.25,
+                   rgb=_mix(fc, (60, 60, 70), 0.3))
     k.far.append({"kind": "skyline-low"})
     k.clouds = [(200, 0.35, 1.0), (700, 0.5, 1.3)]
 
@@ -1213,13 +1228,47 @@ def scene_rec(p) -> Optional[dict]:
     return dc.dstate(p).get("scene3d")
 
 
+def cam_sig(cam) -> List[float]:
+    return [round(float(v), 3) for v in (cam.horizon, cam.eye, cam.fov, cam.tilt, cam.x, cam.z)]
+
+
+def is_stale(p) -> bool:
+    """The scene was painted from another camera (a framed shot resolved after it, or the camera changed)."""
+    rec = scene_rec(p)
+    if rec is None:
+        return False
+    from . import draw_pose as DP
+    return rec.get("cam") != cam_sig(DP.camera_of(p))
+
+
+SCENE_FILES = ["layers/paper.png", "layers/light.png", "layers/weather.png"]
+
+
+def scene_files(p) -> List[str]:
+    """The files a repaint of the scene writes (for an undo step)."""
+    return SCENE_FILES + [f"regions/{n}.png" for n in p.state.get("regions", {})] +         [f"regions/{n}.png" for n in ("wall", "floor", "ceiling", "sky", "ground")]
+
+
+def kit_blocks(p) -> dict:
+    """The scene kit's surfaces to sit, stand or lean on, as blocks by name (``pose girl --on ledge``)."""
+    rec = scene_rec(p)
+    if rec is None:
+        return {}
+    from .pose3d import Block
+    try:
+        kit = build_kit(rec["kit"], rec["opts"])
+    except UsageError:
+        return {}
+    return {a["name"]: Block(a["name"], a["type"], a["pos"], a["size"], a.get("rot", 0.0)) for a in kit.anchors}
+
+
 def _parse(args: List[str], notes: List[str]) -> Tuple[str, dict]:
     from .cli import Spec, parse
     vals = ["time", "depth", "width", "height", "wall", "trim", "floor", "ceiling", "doors", "windows", "lamps",
             "shift", "light", "side", "far", "sky", "ground", "road", "building", "door", "window", "lamp",
             "line", "steps", "at", "platform", "roof", "sea", "sand", "hill", "tree", "fence", "concrete",
             "pavement", "board", "desk", "stairs", "haze", "lamp-every", "shore", "bed", "curtain", "track",
-            "weather", "flowers", "level", "counter", "tile", "cupboard", "rock", "fridge"]
+            "weather", "flowers", "level", "counter", "tile", "cupboard", "rock", "fridge", "ledge"]
     spec = {v: "value" for v in vals}
     spec.update({"arch": "flag", "no-arch": "flag", "polish": "flag", "no-polish": "flag", "blossom": "flag", "slope": "flag", "water": "flag"})
     a = parse(args, Spec(USAGE["scene"], ["kit"], spec, alias={"colour": "color", "tod": "time"}, min_pos=0))
@@ -1228,7 +1277,7 @@ def _parse(args: List[str], notes: List[str]) -> Tuple[str, dict]:
     for v in vals:
         if a.get(v) is not None:
             o[v] = str(a[v])
-    for v in ("depth", "width", "height", "shift", "lamps", "steps", "at", "shore", "level"):
+    for v in ("depth", "width", "height", "shift", "lamps", "steps", "at", "shore", "level", "ledge"):
         if v in o:
             o[v] = float(coords.parse_float(o[v], v, -100, 1000, notes))
     if "lamps" in o:
@@ -1238,7 +1287,7 @@ def _parse(args: List[str], notes: List[str]) -> Tuple[str, dict]:
     if "haze" in o:
         o["haze_m"] = float(o.pop("haze"))
     for v in DEFAULTS:
-        if v in o:
+        if v in o and not (v == "fence" and str(o[v]).lower() == "none"):
             coords.parse_colour(o[v], USAGE["scene"])
     if "time" in o and o["time"] not in TIMES:
         raise UsageError(f"--time is one of {', '.join(TIMES)}", USAGE["scene"])
@@ -1265,6 +1314,7 @@ def paint(p, rec: dict) -> Dict[str, np.ndarray]:
     """Draw the kit on the paper layer, save its regions; returns the region masks."""
     from . import draw_pose as DP
     cam = DP.camera_of(p)
+    rec["cam"] = cam_sig(cam)
     kit = build_kit(rec["kit"], rec["opts"])
     light_left = str(rec["opts"].get("light") or "left").lower().startswith("l")
     res = render(kit, cam, p.W, p.H, light_left, split=True)
@@ -1616,7 +1666,7 @@ def depth_map(p, shape, far: float = 60.0) -> Optional[np.ndarray]:
     from . import draw_pose as DP
     H, W = int(shape[0]), int(shape[1])
     cam = DP.camera_of(p)
-    key = hashlib.sha1(json.dumps([rec, H, W, cam.horizon, cam.eye, cam.fov, cam.tilt], sort_keys=True,
+    key = hashlib.sha1(json.dumps([rec, H, W, cam.horizon, cam.eye, cam.fov, cam.tilt, cam.x, cam.z], sort_keys=True,
                                   default=str).encode()).hexdigest()
     if key not in _DEPTH_CACHE:
         kit = build_kit(rec["kit"], dict(rec["opts"]))
