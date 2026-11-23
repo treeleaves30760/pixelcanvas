@@ -21,7 +21,7 @@ POSE_OPTS = {"preset": "value", "pose": "value", "at": "value", "height": "value
              "hand-shape-l": "value"}
 DRESS_VALUES = {"length": ("short", "knee", "long"), "fit": ("tight", "loose"), "sleeve": ("none", "short", "long"),
                 "style": ("pleated", "flared", "pencil", "open", "closed")}
-HAIR_STYLES = ("long", "medium", "bob", "short", "spiky", "ponytail", "twintails", "braid", "bun", "buns")
+HAIR_STYLES = ("long", "medium", "bob", "short", "spiky", "ponytail", "twintails", "braid", "braids", "bun", "buns")
 ACCESSORIES = ("hairband", "hairpin", "bow", "ribbon")
 GAZES = ("center", "centre", "viewer", "front", "left", "right", "up", "down", "up-left", "up-right", "down-left",
          "down-right")

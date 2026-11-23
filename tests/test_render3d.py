@@ -533,3 +533,30 @@ def test_hair_follows_the_new_motion_presets_and_wind_composes():
     _, rw, pw = _fig("run-toward", look={"hair": {"style": "long", "wind": [1.0, 0.0]}})
     # --wind adds to the trail of the motion instead of replacing it
     assert np.median(_tips(pw)[:, 0] - rw["J"]["head"][0]) > np.median(_tips(pr_)[:, 0] - rr["J"]["head"][0]) + 0.05
+
+
+def test_hair_is_clumps_of_varied_size_with_strays_tails_and_braids():
+    from pixelcanvas import anime2d as A2
+
+    def parts(style):
+        _, res, _ = _fig(look={"hair": {"style": style}})
+        spec = {"preset": "stand", "at": [500, 930]}
+        return [pt for pt in A2.figure_parts({"rig": spec}, res["body"], res["J"], res["F"],
+                                             {"hair": {"style": style}, "garments": {}}, "g", [])
+                if pt["mat"] == "hair"]
+    long_ = parts("long")
+    names = [pt["name"] for pt in long_]
+    assert any(n.startswith("strand") for n in names)                  # split tips and flyaways
+    assert any(n.startswith("under") for n in names)                   # a back layer behind the clumps
+    clumps = [pt for pt in long_ if pt["name"].startswith("clump")]
+    rads = np.array([pt["rad"] for pt in clumps])
+    assert rads.max() > 1.25 * rads.min()                              # big and small clumps, never all alike
+    bangs = [pt for pt in long_ if pt["name"].startswith("bangs")]
+    assert 4 <= len(bangs) <= 6 and len({round(pt["rad"], 4) for pt in bangs}) >= 2
+    # a ponytail is a bundle of separate locks; braids are a chain of lobes
+    _, _, pp = _fig(look={"hair": {"style": "ponytail"}})
+    assert len({pr["piece"] for pr in pp if pr["piece"].startswith("tail")}) >= 5
+    _, _, pb = _fig(look={"hair": {"style": "braids"}})
+    assert len({pr["piece"] for pr in pb if pr["piece"].startswith("braid")}) >= 16
+    from pixelcanvas.cli_figure import hair_cmd
+    assert "--style braids" in hair_cmd("g", "braids,parted,#6a4028")
