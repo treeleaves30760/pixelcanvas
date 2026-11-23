@@ -411,6 +411,24 @@ def _pm_blur(img: np.ndarray, m: np.ndarray, sig: float) -> Tuple[np.ndarray, np
     return c / np.maximum(a[..., None], 1e-4), a
 
 
+def _fill_from(img: np.ndarray, src: np.ndarray, sig0: float) -> np.ndarray:
+    """``img`` with every pixel outside ``src`` filled from the nearest ``src`` pixels (premultiplied blurs of
+    growing size, each used where the smaller ones did not reach): no pixel is left without colour (a pixel far
+    from ``src`` would otherwise divide nothing by nearly nothing and turn black)."""
+    out = img.copy()
+    done = src.copy()
+    sig = sig0
+    for _ in range(8):
+        if done.all():
+            break
+        c, a = _pm_blur(img, src, sig)
+        put = ~done & (a > 0.02)
+        out[put] = c[put]
+        done |= put
+        sig *= 3.0
+    return out
+
+
 def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> Tuple[np.ndarray, float]:
     """Shallow focus by camera distance, in layers: the background (scene kit or plain ground) blurs by its own
     depth, each other figure blurs as one unit by its depth (premultiplied by its mask, so no background colour
@@ -444,8 +462,7 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
         out = out * (1 - t[..., None]) + c * t[..., None]
         prev = frac * sig_max
     # background pixels hidden behind figures: filled from the blurred background so a blurred figure has no hole
-    fill, _ = _pm_blur(out, bg, max(2.0, sig_max))
-    base = np.where(anyfig[..., None], fill, out)
+    base = np.where(anyfig[..., None], _fill_from(out, bg, max(2.0, sig_max)), out)
     order = sorted(fm["figs"], key=lambda k_: -float(np.median(fm["z"][fm["figs"][k_]])) if fm["figs"][k_].any() else 0)
     for k_ in order:
         m = figs_d[k_]
@@ -458,7 +475,11 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
             continue
         c, a = _pm_blur(img, m, sk)
         base = base * (1 - a[..., None]) + c * a[..., None]
-    base = background_air(base, ~figs_d[focus], zb, zf, amount)
+    # the air reaches right up to the figure's painted edge and its outline (a ring left out reads as a halo)
+    keep_f = fmask.copy()
+    if fm.get("line_a") is not None:
+        keep_f |= (cv2.dilate((fm["line_a"] > 0.1).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & figs_d[focus]
+    base = background_air(base, ~keep_f, zb, zf, amount)
     base = paste_figure(base, img, fmask, fm.get("line_a"), S)
     return base, float((sb > 0.5).mean())
 
@@ -486,7 +507,8 @@ def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Op
     P = fmask.copy()
     if line_a is not None:
         near = cv2.dilate(fmask.astype(np.uint8), dc.disk(max(2.0, 0.008 * S))) > 0
-        P |= (line_a > 0.3) & near
+        # the outline with its soft edge and a pixel more: a fine line at the edge survives the feathering
+        P |= (cv2.dilate((line_a > 0.1).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & near
     k3 = np.ones((3, 3), np.uint8)
     inner = cv2.erode(P.astype(np.uint8), k3) > 0
     a = cv2.GaussianBlur(inner.astype(np.float32), (0, 0), 0.8)
@@ -496,22 +518,36 @@ def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Op
 
 def figure_fringe(p, fm: dict, line_a: Optional[np.ndarray]) -> np.ndarray:
     """Colour of a figure that spills outside its own outline (a fill a few pixels wider than the line art): the
-    pixels of the figure's shape beyond the closed outline, next to the background."""
+    pixels of the figure's shape next to the background that have the figure's line on their inner side (walking
+    inward from the pixel meets the line within a few pixels). Where the outline breaks (a light break on the lit
+    edge) nothing is taken: the fill itself is the edge there."""
     out = np.zeros((p.H, p.W), bool)
     if line_a is None:
         return out
-    from scipy import ndimage as ndi
     S = float(max(p.W, p.H))
     L = line_a > 0.4
+    r = max(2.0, 0.003 * S)
     for subj, F in fm["figs"].items():
         if not F.any():
             continue
-        near = cv2.dilate(F.astype(np.uint8), dc.disk(0.01 * S)) > 0
-        Lf = cv2.morphologyEx((L & near).astype(np.uint8), cv2.MORPH_CLOSE, dc.disk(0.004 * S)) > 0
-        core = cv2.erode(F.astype(np.uint8), dc.disk(0.006 * S)) > 0
-        closed = ndi.binary_fill_holes(Lf | core)
         bgd = cv2.distanceTransform(F.astype(np.uint8), cv2.DIST_L2, 3)
-        out |= F & ~closed & ~L & (bgd <= max(2.0, 0.003 * S))
+        cand = F & ~L & (bgd <= r)
+        if not cand.any():
+            continue
+        # the inward direction: up the distance to the background
+        sm = cv2.GaussianBlur(np.minimum(bgd, 3 * r).astype(np.float32), (0, 0), 1.5)
+        gy, gx = np.gradient(sm)
+        ys, xs = np.nonzero(cand)
+        g = np.stack([gx[ys, xs], gy[ys, xs]], 1)
+        g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-6)
+        hit = np.zeros(len(ys), bool)
+        # the line met must be the outline itself (at the shape's edge), not a strand or fold line further in
+        Le = L & (bgd <= 1.5 * r)
+        for t in np.arange(1.0, r + 1.0, 1.0):
+            qx = np.clip(np.round(xs + g[:, 0] * t).astype(int), 0, p.W - 1)
+            qy = np.clip(np.round(ys + g[:, 1] * t).astype(int), 0, p.H - 1)
+            hit |= Le[qy, qx]
+        out[ys[hit], xs[hit]] = True
     return out
 
 
@@ -670,6 +706,7 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
     d2 /= np.linalg.norm(d2)
     w_px = max(2.0, 0.0065 * S)         # past the outline's own width: the rim lies just inside the line
     tot = np.zeros(img.shape[:2], bool)
+    lit_line = np.zeros(img.shape[:2], bool)
     col = np.asarray(light_rgb, np.float32) / 255.0
     for subj, m in fm["figs"].items():
         if not m.any():
@@ -679,8 +716,18 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
         rim = m & ~sh & ~fm["faces"].get(subj, np.zeros_like(m))
         rim = cv2.morphologyEx(rim.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
         tot |= rim
+        if keep is not None:
+            # the outline on the lit side: the line art there (just outside and inside the edge)
+            md = cv2.dilate(m.astype(np.uint8), dc.disk(max(2.0, 0.004 * S))) > 0
+            shd = cv2.warpAffine(md.astype(np.uint8), M, (p.W, p.H), flags=cv2.INTER_NEAREST, borderValue=0) > 0
+            lit_line |= md & ~shd & keep
     if not tot.any():
         return img, 0.0
+    if lit_line.any():
+        # colour trace: the line facing the light takes a warmer, lighter tone of the light (the ink catches it)
+        t = lit_line.astype(np.float32) * 0.3 * amount
+        mix = img * 0.7 + col[None, None, :] * 0.3
+        img = img * (1 - t[..., None]) + mix * t[..., None]
     if keep is not None:
         tot &= ~keep                         # the line art keeps its colour
     wmap = cv2.GaussianBlur(tot.astype(np.float32), (0, 0), 0.6) * 0.55 * amount
@@ -762,6 +809,30 @@ def cmd_polish(ctx, args: List[str]):
     if fm is not None:
         la_ = p.layer("line", create=False)
         fm["line_a"] = la_[..., 3] if la_ is not None else None
+        # each figure's shape is what is painted of it: its fills and its lines (the label map can run a few
+        # pixels past the drawn outline; a rim or a paste there would put a halo on the background)
+        fl_ = p.layer("flat", create=False)
+        if fl_ is not None and (fl_[..., 3] > 0.5).any():
+            painted = fl_[..., 3] > 0.5
+            for ln_ in ("shade", "paint"):
+                l2_ = p.layer(ln_, create=False)
+                if l2_ is not None:
+                    painted |= l2_[..., 3] > 0.5
+            if la_ is not None:
+                painted |= la_[..., 3] > 0.1
+            from scipy import ndimage as ndi
+            S_ = float(max(p.W, p.H))
+            for k_ in fm["figs"]:
+                m_ = fm["figs"][k_]
+                # small pockets the label map leaves open inside a figure (between locks of hair) but the fills
+                # cover: part of the figure (no rim light round each)
+                holes = ndi.binary_fill_holes(m_) & ~m_
+                if holes.any():
+                    lab_h, n_h = ndi.label(holes)
+                    sz = np.bincount(lab_h.ravel())
+                    small = np.flatnonzero(sz < (0.03 * S_) ** 2)
+                    m_ = m_ | (np.isin(lab_h, small[small > 0]) & painted)
+                fm["figs"][k_] = m_ & painted
     fig_default = 1.0 if fm is not None else 0.0
     # the rim by the scene's light: strong against a low sun or a lamp at night, light by day
     t_key = str((dc.dstate(p).get("key_light") or {}).get("time", "day"))

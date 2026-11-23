@@ -35,8 +35,9 @@ GROUPS = ("hair", "face", "head", "torso", "arm-r", "arm-l", "hand-r", "hand-l",
           "clothes", "props")
 LAB_MAX = 1600
 NPZ = "draw/draw2d.npz"
-# the outer silhouette about 2.5x the folds and seams, overlaps (a near limb over a far one) in between
-W_SIL, W_IN, W_HAIR, W_DET, W_BLOCK = 1.35, 0.66, 0.56, 0.5, 0.55
+# the outer silhouette about 1.7x the inner contours (overlaps, a near limb over a far one) and 2.5x the folds and
+# seams: a professional anime line, not a sticker border
+W_SIL, W_IN, W_HAIR, W_DET, W_BLOCK = 1.1, 0.66, 0.56, 0.5, 0.55
 
 
 # ============================================================================================ the scene in 2D
@@ -580,22 +581,29 @@ def _inner_rgb(p, pt: dict, cache: dict) -> Optional[Tuple[int, int, int]]:
 
 
 def _ink_rgb(rgb, kind: str) -> Tuple[int, int, int]:
-    """The ink of a line beside a fill of colour ``rgb``: the silhouette nearly black with a trace of the fill's hue,
-    inner lines (folds, overlaps, strands) a dark saturated shade of it (brown on skin, purple-navy on navy)."""
+    """The ink of a line beside a fill of colour ``rgb`` (coloured line art): the silhouette a deep, warm-leaning
+    shade of the fill (dark brown on skin, deep wine on red, violet-grey on white; near black only on black hair or
+    black cloth), inner lines (folds, overlaps, strands) a lighter, more saturated shade of it."""
     L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
     if C < 8.0:
-        C, h = 8.0, 290.0                       # a white or grey: a cool violet-grey ink, the colour of its shadow
+        C, h = 8.0, 300.0                       # a white or grey: a cool violet-grey ink, the colour of its shadow
+    if L < 30.0:
+        # a black or very dark fill: a line a step darker than it (near black), keeping its hue
+        return dc.lch_to_rgb(max(4.0, 0.5 * L), min(18.0, C + 4.0), h)
+    # lean the hue a little toward red-violet (a warm dark, not a dead grey)
+    h2 = h + 0.15 * (((330.0 - h + 180.0) % 360.0) - 180.0)
     if kind == "sil":
-        return dc.lch_to_rgb(float(np.clip(0.14 * L, 6.0, 14.0)), min(22.0, 0.45 * C + 6.0), h)
-    return dc.lch_to_rgb(float(np.clip(0.4 * L, 12.0, 36.0)), min(58.0, 1.15 * C + 10.0), h)
+        return dc.lch_to_rgb(float(np.clip(0.3 * L, 13.0, 28.0)), min(38.0, 0.7 * C + 12.0), h2)
+    return dc.lch_to_rgb(float(np.clip(0.42 * L, 18.0, 40.0)), min(55.0, 1.0 * C + 14.0), h2)
 
 
 def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], light_deg: float, seed: int,
-                 n_knots: int = 28, ends=None, join_w=None, tip: float = 0.7) -> List[List[float]]:
+                 n_knots: int = 28, ends=None, join_w=None, tip: float = 0.7, lit: float = 1.0,
+                 floor_px: float = 0.0) -> List[List[float]]:
     """A hand-inked weight along one line, as ``wprof`` knots [[arc fraction, factor], ...] (mean about 1):
-    heavier where the outline's outer side faces away from the light (the shadow side and the underside), thinner
-    toward the light, thinner on tight curves (thinner than 6 widths of radius), and a slow pressure swell of a
-    few percent so no two lines are alike."""
+    heavier where the outline's outer side faces away from the light (the shadow side and the underside), thinning
+    to a hairline toward the light (``lit`` scales that), thinner on tight curves (thinner than 6 widths of
+    radius), and a slow pressure swell of a few percent so no two lines are alike."""
     P = np.asarray(path, float)
     n = len(P)
     if n < 3:
@@ -604,13 +612,15 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
     L = max(float(s[-1]), 1e-6)
     t = s / L
     f = np.ones(n)
+    fl = np.ones(n)
     if nrm_out is not None and len(nrm_out) >= 2:
         q = np.linspace(0, 1, len(nrm_out))
         no = np.stack([np.interp(t, q, nrm_out[:, 0]), np.interp(t, q, nrm_out[:, 1])], 1)
         a = math.radians(light_deg)
         facing = no @ np.array([math.cos(a), -math.sin(a)])
         facing = ndi.gaussian_filter1d(facing, max(1.0, n / 10.0), mode="nearest")
-        f *= 1.0 - 0.22 * np.clip(facing, 0, 1) + 0.3 * np.clip(-facing, 0, 1)
+        up = np.clip((facing - 0.05) / 0.75, 0, 1)
+        fl = 1.0 - lit * 0.36 * up * up * (3 - 2 * up) + 0.3 * lit * np.clip(-facing, 0, 1)
     # curvature: radius against the line's width
     d1 = np.gradient(P, axis=0)
     d2 = np.gradient(d1, axis=0)
@@ -623,6 +633,7 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
     f *= 1.0 + 0.05 * np.sin(2 * math.pi * t / per + rng.uniform(0, 6.3)) + 0.02 * np.sin(
         2 * math.pi * t / (per * 0.37) + rng.uniform(0, 6.3))
     f /= max(1e-6, float(f.mean()))
+    f *= fl                             # the light's side is absolute: a line all on the lit side stays thin
     # where the line goes under another form it keeps most of its weight, eased a little so two ends meeting
     # there do not swell into a knot
     for j, e in enumerate(ends or ()):
@@ -636,6 +647,9 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
             ln = min(0.3 * L, 6.0 * w_px + 4.0)
             x_ = np.clip(dist / max(ln, 1e-6), 0, 1)
             f *= r_ + (1.0 - r_) * x_ * x_ * (3 - 2 * x_)
+    if floor_px > 0:
+        # never thinner than a fine visible line, except where the stroke tapers to its end
+        f = np.maximum(f, min(1.0, floor_px / max(w_px, 1e-6)))
     e_f = min(0.3, (6.0 * w_px + 4.0) / L)
     tk = np.unique(np.concatenate([np.linspace(0, 1, n_knots), np.linspace(0, e_f, 5), np.linspace(1 - e_f, 1, 5)]))
     return [[round(float(a), 3), round(float(b), 3)] for a, b in zip(tk, np.interp(tk, t, f))]
@@ -656,6 +670,51 @@ def _ease_corners(P: np.ndarray, closed: bool, sigma: float) -> np.ndarray:
     i = np.arange(n, dtype=float)
     a = np.clip(np.minimum(i, n - 1 - i) / max(2.0 * sg, 1.0), 0, 1)[:, None]
     return P * (1 - a) + Q * a
+
+
+def lit_breaks(st: dict, light_deg: float, S: float, step: float) -> List[dict]:
+    """A silhouette stroke broken where it faces the light squarely: one short gap (about 7% of the stroke, 0.8-2.5%
+    of the picture) in the middle of each long lit stretch, the line tapering into it from both sides (the anime
+    'light break' that lets the lit edge dissolve). Returns the pieces (the stroke itself when it has no such
+    stretch)."""
+    P, N = st["pts"], st.get("nrm")
+    n = len(P)
+    if N is None or n < 12:
+        return [st]
+    a = math.radians(light_deg)
+    facing = np.asarray(N, float) @ np.array([math.cos(a), -math.sin(a)])
+    facing = ndi.gaussian_filter1d(facing, 3.0, mode="wrap" if st["closed"] else "nearest")
+    L = n * step
+    lit = facing > 0.8
+    cuts = []
+    for r in S2.runs(lit, st["closed"]):
+        if len(r) * step < 0.04 * S:
+            continue
+        g = min(float(np.clip(0.055 * L, 0.007 * S, 0.015 * S)), 0.5 * len(r) * step)
+        gi = max(2, int(round(g / step)))
+        mid = r[len(r) // 2]
+        cuts.append((mid - gi // 2, mid + gi // 2))
+    if not cuts:
+        return [st]
+    keep = np.ones(n, bool)
+    for c0, c1 in cuts:
+        idx = np.arange(c0, c1 + 1)
+        if st["closed"]:
+            idx %= n
+        elif (idx <= 3).any() or (idx >= n - 4).any():
+            continue
+        keep[idx] = False
+    if keep.all():
+        return [st]
+    out = []
+    for r in S2.runs(keep, st["closed"]):
+        if len(r) * step < 0.01 * S:
+            continue
+        e0 = st["ends"][0] if (st.get("ends") and not st["closed"] and r[0] == 0) else "free"
+        e1 = st["ends"][1] if (st.get("ends") and not st["closed"] and r[-1] == n - 1) else "free"
+        out.append(dict(st, pts=P[r], nrm=np.asarray(N)[r], closed=False, ends=(e0, e1),
+                        i0=st.get("i0") if e0 != "free" else -999, i1=st.get("i1") if e1 != "free" else -999))
+    return out
 
 
 def end_taper(ends, closed: bool) -> str:
@@ -700,6 +759,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     rgb_cache: dict = {}
     torso_rad = {pt["subj"]: float(pt.get("rad", 0.17)) for pt in sc["parts"] if pt["name"] == "torso"}
     pockets = None
+    light_deg = _light_deg(p)
     for k, (pt, o) in enumerate(zip(sc["parts"], sc["outs"])):
         if o is None or not pt.get("line", True) or pt["subj"] not in subj_keep:
             continue
@@ -752,7 +812,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
             elif c in (2, 3) and not block:
                 rgb = _inner_rgb(p, pt, rgb_cache)
             if rgb is not None and pt["mat"] != "hair":
-                w = max(w, 1.0)                 # a near dark limb over a far one: a clear separation line
+                w = max(w, 0.8)                 # a near dark limb over a far one: a clear separation line
             if not block and pt["mat"] != "hair" and c in (1, 2):
                 # bigger forms take a heavier line (torso > leg > arm > neck > hand > foot)
                 ref = torso_rad.get(pt["subj"], 0.17) * 0.4
@@ -761,10 +821,12 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 else:
                     w *= float(np.clip((float(pt.get("rad", ref)) / max(ref, 1e-6)) ** 0.3, 0.72, 1.1))
             pts_ = st["pts"] if block else _ease_corners(st["pts"], st["closed"], 0.0028 * S / step)
-            out.append({"pts": pts_, "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
-                        "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block),
-                        "i0": st.get("i0"), "i1": st.get("i1"), "n": st.get("n")})
-            mine.append(out[-1])
+            rec_ = {"pts": pts_, "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
+                    "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block),
+                    "i0": st.get("i0"), "i1": st.get("i1"), "n": st.get("n")}
+            for piece in (lit_breaks(rec_, light_deg, S, step) if c == 1 and not block else [rec_]):
+                out.append(piece)
+                mine.append(piece)
         # where one outline turns into a line of another weight, the heavier line eases to the lighter one's
         # weight at the join (one continuous contour, no knot)
         for e_ in mine:
@@ -915,6 +977,15 @@ def _profile_face(rig, cam, specs: List[dict], expression: str, side: float, hp:
 
 FACE_DETAIL_PX = (90.0, 170.0)       # head heights (canvas px) from which a face gets the default / the full detail
 PROFILE_SIDE = 0.93                  # the sine of the head turn past which the face is drawn as a profile (about 68 deg)
+
+
+def _light_deg(p) -> float:
+    """The key light's direction (plan light degrees) as the cel shading will use it: a light set with `plan light`,
+    else the scene kit's key light, else the default upper left."""
+    sl = scene_light(p)
+    d = dc.dstate(p)
+    lt = d.get("light", {}) if d.get("light", {}).get("set") or sl is None else sl
+    return float(lt.get("deg", 135.0))
 
 
 def _key_side(p, rig, cam) -> float:
@@ -1312,7 +1383,8 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
         eps = 0.0016 * S
         over = 0.0022 * S
         wscale = _line_scales(p)
-        light_deg = float(d.get("light", {}).get("deg", 135.0))
+        fscale = _face_scales(p)
+        light_deg = _light_deg(p)
         rgb_cache2: dict = {}
         for st in sts:
             pt = st["part"]
@@ -1342,7 +1414,8 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
                 seed = int(hashlib.md5(f"{pt['subj']}{pt['name']}{len(d['lines'])}".encode()).hexdigest()[:8], 16)
                 rec["wprof"] = line_profile(path, draw_line.base_width(p) * w_rec, st.get("nrm"), light_deg, seed,
                                             ends=ends, join_w=st.get("join_w"),
-                                            tip=0.35 if pt["mat"] == "hair" else 0.7)
+                                            tip=0.35 if pt["mat"] == "hair" else 0.7,
+                                            floor_px=1.4 * dc.work_scale(p) if st.get("cls") == 1 else 0.0)
             rec["d2d"] = pt["subj"]
             rec["d2d_group"] = pt["group"]
             rec["d2d_part"] = pt["name"]
@@ -1362,7 +1435,7 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
             P = fl["px"]
             if len(P) < 2 or dc.path_length(P) < 3:
                 continue
-            rec = draw_line.make_record(p, P, dc.px2u(p, P[[0, -1]]), weight=fl["weight"] * wscale.get(subj, 1.0),
+            rec = draw_line.make_record(p, P, dc.px2u(p, P[[0, -1]]), weight=fl["weight"] * fscale.get(subj, 1.0),
                                         taper=fl["taper"],
                                         color="line", closed=fl["closed"], src=f"face {fl['name']}")
             rec["d2d"], rec["d2d_group"], rec["d2d_part"] = subj, "face", fl["name"]
@@ -1436,8 +1509,31 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
 
 
 def _line_scales(p) -> Dict[str, float]:
-    """subject -> line weight factor that gives each figure one consistent silhouette weight: about 0.6% of the
-    figure's height (head length x heads), never under 2 delivered pixels; inner lines follow at their ratio."""
+    """subject -> line weight factor that gives each figure one consistent silhouette weight, tuned to its size on
+    the picture: the geometric mean of its head length and the canvas size (about 3.5 px for a full figure on a
+    1000x1250 picture, 5-6 px at a bust shot), never under 2 delivered pixels; inner lines follow at their ratio."""
+    from .draw_line import base_width
+    out: Dict[str, float] = {}
+    bw = base_width(p)
+    ws = float(dc.work_scale(p))
+    S = float(max(p.W, p.H)) / ws
+    for el in DP.figures(p):
+        try:
+            hj = dc.u2px(p, [el["j2d"]["head-top"], el["j2d"]["chin"]])
+            head = float(np.linalg.norm(hj[0] - hj[1])) / ws
+        except Exception:  # noqa: BLE001
+            continue
+        target = float(np.clip(SIL_K * math.sqrt(max(head, 1.0) * S), 2.0, 0.0075 * S)) * ws
+        out[el["subject"]] = float(np.clip(target / (W_SIL * bw), 0.2, 2.5))
+    return out
+
+
+SIL_K = 0.0105
+
+
+def _face_scales(p) -> Dict[str, float]:
+    """subject -> weight factor of the face lines (lids, brows, nose, mouth): tied to the head's size as the face
+    was tuned (about 0.6% of the figure's height for a weight of 1.35), independent of the body contour's weight."""
     from .draw_line import base_width
     out: Dict[str, float] = {}
     bw = base_width(p)
@@ -1449,10 +1545,8 @@ def _line_scales(p) -> Dict[str, float]:
         except Exception:  # noqa: BLE001
             continue
         heads = float(el.get("heads") or (el.get("body") or {}).get("heads") or 6.0)
-        target = max(0.0062 * head * heads, min_px)
-        out[el["subject"]] = float(np.clip(target / (W_SIL * bw), 0.35, 2.5))
+        out[el["subject"]] = float(np.clip(max(0.0062 * head * heads, min_px) / (1.35 * bw), 0.35, 2.5))
     return out
-
 
 def _gap_line(p, sc: dict, subjects: List[str]) -> str:
     """How far the 2D figure departs from the 3D guide's silhouette (the anime shape is slimmer)."""
