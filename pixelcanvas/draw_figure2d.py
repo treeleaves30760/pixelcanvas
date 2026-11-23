@@ -35,7 +35,8 @@ GROUPS = ("hair", "face", "head", "torso", "arm-r", "arm-l", "hand-r", "hand-l",
           "clothes", "props")
 LAB_MAX = 1600
 NPZ = "draw/draw2d.npz"
-W_SIL, W_IN, W_HAIR, W_DET, W_BLOCK = 1.35, 0.7, 0.6, 0.42, 0.55     # the outer silhouette about 2x the inner lines
+# the outer silhouette about 2.5x the folds and seams, overlaps (a near limb over a far one) in between
+W_SIL, W_IN, W_HAIR, W_DET, W_BLOCK = 1.35, 0.66, 0.56, 0.5, 0.55
 
 
 # ============================================================================================ the scene in 2D
@@ -480,6 +481,86 @@ def _inner_rgb(p, pt: dict, cache: dict) -> Optional[Tuple[int, int, int]]:
     return tuple(int(round(v)) for v in rgb + (255 - rgb) * 0.24)
 
 
+def _ink_rgb(rgb, kind: str) -> Tuple[int, int, int]:
+    """The ink of a line beside a fill of colour ``rgb``: the silhouette nearly black with a trace of the fill's hue,
+    inner lines (folds, overlaps, strands) a dark saturated shade of it (brown on skin, purple-navy on navy)."""
+    L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
+    if C < 8.0:
+        C, h = 8.0, 290.0                       # a white or grey: a cool violet-grey ink, the colour of its shadow
+    if kind == "sil":
+        return dc.lch_to_rgb(float(np.clip(0.14 * L, 6.0, 14.0)), min(22.0, 0.45 * C + 6.0), h)
+    return dc.lch_to_rgb(float(np.clip(0.4 * L, 12.0, 36.0)), min(58.0, 1.15 * C + 10.0), h)
+
+
+def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], light_deg: float, seed: int,
+                 n_knots: int = 28, ends=None) -> List[List[float]]:
+    """A hand-inked weight along one line, as ``wprof`` knots [[arc fraction, factor], ...] (mean about 1):
+    heavier where the outline's outer side faces away from the light (the shadow side and the underside), thinner
+    toward the light, thinner on tight curves (thinner than 6 widths of radius), and a slow pressure swell of a
+    few percent so no two lines are alike."""
+    P = np.asarray(path, float)
+    n = len(P)
+    if n < 3:
+        return [[0.0, 1.0], [1.0, 1.0]]
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(P, axis=0).T))])
+    L = max(float(s[-1]), 1e-6)
+    t = s / L
+    f = np.ones(n)
+    if nrm_out is not None and len(nrm_out) >= 2:
+        q = np.linspace(0, 1, len(nrm_out))
+        no = np.stack([np.interp(t, q, nrm_out[:, 0]), np.interp(t, q, nrm_out[:, 1])], 1)
+        a = math.radians(light_deg)
+        facing = no @ np.array([math.cos(a), -math.sin(a)])
+        facing = ndi.gaussian_filter1d(facing, max(1.0, n / 10.0), mode="nearest")
+        f *= 1.0 - 0.28 * np.clip(facing, 0, 1) + 0.34 * np.clip(-facing, 0, 1)
+    # curvature: radius against the line's width
+    d1 = np.gradient(P, axis=0)
+    d2 = np.gradient(d1, axis=0)
+    cross = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])
+    kap = cross / (np.linalg.norm(d1, axis=1) ** 3 + 1e-9)
+    kap = ndi.gaussian_filter1d(kap, max(1.0, 1.5 * w_px / max(L / n, 1e-6)), mode="nearest")
+    f *= np.clip(0.55 + 0.45 * (1.0 / (kap * 6.0 * max(w_px, 1.0) + 1e-9)), 0.55, 1.0)
+    rng = np.random.default_rng(seed)
+    per = rng.uniform(0.35, 0.8)
+    f *= 1.0 + 0.07 * np.sin(2 * math.pi * t / per + rng.uniform(0, 6.3)) + 0.03 * np.sin(
+        2 * math.pi * t / (per * 0.37) + rng.uniform(0, 6.3))
+    f /= max(1e-6, float(f.mean()))
+    # where the line goes under another form it keeps most of its weight, eased a little so two ends meeting
+    # there do not swell into a knot
+    for j, e in enumerate(ends or ()):
+        if e == "under":
+            dist = s if j == 0 else L - s
+            ln = min(0.25 * L, 3.0 * w_px + 2.0)
+            f *= 0.72 + 0.28 * np.clip(dist / max(ln, 1e-6), 0, 1)
+    e_f = min(0.25, (3.0 * w_px + 2.0) / L)
+    tk = np.unique(np.concatenate([np.linspace(0, 1, n_knots), np.linspace(0, e_f, 5), np.linspace(1 - e_f, 1, 5)]))
+    return [[round(float(a), 3), round(float(b), 3)] for a, b in zip(tk, np.interp(tk, t, f))]
+
+
+def end_taper(ends, closed: bool) -> str:
+    """Taper only where a line ends free or melts into its own material; full width where it goes under another
+    form or turns into a line of another weight."""
+    if closed:
+        return "none"
+    if not ends:
+        return "both"
+    a, b = (e in ("merge", "free") for e in ends)
+    return "both" if a and b else ("start" if a else ("end" if b else "none"))
+
+
+def _strand_rgb(p, pt: dict, cache: dict) -> Optional[Tuple[int, int, int]]:
+    """A strand line inside a lock of hair: a shade of the hair a step darker (a step lighter and a little cooler on
+    black hair, where a dark line would not show), never a grey scratch."""
+    try:
+        rgb = colour_of(p, pt, cache)
+    except Exception:  # noqa: BLE001
+        return None
+    L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
+    if L < 30:
+        return dc.lch_to_rgb(L + 13.0, C + 8.0, h if C > 6 else 270.0)
+    return dc.lch_to_rgb(0.62 * L, min(60.0, 1.2 * C + 6.0), h)
+
+
 def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     """Stroke specs (canvas px) for the parts of the subjects in ``subj_keep`` (and groups)."""
     R = sc["R"]
@@ -494,10 +575,22 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
         if groups and pt["group"] not in groups:
             continue
         block = pt["kind"] == "plane" or pt.get("block")
+        own_k = [q for q, pq in enumerate(sc["parts"]) if pq["subj"] == pt["subj"]] if not block else []
+        hair_k = pt["mat"] == "hair"
         for st in S2.outline_strokes(o["poly"], k, R, _keep_fn(sc, k, R), step, min_len * 1.5,
                                      sigma=0.6 if block else (3.0 if pt["name"] == "head" else 2.5),
                                      bridge=int(round(0.006 * S / step))):
             c = st["cls"]
+            if own_k and c == 1 and st.get("nrm") is not None and len(st["pts"]) >= 3:
+                # a slit of air inside the figure (between two locks, between the hair and the arm): an inner
+                # edge, not the silhouette
+                far = np.concatenate([R.at(st["pts"] + st["nrm"] * d_) for d_ in (0.006 * S, 0.012 * S)])
+                if np.isin(far, own_k).mean() > 0.5:
+                    c = 3 if hair_k else 2
+            if hair_k and st.get("nrm") is not None:
+                if c == 3:
+                    # a lock edge inside the hair tapers into the mass at both ends
+                    st = dict(st, ends=("merge", "merge"))
             if block:
                 w = W_BLOCK
             elif c == 1:
@@ -507,11 +600,17 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
             else:
                 w = W_IN
             if pt["name"] == "head" and pt["mat"] == "skin":
-                w = max(w, 0.9 * W_SIL)         # the jaw and cheek at the body's contour weight
-            rgb = _inner_rgb(p, pt, rgb_cache) if c in (2, 3) and not block else None
-            if rgb is not None:
+                # the cheek against the air at the body's contour weight; the jaw over the neck lighter
+                w = 0.9 * W_SIL if c == 1 else max(w, 0.62 * W_SIL)
+            rgb = None
+            if c == 3 and pt["mat"] == "hair":
+                rgb = _strand_rgb(p, pt, rgb_cache)
+            elif c in (2, 3) and not block:
+                rgb = _inner_rgb(p, pt, rgb_cache)
+            if rgb is not None and pt["mat"] != "hair":
                 w = max(w, 1.0)                 # a near dark limb over a far one: a clear separation line
-            out.append({"pts": st["pts"], "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb})
+            out.append({"pts": st["pts"], "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
+                        "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block)})
         cam = sc["cam"]
         for q in o.get("details_px", []):
             dense = S2.resample(q, step)
@@ -530,8 +629,9 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 continue
             dense = S2._catmull(q, max(8, len(q) * 6))
             for run in S2.detail_strokes(dense, k, R, step, min_len * 0.7):
+                rgb_d = _strand_rgb(p, pt, rgb_cache) if pt["mat"] == "hair" else _inner_rgb(p, pt, rgb_cache)
                 out.append({"pts": run, "closed": False, "w": det.get("w", W_DET), "part": pt, "k": k,
-                            "detail": True, "rgb": _inner_rgb(p, pt, rgb_cache)})
+                            "detail": True, "rgb": rgb_d})
     return out
 
 
@@ -885,14 +985,20 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
         d["lines"] = [r for r in d["lines"] if not gone(r)]
         S = float(max(p.W, p.H))
         eps = 0.0016 * S
-        over = 0.0035 * S
+        over = 0.0022 * S
         wscale = _line_scales(p)
+        light_deg = float(d.get("light", {}).get("deg", 135.0))
+        rgb_cache2: dict = {}
         for st in sts:
             pt = st["part"]
             pts = st["pts"]
+            ends = st.get("ends") or (("free", "free") if st.get("detail") else None)
             if not st["closed"] and len(pts) >= 4:
-                # a small overlap at each end: the stroke runs on a little into the line it meets
+                # a small overlap where the stroke meets another line: it runs on a little into it (not at a
+                # free, tapered end)
                 for end, nb in ((0, 3), (-1, -4)):
+                    if ends and ends[0 if end == 0 else 1] in ("merge", "free"):
+                        continue
                     d_ = S2.unit(pts[end] - pts[nb])
                     pts = np.vstack([pts[:1] + d_ * over, pts]) if end == 0 else np.vstack([pts, pts[-1:] + d_ * over])
             ctrl = S2.simplify(pts, eps, closed=st["closed"])
@@ -904,11 +1010,15 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
             path, _ = draw_line.fit(p, ctrl_u, closed=st["closed"], snap=False, join=False, bow=0.0)
             if len(path) < 2 or dc.path_length(path) < 3:
                 continue
-            # inner contours at about 58% of the silhouette weight (the table's ratio is a little lower)
-            w_in = st["w"] * (0.58 * W_SIL / W_IN if st["w"] == W_IN else 1.0)
-            rec = draw_line.make_record(p, path, ctrl_u, weight=w_in * wscale.get(pt["subj"], 1.0),
-                                        taper="none" if st["closed"] else "both",
+            w_rec = st["w"] * wscale.get(pt["subj"], 1.0)
+            if str(pt.get("group", "")).startswith("hand") and not st.get("block"):
+                w_rec *= 0.8                    # small forms take a lighter line (leg > arm > finger)
+            rec = draw_line.make_record(p, path, ctrl_u, weight=w_rec, taper=end_taper(ends, st["closed"]),
                                         color="line", closed=st["closed"], src=f"draw {pt['subj']} {pt['name']}")
+            if not st.get("block"):
+                seed = int(hashlib.md5(f"{pt['subj']}{pt['name']}{len(d['lines'])}".encode()).hexdigest()[:8], 16)
+                rec["wprof"] = line_profile(path, draw_line.base_width(p) * w_rec, st.get("nrm"), light_deg, seed,
+                                            ends=ends)
             rec["d2d"] = pt["subj"]
             rec["d2d_group"] = pt["group"]
             rec["d2d_part"] = pt["name"]
@@ -916,6 +1026,12 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
             rec["even"] = True                  # one confident weight along the stroke, tapered at its ends
             if st.get("rgb"):                   # an inner line on a dark part: a lighter tone of it
                 rec["auto_rgb"], rec["rgb_fixed"] = [int(v) for v in st["rgb"]], True
+            elif not st.get("block"):
+                # the ink takes the colour of the fill it bounds: near black on the silhouette, a dark tint of
+                # the fill inside
+                fill = colour_of(p, pt, rgb_cache2)
+                kind = "sil" if st.get("cls") == 1 else "in"
+                rec["auto_rgb"], rec["rgb_fixed"] = [int(v) for v in _ink_rgb(fill, kind)], True
             d["lines"].append(rec)
             ids.setdefault(f"{pt['subj'].lstrip('@')} {pt['group']}", []).append(rec["id"])
         for subj, fl in face_lines:
@@ -995,7 +1111,7 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
 
 
 def _line_scales(p) -> Dict[str, float]:
-    """subject -> line weight factor that gives each figure one consistent silhouette weight: about 0.4% of the
+    """subject -> line weight factor that gives each figure one consistent silhouette weight: about 0.6% of the
     figure's height (head length x heads), never under 2 delivered pixels; inner lines follow at their ratio."""
     from .draw_line import base_width
     out: Dict[str, float] = {}
@@ -1008,7 +1124,7 @@ def _line_scales(p) -> Dict[str, float]:
         except Exception:  # noqa: BLE001
             continue
         heads = float(el.get("heads") or (el.get("body") or {}).get("heads") or 6.0)
-        target = max(0.004 * head * heads, min_px)
+        target = max(0.0062 * head * heads, min_px)
         out[el["subject"]] = float(np.clip(target / (W_SIL * bw), 0.35, 2.5))
     return out
 

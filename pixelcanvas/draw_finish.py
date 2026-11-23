@@ -780,7 +780,15 @@ def cmd_polish(ctx, args: List[str]):
         lines_out.append(f"clean: streaks and patches smoothed inside {nr} colour areas (amount {amt_clean:g}; "
                          "edges, lines and lettering kept)")
     if on["lines"] and line_a is not None and amt_lines > 0:
-        img, share = coloured_lines(img, line_a if rm is None else np.where(rm, 0.0, line_a), amt_lines)
+        la = line_a if rm is None else np.where(rm, 0.0, line_a)
+        if fm is not None and fm.get("figs"):
+            # the drawn figures' lines are inked in their fills' colours already (draw): left as drawn
+            anyf = np.zeros(la.shape, bool)
+            for m_ in fm["figs"].values():
+                anyf |= m_
+            anyf = cv2.dilate(anyf.astype(np.uint8), dc.disk(max(2.0, 0.006 * max(p.W, p.H)))) > 0
+            la = np.where(anyf, 0.0, la)
+        img, share = coloured_lines(img, la, amt_lines)
         lines_out.append(f"lines: line art coloured from the fills it borders ({share * 100:.1f}% of the canvas), "
                          f"strength {amt_lines:g}")
     elif on["lines"]:
