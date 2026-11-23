@@ -503,7 +503,8 @@ def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Op
     P = fmask.copy()
     if line_a is not None:
         near = cv2.dilate(fmask.astype(np.uint8), dc.disk(max(2.0, 0.008 * S))) > 0
-        P |= (line_a > 0.3) & near
+        # the outline with its soft edge and a pixel more: a fine line at the edge survives the feathering
+        P |= (cv2.dilate((line_a > 0.1).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & near
     k3 = np.ones((3, 3), np.uint8)
     inner = cv2.erode(P.astype(np.uint8), k3) > 0
     a = cv2.GaussianBlur(inner.astype(np.float32), (0, 0), 0.8)
@@ -513,23 +514,34 @@ def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Op
 
 def figure_fringe(p, fm: dict, line_a: Optional[np.ndarray]) -> np.ndarray:
     """Colour of a figure that spills outside its own outline (a fill a few pixels wider than the line art): the
-    pixels of the figure's shape beyond the closed outline, next to the background."""
+    pixels of the figure's shape next to the background that have the figure's line on their inner side (walking
+    inward from the pixel meets the line within a few pixels). Where the outline breaks (a light break on the lit
+    edge) nothing is taken: the fill itself is the edge there."""
     out = np.zeros((p.H, p.W), bool)
     if line_a is None:
         return out
-    from scipy import ndimage as ndi
     S = float(max(p.W, p.H))
     L = line_a > 0.4
+    r = max(2.0, 0.003 * S)
     for subj, F in fm["figs"].items():
         if not F.any():
             continue
-        near = cv2.dilate(F.astype(np.uint8), dc.disk(0.01 * S)) > 0
-        # closed across the outline's own breaks (a light break on the lit edge is up to 1.5% of the picture)
-        Lf = cv2.morphologyEx((L & near).astype(np.uint8), cv2.MORPH_CLOSE, dc.disk(0.009 * S)) > 0
-        core = cv2.erode(F.astype(np.uint8), dc.disk(0.006 * S)) > 0
-        closed = ndi.binary_fill_holes(Lf | core)
         bgd = cv2.distanceTransform(F.astype(np.uint8), cv2.DIST_L2, 3)
-        out |= F & ~closed & ~L & (bgd <= max(2.0, 0.003 * S))
+        cand = F & ~L & (bgd <= r)
+        if not cand.any():
+            continue
+        # the inward direction: up the distance to the background
+        sm = cv2.GaussianBlur(np.minimum(bgd, 3 * r).astype(np.float32), (0, 0), 1.5)
+        gy, gx = np.gradient(sm)
+        ys, xs = np.nonzero(cand)
+        g = np.stack([gx[ys, xs], gy[ys, xs]], 1)
+        g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-6)
+        hit = np.zeros(len(ys), bool)
+        for t in np.arange(1.0, 2.0 * r + 1.0, 1.0):
+            qx = np.clip(np.round(xs + g[:, 0] * t).astype(int), 0, p.W - 1)
+            qy = np.clip(np.round(ys + g[:, 1] * t).astype(int), 0, p.H - 1)
+            hit |= L[qy, qx]
+        out[ys[hit], xs[hit]] = True
     return out
 
 
@@ -707,8 +719,8 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
         return img, 0.0
     if lit_line.any():
         # colour trace: the line facing the light takes a warmer, lighter tone of the light (the ink catches it)
-        t = lit_line.astype(np.float32) * 0.4 * amount
-        mix = img * 0.55 + col[None, None, :] * 0.3
+        t = lit_line.astype(np.float32) * 0.3 * amount
+        mix = img * 0.7 + col[None, None, :] * 0.3
         img = img * (1 - t[..., None]) + mix * t[..., None]
     if keep is not None:
         tot &= ~keep                         # the line art keeps its colour

@@ -531,7 +531,7 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
         facing = no @ np.array([math.cos(a), -math.sin(a)])
         facing = ndi.gaussian_filter1d(facing, max(1.0, n / 10.0), mode="nearest")
         up = np.clip((facing - 0.05) / 0.75, 0, 1)
-        fl = 1.0 - lit * 0.42 * up * up * (3 - 2 * up) + 0.3 * lit * np.clip(-facing, 0, 1)
+        fl = 1.0 - lit * 0.36 * up * up * (3 - 2 * up) + 0.3 * lit * np.clip(-facing, 0, 1)
     # curvature: radius against the line's width
     d1 = np.gradient(P, axis=0)
     d2 = np.gradient(d1, axis=0)
@@ -1212,7 +1212,7 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
                 rec["wprof"] = line_profile(path, draw_line.base_width(p) * w_rec, st.get("nrm"), light_deg, seed,
                                             ends=ends, join_w=st.get("join_w"),
                                             tip=0.35 if pt["mat"] == "hair" else 0.7,
-                                            floor_px=1.15 * dc.work_scale(p) if st.get("cls") == 1 else 0.0)
+                                            floor_px=1.4 * dc.work_scale(p) if st.get("cls") == 1 else 0.0)
             rec["d2d"] = pt["subj"]
             rec["d2d_group"] = pt["group"]
             rec["d2d_part"] = pt["name"]
@@ -1308,7 +1308,7 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
 def _line_scales(p) -> Dict[str, float]:
     """subject -> line weight factor that gives each figure one consistent silhouette weight, tuned to its size on
     the picture: the geometric mean of its head length and the canvas size (about 3.5 px for a full figure on a
-    1000x1250 picture, 5-6 px at a bust shot), never under 1.6 delivered pixels; inner lines follow at their ratio."""
+    1000x1250 picture, 5-6 px at a bust shot), never under 2 delivered pixels; inner lines follow at their ratio."""
     from .draw_line import base_width
     out: Dict[str, float] = {}
     bw = base_width(p)
@@ -1320,12 +1320,12 @@ def _line_scales(p) -> Dict[str, float]:
             head = float(np.linalg.norm(hj[0] - hj[1])) / ws
         except Exception:  # noqa: BLE001
             continue
-        target = float(np.clip(SIL_K * math.sqrt(max(head, 1.0) * S), 1.6, 0.0075 * S)) * ws
+        target = float(np.clip(SIL_K * math.sqrt(max(head, 1.0) * S), 2.0, 0.0075 * S)) * ws
         out[el["subject"]] = float(np.clip(target / (W_SIL * bw), 0.2, 2.5))
     return out
 
 
-SIL_K = 0.0095
+SIL_K = 0.0105
 
 
 def _face_scales(p) -> Dict[str, float]:
