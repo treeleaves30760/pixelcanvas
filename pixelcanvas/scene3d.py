@@ -822,9 +822,18 @@ def kit_platform(k: Kit) -> None:
         xm = (edge_x + far_x) / 2 + sgn * 0.8
         k.box(xm - 0.9, rh - 0.95, z, xm + 0.9, rh - 0.55, z + 0.05, (244, 246, 248), "sign", 3, 0.8)
         k.box(xm - 0.9, rh - 0.6, z - 0.005, xm + 0.9, rh - 0.55, z + 0.055, (40, 110, 70), "sign", 3, 0.5)
-        for j in range(5):
-            xa = xm - 0.6 + j * 0.25
-            k.line([xa, rh - 0.82, z - 0.01], [xa + 0.14, rh - 0.82, z - 0.01], 4, 0.8, rgb=(40, 44, 52))
+        rng_s = np.random.default_rng(50 + i)
+        for j in range(5):                                       # the station's name: five bold characters
+            xa = xm - 0.62 + j * 0.25
+            for _ in range(int(rng_s.integers(3, 5))):
+                if rng_s.random() < 0.5:
+                    yy_ = rh - 0.9 + float(rng_s.uniform(0, 0.17))
+                    k.line([xa, yy_, z - 0.01], [xa + float(rng_s.uniform(0.08, 0.16)), yy_, z - 0.01], 4, 0.9,
+                           rgb=(40, 44, 52))
+                else:
+                    xx_ = xa + float(rng_s.uniform(0.0, 0.15))
+                    k.line([xx_, rh - 0.91, z - 0.01], [xx_ + float(rng_s.uniform(-0.03, 0.03)), rh - 0.72, z - 0.01],
+                           4, 0.9, rgb=(40, 44, 52))
         for xh in (xm - 0.7, xm + 0.7):
             k.line([xh, rh - 0.55, z + 0.02], [xh, rh, z + 0.02], 3, 0.5)
     xb = far_x + sgn * 0.45

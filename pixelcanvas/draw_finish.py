@@ -665,7 +665,8 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         cc = cv2.filter2D(img * bf[..., None], -1, from_k, borderType=cv2.BORDER_REFLECT)
         aa = cv2.filter2D(bf, -1, from_k, borderType=cv2.BORDER_REFLECT)
         pan = cc / np.maximum(aa[..., None], 1e-4)
-        w = fade * min(1.0, 1.2 * amount)
+        # a jump (up or down) is told by its speed lines; the painted background stays readable (a light pan only)
+        w = fade * min(1.0, 1.2 * amount) * (0.3 if abs(d[1]) > abs(d[0]) else 1.0)
         out = img * (1 - w[..., None]) + pan * w[..., None]
         # thin lines trailing behind the figure, clear of its silhouette
         back = -d
