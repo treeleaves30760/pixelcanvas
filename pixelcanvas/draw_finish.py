@@ -281,7 +281,10 @@ def clean(p, img: np.ndarray, protect: np.ndarray, amount: float) -> Tuple[np.nd
     sig = max(2.0, 0.006 * S)
     out = img.copy()
     n = 0
-    regs = [r for r in p.state.get("regions", {}) if not is_text(r) and not r.startswith(("eye", "iris", "pupil"))]
+    # a scene kit's surfaces are painted clean already: smoothing them smears their detail (flowers, windows,
+    # chalk) into a filter-like blur
+    regs = [r for r, v in p.state.get("regions", {}).items() if not is_text(r) and
+            not r.startswith(("eye", "iris", "pupil")) and (v or {}).get("how") != "scene"]
     for r in regs:
         try:
             m = p.region_mask(r) & ~protect

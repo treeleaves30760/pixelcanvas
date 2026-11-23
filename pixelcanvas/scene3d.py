@@ -100,6 +100,7 @@ class Kit:
         self.floor_y: Optional[float] = None                  # a floor that mirrors the lamps (polished)
         self.underwater = False
         self.anchors: List[dict] = []                         # things to sit / stand / lean on: pose --on <name>
+        self.item: Optional[str] = None                       # the piece of furniture the next boxes belong to
         self.scatter: List[dict] = []                         # small things strewn on the ground (flowers, tufts)
 
     def anchor(self, name: str, kind: str, pos, size, rot: float = 0.0) -> None:
@@ -138,6 +139,8 @@ class Kit:
             f["normal"] = np.asarray(n, float)
             f["cull"] = True
             f["group"] = grp
+            if self.item:
+                f["item"] = self.item
 
 
 def _opts_time(o: dict):
@@ -347,6 +350,7 @@ def kit_room(k: Kit, classroom: bool = False, bedroom: bool = False) -> None:
                     continue
                 _desk(k, x, z, dk)
                 _chair(k, x, z - 0.42, dk)
+        k.item = None
         # chalk on the board: a title line, a few written lines, a date column at the right
         chalk = (236, 240, 232)
         zb = D - 0.03
@@ -527,6 +531,7 @@ def kit_cliff(k: Kit) -> None:
 
 
 def _desk(k: Kit, x: float, z: float, rgb) -> None:
+    k.item = f"desk {x:.2f} {z:.2f}"
     w, d, h, t = 0.65, 0.48, 0.72, 0.04
     leg = _mix(k.col("pole"), (255, 255, 255), 0.2)
     for lx in (x - w / 2 + 0.03, x + w / 2 - 0.06):
@@ -539,6 +544,7 @@ def _desk(k: Kit, x: float, z: float, rgb) -> None:
 
 def _chair(k: Kit, x: float, z: float, rgb) -> None:
     """A school chair on the camera's side of its desk: a wooden seat and back on a steel frame."""
+    k.item = f"chair {x:.2f} {z:.2f}"
     leg = _mix(k.col("pole"), (255, 255, 255), 0.2)
     w, d, h = 0.4, 0.38, 0.42
     for lx in (x - w / 2 + 0.02, x + w / 2 - 0.04):
@@ -591,6 +597,12 @@ def kit_street(k: Kit) -> None:
     D = float(o.get("depth") or 90.0)
     rw = float(o.get("width") or 7.0)
     pw = 3.0
+    if str(o.get("weather") or "") == "rain" or o.get("puddles"):
+        # puddles on the road: flat pools that mirror the sky by day and the lamps' warm light at night
+        night = str(o.get("time")) == "night"
+        sky_c = (250, 210, 140) if night else (200, 216, 236)
+        k.scatter.append({"kind": "puddle", "z": (1.0, 30.0), "n": 34, "colors": [sky_c],
+                          "size": 0.9, "half_w": 0.12, "seed": 41})
     road, pave, bld = k.col("road"), k.col("pavement"), k.col("building")
     z0 = 0.3
     for side in (-1, 1):
@@ -1281,6 +1293,38 @@ def _scatter(kit: Kit, img, depth, cs, hz: float, haze, mult, haze_w: float, ind
             for j, dx in enumerate((-0.35, 0.0, 0.3)):
                 tip = (int(u + dx * h + 0.25 * h * math.sin(ph + j)), int(v - h * (0.7 + 0.3 * ((j + 1) % 2))))
                 cv2.line(img, (int(u + dx * 0.3 * h), int(v)), tip, ct, w, cv2.LINE_AA)
+        elif kind == "puddle":
+            # an irregular flat pool on the ground: a darker wet rim, the mirrored light inside, broken streaks
+            R = sc.get("size", 0.8) * kf
+            ang = np.linspace(0, 2 * math.pi, 20, endpoint=False)
+            rad = R * (1 + 0.22 * np.sin(3 * ang + ph) + 0.1 * np.sin(7 * ang + 2 * ph))
+            G = np.stack([x + rad * np.cos(ang), np.full_like(ang, 0.003), z + cs.C[2] + 0.55 * rad * np.sin(ang)],
+                         1)
+            qq, zz2 = cs.project(G)
+            if (zz2 < 0.3).any():
+                continue
+            poly = np.round(qq * 16).astype(np.int32)
+            wet = tuple(float(t) for t in (np.asarray(img[int(min(v, Hs - 1)), int(np.clip(u, 0, Ws - 1))],
+                                                      float) * 0.7))
+            cv2.fillPoly(img, [poly], wet, cv2.LINE_AA, 4)
+            inner = np.stack([x + 0.78 * rad * np.cos(ang), np.full_like(ang, 0.003),
+                              z + cs.C[2] + 0.55 * 0.78 * rad * np.sin(ang)], 1)
+            qi, _ = cs.project(inner)
+            m_ = np.zeros(img.shape[:2], np.uint8)
+            cv2.fillPoly(m_, [np.round(qi * 16).astype(np.int32)], 1, cv2.LINE_8, 4)
+            mb_ = m_ > 0
+            img[mb_] = img[mb_] * 0.3 + np.asarray(ct, np.float32) * 0.7
+            # streaks of reflected light across the pool
+            ys_, xs_ = np.nonzero(mb_)
+            if len(ys_) > 20:
+                for j in range(2):
+                    yy = int(ys_.min() + (j + 1) * (ys_.max() - ys_.min()) / 3)
+                    row = xs_[ys_ == yy]
+                    if len(row):
+                        cv2.line(img, (int(row.min() + 0.15 * np.ptp(row)), yy),
+                                 (int(row.min() + (0.4 + 0.2 * j) * np.ptp(row)), yy),
+                                 tuple(float(t) for t in _mix(np.asarray(ct), (255, 255, 255), 0.5)),
+                                 max(1, int(0.0012 * max(Ws, Hs))), cv2.LINE_AA)
         elif kind == "pebble":
             r = sc.get("size", 0.05) * kf * px
             if r < 1:
@@ -1530,6 +1574,41 @@ def scene_files(p) -> List[str]:
     return SCENE_FILES + [f"regions/{n}.png" for n in p.state.get("regions", {})] +         [f"regions/{n}.png" for n in ("wall", "floor", "ceiling", "sky", "ground")]
 
 
+FURNITURE = ("desk", "chair", "lectern", "bench", "vending", "bed", "blanket", "pillow")
+
+
+def clear_round_figures(kit: Kit, p) -> None:
+    """Furniture standing where a posed figure stands, or between it and the camera, is left out: the scene is
+    painted under the figures, so a chair nearer than a figure would read as behind it with its feet in front."""
+    try:
+        from . import draw_pose as DP
+        spots = []
+        for el in DP.figures(p):
+            J = el.get("j3d") or {}
+            pts = [J[k] for k in ("ankle-r", "ankle-l", "pelvis") if k in J]
+            if pts:
+                c = np.mean(np.asarray(pts, float), 0)
+                spots.append((float(c[0]), float(c[2])))
+    except Exception:  # noqa: BLE001 - no figures: nothing to clear
+        return
+    if not spots:
+        return
+    groups: Dict[int, List[dict]] = {}
+    for f in kit.faces:
+        if f["region"] in FURNITURE:
+            groups.setdefault(f.get("item") or f.get("group", id(f)), []).append(f)
+    drop = set()
+    for g, fs in groups.items():
+        P = np.concatenate([f["P"] for f in fs], 0)
+        cx, cz = float(P[:, 0].mean()), float(P[:, 2].mean())
+        for fx, fz in spots:
+            if abs(cx - fx) < 0.75 and cz < fz + 0.6:
+                drop.add(g)
+    if drop:
+        kit.faces = [f for f in kit.faces
+                     if not (f["region"] in FURNITURE and (f.get("item") or f.get("group", id(f))) in drop)]
+
+
 def kit_blocks(p) -> dict:
     """The scene kit's surfaces to sit, stand or lean on, as blocks by name (``pose girl --on ledge``)."""
     rec = scene_rec(p)
@@ -1597,6 +1676,7 @@ def paint(p, rec: dict) -> Dict[str, np.ndarray]:
     cam = DP.camera_of(p)
     rec["cam"] = cam_sig(cam)
     kit = build_kit(rec["kit"], rec["opts"])
+    clear_round_figures(kit, p)
     light_left = str(rec["opts"].get("light") or "left").lower().startswith("l")
     res = render(kit, cam, p.W, p.H, light_left, split=True)
     rgb, masks = res[0], res[1]
