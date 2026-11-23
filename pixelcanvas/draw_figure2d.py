@@ -1940,16 +1940,18 @@ def do_cel_shade(ctx, who: str = "all"):
             sm |= m & fold_sh[k]
     files = ["layers/shade.png", "draw/r3d/shade2d.npz"]
     from .scene3d import scene_rec
-    relit = scene_rec(p) is not None and (p.root / "layers" / "light.png").exists()
+    relit = scene_rec(p) is not None
     if relit:
         files.append("layers/light.png")
     step = p.begin_step(files)
     try:
+        cast = None
         if relit:
             # the scene's light on the figures again, now that their colour areas are final (it follows them to
-            # their outlines)
+            # their outlines), and each figure's shadow cast on its place along the key light
             from .scene3d import relight
-            relight(p)
+            cast = _cast_multiply(p, mp, subjects)
+            relight(p, cast=cast)
         r_px = 0.0028 * S         # a thin limb keeps its shadow side (a wider opening erased it)
         min_a = (0.011 * S) ** 2
         for rn, (sm, dm, rgb) in shade_parts.items():
@@ -1969,7 +1971,8 @@ def do_cel_shade(ctx, who: str = "all"):
                 ops.append(Fill(mask_rle=mask_to_rle(big), color=tuple(int(c) for c in col), feather=0.6))
         ops += _hair_underlayer(p, mp, subjects)
         ops += _hair_bands(p, mp, subjects, lv)
-        ops += _figure_shadows(p, mp, subjects)
+        if cast is None:
+            ops += _figure_shadows(p, mp, subjects)
         arr = p.layer("shade").copy()
         arr = _restore(p, "shade2d", arr)
         a0 = arr.copy()
@@ -2495,6 +2498,91 @@ def _ground_shadow_colour(rgb) -> Tuple[int, int, int]:
     base = np.asarray(dc.lch_to_rgb(max(6.0, L * 0.7), C * 0.6, h), float)
     cool = np.array([72.0, 82.0, 108.0])
     return tuple(int(round(v)) for v in base * 0.8 + cool * 0.2)
+
+
+# the cast shadow's multiply tones (shadow, contact) by the time of day: cool by day, violet at sunset, deep blue
+# under a lamp at night
+CAST_TONES = {"day": ((0.70, 0.71, 0.80), (0.46, 0.46, 0.56)), "sunset": ((0.64, 0.58, 0.76), (0.42, 0.38, 0.54)),
+              "night": ((0.50, 0.52, 0.64), (0.34, 0.35, 0.46))}
+
+
+def _cast_multiply(p, mp: dict, subjects: List[str]) -> Optional[np.ndarray]:
+    """Every figure's shadow on the scene, as a multiply map [H,W,3] for the light layer: the figure's own shape
+    projected along the key light (the sun, the window, or the nearest lamp) onto the floor, the walls, the
+    furniture and the blocks; darkest and sharpest where the figure touches the surface, plus a small occlusion
+    shadow under each planted shoe. None when nothing is cast."""
+    from . import envlight as EL
+    try:
+        sh = EL.figure_shadow_masks(p, mp, subjects)
+    except Exception:  # noqa: BLE001 - a shadow never stops the shading
+        sh = None
+    S = float(max(p.W, p.H))
+    sl = scene_light(p) or {}
+    tone, con = CAST_TONES.get(str(sl.get("time") or "day"), CAST_TONES["day"])
+    mask = np.zeros((p.H, p.W), bool)
+    gap = np.full((p.H, p.W), np.inf, np.float32)
+    wgt = None
+    if sh is not None:
+        mask = cv2.resize(sh["mask"].astype(np.float32), (p.W, p.H), interpolation=cv2.INTER_LINEAR) > 0.5
+        g = np.where(np.isfinite(sh["gap"]), sh["gap"], 50.0).astype(np.float32)
+        gap = cv2.resize(g, (p.W, p.H), interpolation=cv2.INTER_NEAREST)
+        wgt = cv2.resize(sh["weight"], (p.W, p.H), interpolation=cv2.INTER_LINEAR)
+    # the contact under each planted shoe: a tight dark sliver along the sole's bottom edge
+    lab, tb = mp["lab"], mp["table"]
+    up = cv2.resize(lab, (p.W, p.H), interpolation=cv2.INTER_NEAREST)
+    figure_px = (up >= 0) & ~np.isin(up, [k for k, t in enumerate(tb) if t.get("block")])
+    for el in DP.figures(p):
+        if el["subject"] not in subjects:
+            continue
+        J = {k: np.asarray(v, float) for k, v in el["j3d"].items()}
+        for s_ in "rl":
+            if min(J[f"heel-{s_}"][1], J[f"foot-{s_}"][1]) > 0.04:
+                continue
+            ks_ = [k_ for k_, t_ in enumerate(tb) if t_["subj"] == el["subject"] and
+                   t_["name"] in (f"foot-{s_}", f"sole-{s_}")]
+            fm = np.isin(up, ks_) if ks_ else None
+            if fm is None or fm.sum() < 12:
+                continue
+            ys, xs = np.nonzero(fm)
+            y1 = int(ys.max())
+            fh = max(2, int(ys.max() - ys.min()))
+            low = ys >= y1 - 0.3 * fh
+            xa, xb = float(xs[low].min()), float(xs[low].max())
+            rxf = 0.5 * (xb - xa) + 0.08 * fh
+            ryf = max(2.0, 0.16 * rxf)
+            mf = np.zeros((p.H, p.W), np.uint8)
+            cv2.ellipse(mf, (int(round(0.5 * (xa + xb))), int(round(y1 + 0.1 * ryf))), (int(round(rxf)),
+                        int(round(ryf))), 0, 0, 360, 1, -1)
+            c_ = mf > 0
+            if sh is not None and np.linalg.norm(sh.get("dir", np.zeros(2))) > 1e-6:
+                # the sole's footprint swept a few centimetres along the shadow: the cast shadow starts at the shoe
+                v = np.asarray(sh["dir"], float) * 0.22
+                sole = np.zeros((p.H, p.W), np.uint8)
+                sole[ys[low], xs[low]] = 1
+                sole = cv2.dilate(sole, np.ones((5, 5), np.uint8))
+                for t_ in np.linspace(0.0, 1.0, 12):
+                    M_ = np.float32([[1, 0, v[0] * t_], [0, 1, v[1] * t_ + 0.04 * fh]])
+                    c_ |= cv2.warpAffine(sole, M_, (p.W, p.H), flags=cv2.INTER_NEAREST) > 0
+            mask |= c_
+            gap[c_] = 0.0
+            if wgt is not None:
+                wgt[c_] = 1.0
+    # never over a figure as painted (its fills and lines); the label map's margin round it takes the shadow
+    painted = np.zeros((p.H, p.W), bool)
+    for ln_, thr_ in (("flat", 0.5), ("line", 0.1), ("paint", 0.5)):
+        try:
+            l_ = p.layer(ln_, create=False)
+        except Exception:  # noqa: BLE001
+            l_ = None
+        if l_ is not None:
+            painted |= l_[..., 3] > thr_
+    painted &= cv2.dilate(figure_px.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    painted = painted | (figure_px & ~painted & (cv2.erode(figure_px.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0))
+    mask &= ~painted
+    if not mask.any():
+        return None
+    from . import envlight as EL2
+    return EL2.shadow_multiply(mask, gap, S, tone, con, wgt)
 
 
 def _figure_shadows(p, mp: dict, subjects: List[str]) -> list:
