@@ -560,7 +560,7 @@ PRESETS.update({
         hands={"r": "fist", "l": "fist"}),
     "run-cover": _X("running with both hands held over the head (a bag, a jacket against the rain), leaning "
                     "forward, elbows out (a bag prop comes with it in figure)", {
-        "body": {"lean": 12}, "pelvis": {"twist": 10}, "chest": {"twist": -8}, "spine": {"bend": 6},
+        "body": {"lean": 15}, "pelvis": {"twist": 10}, "chest": {"twist": -8}, "spine": {"bend": 6},
         "head": {"nod": 2, "tilt": 5},
         "leg-r": {"forward": 55, "raise": 6}, "knee-r": {"bend": 70}, "foot-r": {"point": 15},
         "leg-l": {"forward": -24, "raise": 5}, "knee-l": {"bend": 40}, "foot-l": {"point": 45}},
@@ -1717,8 +1717,8 @@ def _anchor(word: str, s: str, body: Body, J, F, blocks: Dict[str, Block], sup_y
     if word == "head":
         return J["head"] + hu * 0.45 * h + hr * sg * 0.3 * h + hf * 0.1 * h, cr * sg + cu * 0.5
     if word == "above-head":
-        return J["head-top"] + up * (0.22 * h + 0.03 * m * (s == "r")) + hf * 0.16 * h + hr * sg * 0.42 * h, \
-            cr * sg - cf * 0.1 + cu * 0.3
+        return J["head-top"] + up * (0.28 * h + 0.03 * m * (s == "r")) + hf * 0.12 * h + hr * sg * 0.5 * h, \
+            cr * sg - cf * 0.5 + cu * 0.3
     if word == "overhead":
         return J["neck"] + up * (0.42 * m + 0.07 * m * (s == "r")) + cf * 0.14 * m + cr * 0.01 * m, \
             cr * sg + cf * 0.4
