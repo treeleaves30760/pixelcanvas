@@ -313,7 +313,7 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     from .anime2d import _part
     W, u, t, n = F3.hand_frame(rig, s)
     W = np.asarray(W, float)
-    L = 0.5 * h * min(k, 1.15) * 0.95              # wrist to fingertip about half the head (0.7 of the face)
+    L = 0.5 * h * min(k, 1.15) * 1.05              # wrist to fingertip about half the head (0.7 of the face)
     name, _ = shape_of(shape)
     eye = np.asarray(eye, float)
     shift = np.zeros(3)
