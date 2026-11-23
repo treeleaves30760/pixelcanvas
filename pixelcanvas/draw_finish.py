@@ -414,7 +414,8 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
     if not fmask.any():
         return img, 0.0
     zf = float(np.median(fm["z"][fmask]))
-    sig_max = max(1.0, amount * 0.006 * S)
+    # modest and depth-graded: shapes stay readable (depth comes mostly from the air: background_air)
+    sig_max = max(0.8, amount * 0.0025 * S)
     lw = dc.disk(max(1.5, 0.006 * S))
     figs_d = {k_: cv2.dilate(m.astype(np.uint8), lw) > 0 for k_, m in fm["figs"].items()}
     anyfig = np.zeros_like(fmask)
@@ -451,8 +452,26 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
             continue
         c, a = _pm_blur(img, m, sk)
         base = base * (1 - a[..., None]) + c * a[..., None]
+    base = background_air(base, bg & ~anyfig, zb, zf, amount)
     base = paste_figure(base, img, fmask, fm.get("line_a"), S)
     return base, float((sb > 0.5).mean())
+
+
+def background_air(img: np.ndarray, bg: np.ndarray, zb: np.ndarray, zf: float, amount: float) -> np.ndarray:
+    """Depth by value and colour, not by blur: behind the focus the background's value range is compressed toward
+    its own mean and its saturation lowered, more the farther (up to about a third), so the figure keeps the
+    strongest contrast and colour in the picture."""
+    if not bg.any():
+        return img
+    w = np.clip((zb - zf) / np.maximum(zb, 1e-3) / 0.7, 0.0, 1.0) * bg
+    w = 0.35 + 0.65 * w
+    w = w * bg * float(np.clip(amount / 0.6, 0.0, 1.5))
+    lab = _lab(np.clip(img, 0, 1))
+    Lm = float(np.median(lab[..., 0][bg]))
+    k = (0.3 * w)[..., None]
+    lab[..., 0] = lab[..., 0] + (Lm + 6.0 - lab[..., 0]) * k[..., 0]
+    lab[..., 1:] = lab[..., 1:] * (1 - 0.9 * k)
+    return np.clip(_rgb(lab), 0, 1)
 
 
 def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Optional[np.ndarray], S: float):
@@ -571,7 +590,7 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         wacc = np.zeros((H, W), np.float32)
         bf = bg.astype(np.float32)
         for k in range(n):
-            sc = 1.0 + 0.06 * amount * k / (n - 1)
+            sc = 1.0 + 0.025 * amount * k / (n - 1)
             M = np.float32([[sc, 0, (1 - sc) * c[0]], [0, sc, (1 - sc) * c[1]]])
             Mi = cv2.invertAffineTransform(M)
             acc += cv2.warpAffine(img * bf[..., None], Mi, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
@@ -593,7 +612,7 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         mode = "toward the viewer: radial zoom blur of the background, radial speed lines at the edges"
     else:
         d = np.asarray(d, float)
-        L = max(5, int(amount * 0.08 * S))
+        L = max(3, int(amount * 0.03 * S))
         from_k = np.zeros((2 * L + 1, 2 * L + 1), np.float32)
         for t in np.linspace(-L, L, 4 * L + 1):
             from_k[int(round(L + d[1] * t)), int(round(L + d[0] * t))] = 1.0
