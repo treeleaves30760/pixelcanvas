@@ -188,11 +188,32 @@ class Rig:
         return heel, toe, 0.5 * b.ah, 0.4 * b.ah
 
 
+def head_prims(rig: Rig, male: Optional[bool] = None) -> List[dict]:
+    """The anime head as solids (head frame, units of the head height h; x her right, y up, z forward): the cranium
+    ball; a cheek ball on each side whose outer edge passes the cranium a little under the eye (the cheekbone a
+    three-quarter view shows on the far contour); the jaw line from each jaw hinge (low, under and in front of the
+    ear) forward and down to a small pointed chin that juts past the far cheek; and a front wedge that fills the
+    muzzle (mouth and chin) between them. A boy's jaw is a touch wider and longer, his chin less pointed."""
+    if male is None:
+        male = bool(getattr(rig, "male", False))
+    Hd, h, c0 = rig.Hd, rig.h, rig.J["head"]
+
+    def at(x, y, z):
+        return c0 + Hd @ np.array([x, y, z]) * h
+    out = [ell_prim(rig.cr_c, np.eye(3), (1, 1, 1))]
+    out[0]["A"] = rig.cr_A
+    gx, gy, gr = (0.245, -0.24, 0.08) if male else (0.225, -0.225, 0.075)
+    cy, cz, crr = (-0.465, 0.235, 0.04) if male else (-0.44, 0.245, 0.028)
+    for sg in (1.0, -1.0):
+        out.append(ell_prim(at(sg * 0.185, -0.15, 0.125), Hd, (0.19 * h, 0.165 * h, 0.19 * h)))
+        out.append(rcone(at(sg * gx, gy, -0.02), at(sg * (0.02 if male else 0.01), cy, cz), gr * h, crr * h))
+    out.append(rcone(at(0.0, -0.17, 0.13), at(0.0, cy + 0.01, cz - 0.004), 0.2 * h, (crr + 0.01) * h))
+    return out
+
+
 def body_prims(rig: Rig, owner: str, hands: Dict[str, str], grips: Dict[str, float]) -> List[dict]:
     J, F, b, h = rig.J, rig.F, rig.b, rig.h
-    out = [_P(ell_prim(rig.cr_c, np.eye(3), (1, 1, 1)), owner, "head", "skin"),
-           _P(rcone(rig.jaw_a, rig.jaw_b, rig.jaw_ra, rig.jaw_rb), owner, "head", "skin")]
-    out[0]["A"] = rig.cr_A
+    out = [_P(pr, owner, "head", "skin") for pr in head_prims(rig)]
     Hd = rig.Hd
     for s, sg in (("r", 1.0), ("l", -1.0)):
         # ears (her right is -x of the head frame when she faces the viewer; the frame's x is her right)
@@ -307,16 +328,17 @@ FACE_POINTS = {  # head-frame (x her right... in units of the head height h) -> 
 }
 
 
-def face_surface(rig: Rig, xy: np.ndarray, lift: float = 0.004) -> np.ndarray:
+def face_surface(rig: Rig, xy: np.ndarray, lift: float = 0.004, male: Optional[bool] = None) -> np.ndarray:
     """World points on the front of the face for head-frame offsets xy (units of h; x toward her right): a ray from
     in front of the face straight back onto the cranium and jaw."""
     from .render3d import intersect
     Hd, h = rig.Hd, rig.h
+    if male is None:
+        male = bool(getattr(rig, "male", False))
     xy = np.asarray(xy, float).reshape(-1, 2)
     O = rig.J["head"] + (xy[:, 0:1] * h) * Hd[:, 0] + (xy[:, 1:2] * h) * Hd[:, 1] + 1.5 * h * Hd[:, 2]
     D = np.broadcast_to(-Hd[:, 2], O.shape)
-    prims = [ell_prim(rig.cr_c, np.eye(3), (1, 1, 1)), rcone(rig.jaw_a, rig.jaw_b, rig.jaw_ra, rig.jaw_rb)]
-    prims[0]["A"] = rig.cr_A
+    prims = head_prims(rig, male)
     best = np.full(len(O), np.inf)
     for pr in prims:
         t, _, _ = intersect(pr, O, D)

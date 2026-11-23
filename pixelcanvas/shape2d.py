@@ -344,9 +344,10 @@ class Raster:
         j = ib[iy, ix]
         return self._commit(k, box, m, zb[iy, ix], nn[j].astype(np.float32), bias)
 
-    def hits(self, cam, prims: List[dict], box_px) -> Optional[tuple]:
+    def hits(self, cam, prims: List[dict], box_px, smooth=None) -> Optional[tuple]:
         """Exact ray hits of 3D primitives (round cones, ellipsoids, cylinders) over a canvas-px box: (label box,
-        hit mask, depth, screen normal)."""
+        hit mask, depth, screen normal). ``smooth`` = (centre, A): the normals of one smooth ellipsoid instead of
+        the primitives' own (a head made of several solids shades as one form, no creases where they meet)."""
         from .render3d import intersect
         x0, y0, x1, y1 = box_px
         X0 = max(0, int(math.floor(x0 * self.s)) - 2)
@@ -368,6 +369,13 @@ class Raster:
         m = np.isfinite(t).reshape(shape)
         if not m.any():
             return None
+        if smooth is not None:
+            c_, A_ = np.asarray(smooth[0], float), np.asarray(smooth[1], float)
+            ok = np.isfinite(t)
+            Pw = cam.C + D * np.where(ok, t, 0.0)[:, None]
+            Ai = np.linalg.inv(A_)
+            g = ((Pw - c_) @ Ai.T) @ Ai
+            nw = np.where(ok[:, None], g, nw)
         ns = np.stack([nw @ cam.right, -(nw @ cam.up), -(nw @ cam.fwd)], 1)
         return (X0, Y0, X1, Y1), m, t.reshape(shape).astype(np.float32), unit(ns).reshape(shape + (3,)).astype(np.float32)
 
