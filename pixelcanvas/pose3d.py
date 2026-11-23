@@ -379,11 +379,11 @@ PRESETS: Dict[str, dict] = {
         "arm-l": {"forward": 55, "raise": 52}, "elbow-l": {"bend": 75},
         "arm-r": {"forward": -60, "raise": 34}, "elbow-r": {"bend": 95}}),
     "jump": _P("jumping for joy: in the air, arms up, one knee tucked", {
-        "body": {"lean": -4}, "head": {"nod": -18}, "spine": {"bend": -8},
-        "arm-r": {"raise": 150, "forward": 20}, "arm-l": {"raise": 145, "forward": 25},
-        "elbow-r": {"bend": 25}, "elbow-l": {"bend": 30},
-        "leg-r": {"forward": 25}, "knee-r": {"bend": 45}, "foot-r": {"point": 35},
-        "leg-l": {"forward": -12}, "knee-l": {"bend": 110}, "foot-l": {"point": 40}}, rest="air", lift=0.35),
+        "body": {"lean": -4}, "head": {"nod": -18, "tilt": 6}, "spine": {"bend": -14, "side": 6},
+        "arm-r": {"raise": 135, "forward": 18}, "arm-l": {"raise": 122, "forward": 28},
+        "elbow-r": {"bend": 25}, "elbow-l": {"bend": 38},
+        "leg-r": {"forward": 18, "raise": 12}, "knee-r": {"bend": 70}, "foot-r": {"point": 35},
+        "leg-l": {"forward": -14, "raise": 10}, "knee-l": {"bend": 105}, "foot-l": {"point": 40}}, rest="air", lift=0.35),
     "leap": _P("a long leap: legs split front and back in the air, arms out", {
         "body": {"lean": 14}, "head": {"nod": -12},
         "leg-r": {"forward": 80}, "knee-r": {"bend": 12}, "foot-r": {"point": 30},
@@ -461,8 +461,8 @@ PRESETS: Dict[str, dict] = {
     "carry-shoulder": _P("carrying something over the right shoulder, hand at the shoulder", {
         "arm-r": {"raise": 35, "forward": 40, "twist": 30}, "elbow-r": {"bend": 140},
         "arm-l": {"raise": 9}, "elbow-l": {"bend": 15}, "chest": {"side": 4}}, plant=True),
-    "umbrella": _P("holding an umbrella's handle in front of the chest with the right hand", {
-        "arm-r": {"forward": 32, "raise": 12, "twist": -12}, "elbow-r": {"bend": 88}, "head": {"nod": 4},
+    "umbrella": _P("holding an umbrella up by the right shoulder, the shaft beside the head (figure adds the umbrella)", {
+        "arm-r": {"forward": 2, "raise": 30}, "elbow-r": {"bend": 118}, "head": {"nod": 4, "tilt": -6},
         "arm-l": {"raise": 9}, "elbow-l": {"bend": 15}}, plant=True),
     "fight-stance": _P("fighting stance: staggered bent legs, fists up guarding the face", {
         "spine": {"bend": 10}, "head": {"nod": 8, "tilt": -5}, "chest": {"twist": 10}, "pelvis": {"side": -4},
@@ -1955,6 +1955,11 @@ def _frame_points(res: dict, shot: str) -> Tuple[np.ndarray, List[np.ndarray]]:
             if k.startswith("hand-") and float(v[1]) > float(J["head-top"][1]) - 0.05 and \
                     shot not in ("bust", "closeup"):
                 pts.append(v + up * 0.16)          # a hand over the head holds something up there (a bag, a sword)
+    prop = (PRESETS.get(res.get("preset") or "", {}) or {}).get("prop")
+    if prop and prop[0] == "umbrella" and shot not in ("bust", "closeup"):
+        g = J[f"hand-{prop[1] if prop[1] in ('r', 'l') else 'r'}"]
+        top = g + up * (PROP_KINDS["umbrella"] + 0.05)  # the canopy over her head
+        pts += [top, top + np.array([0.5, 0, 0]), top - np.array([0.5, 0, 0])]
     sh = [J["shoulder-r"], J["shoulder-l"]]
     for v in sh:                                   # the shoulders' flesh
         if float(v[1]) >= ylim:
