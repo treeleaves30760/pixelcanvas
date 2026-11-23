@@ -280,9 +280,12 @@ pixelcanvas new pic --size 1000x1200 --request "a chibi fox mage holding a staff
    Hands: `--hand-shape-r fist|open|relaxed|point|grip|peace|cup` (a run makes fists, a held prop is gripped).
    Read the report: what touches the ground, balance, hidden limbs, the figure's box. Dress and do the hair on the
    3D figure, so they follow every pose: `pixelcanvas dress girl blouse,skirt,thigh-highs,shoes --color navy`
-   (`pixelcanvas dress list`: shirt, blouse, blazer, jacket, hoodie, coat, skirt, dress, pants, shorts, socks,
-   thigh-highs, shoes, boots, gloves, tie, ribbon, scarf; one piece takes `--length short|knee|long`, `--fit`,
-   `--sleeve`, `--style pleated|flared|open|closed`, `--trim gold`) · `pixelcanvas hair3d girl --style twintails
+   (`pixelcanvas dress list`: shirt, blouse, sailor, blazer, jacket, hoodie, coat, skirt, dress, pants, shorts,
+   socks, thigh-highs, shoes, boots, gloves, tie, ribbon, scarf; one piece takes `--length short|knee|long`, `--fit`,
+   `--sleeve`, `--style pleated|flared|open|closed`, `--trim gold`; a sailor uniform:
+   `--wear "sailor:white,ribbon:#c03040,skirt:navy:pleated"` (square flap collar with stripes, the bow at its V);
+   a boy's uniform: `--wear "blazer:navy,shirt:white,tie:#a03040,pants:navy"` (lapels, collar points, the tie
+   in the V; same-colour jacket and trousers are kept apart by value)) · `pixelcanvas hair3d girl --style twintails
    --bangs blunt --color pink --bows black` (long, medium, bob, short, spiky, ponytail, twintails, braid, bun; a run
    trails the hair, `--wind 0.6,-0.2` blows it). The 3D scene is a pose model to draw over, never the picture:
    the line stage starts with `pixelcanvas render`, the guide (faded under the drawing in every view, left out of

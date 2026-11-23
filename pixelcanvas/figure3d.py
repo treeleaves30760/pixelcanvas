@@ -27,9 +27,12 @@ from .render3d import ell_prim, rcone, shell
 GARMENTS = {
     "shirt": "a shirt: torso and sleeves (--sleeve long|short|none)",
     "blouse": "a blouse with a white collar (--sleeve long|short)",
+    "sailor": "a sailor-style top (seifuku): a blouse with a square flap collar edged with two white stripes and a V "
+              "front, cuffs to match; the collar takes --trim, else the skirt's colour; add ribbon for the bow at the V",
     "blazer": "a blazer: open V with lapels and a trim band, long sleeves, ends below the waist (--style open|closed)",
     "jacket": "a jacket like the blazer, looser",
-    "hoodie": "a hoodie: loose torso and sleeves, the hood bunched behind the neck",
+    "hoodie": "a hoodie: loose torso and sleeves, the hood bunched round the neck, drawstrings, a kangaroo pocket, "
+              "ribbed cuffs and hem band",
     "coat": "a long coat: tails that flare below the waist (--length knee|long, --style open|closed)",
     "skirt": "a skirt hung from the waist, its hem clears the legs (--style pleated|flared, --length short|knee|long)",
     "dress": "a dress: bodice and a flared skirt in one colour",
@@ -46,16 +49,17 @@ GARMENTS = {
 }
 GARMENT_ALIAS = {"t-shirt": "shirt", "tshirt": "shirt", "top": "shirt", "trousers": "pants", "jeans": "pants",
                  "stockings": "thigh-highs", "thighhighs": "thigh-highs", "kneesocks": "socks", "loafers": "shoes",
-                 "sneakers": "shoes", "bow": "ribbon", "necktie": "tie", "cardigan": "jacket", "uniform": "blazer",
+                 "sneakers": "shoes", "bow": "ribbon", "seifuku": "sailor", "sailor-uniform": "sailor",
+                 "sailor-top": "sailor", "middy": "sailor", "sailor-blouse": "sailor", "necktie": "tie", "cardigan": "jacket", "uniform": "blazer",
                  "overcoat": "coat", "trenchcoat": "coat", "hood": "hoodie", "sweater": "shirt", "glove": "gloves",
                  "boot": "boots", "shoe": "shoes", "sock": "socks", "pleated-skirt": "skirt", "flared-skirt": "skirt"}
-GARMENT_COLOURS = {"shirt": "#f4f4f6", "blouse": "#f6f6fa", "blazer": "#28305a", "jacket": "#4a5568",
+GARMENT_COLOURS = {"shirt": "#f4f4f6", "blouse": "#f6f6fa", "sailor": "#f6f6fa", "blazer": "#28305a", "jacket": "#4a5568",
                    "hoodie": "#8a9bb8", "coat": "#6b4a3a", "skirt": "#2c3460", "dress": "#c85a7a", "pants": "#3a4258",
                    "shorts": "#3a4258", "socks": "#2a2a30", "thigh-highs": "#24242a", "shoes": "#3a2a24",
                    "boots": "#4a3428", "gloves": "#f2f2f2", "tie": "#a8303c", "ribbon": "#c8303c", "scarf": "#c84040"}
 TRIM_COLOUR = "#d4a83c"
 # what each piece covers, inner to outer (a later layer is drawn over an earlier one)
-LAYER = {"socks": 0, "thigh-highs": 0, "gloves": 0, "shirt": 1, "blouse": 1, "pants": 1, "shorts": 1, "dress": 1,
+LAYER = {"socks": 0, "thigh-highs": 0, "gloves": 0, "shirt": 1, "blouse": 1, "sailor": 1, "pants": 1, "shorts": 1, "dress": 1,
          "skirt": 2, "tie": 3, "ribbon": 3, "shoes": 3, "boots": 3, "blazer": 4, "jacket": 4, "hoodie": 4,
          "coat": 5, "scarf": 6}
 HAND_SHAPES = ("relaxed", "fist", "open", "point", "grip", "peace", "cup", "spread", "flat", "reach")
@@ -562,6 +566,8 @@ def garment_prims(rig: Rig, owner: str, piece: str, o: dict, motion: np.ndarray,
     fit = _opts(o, "fit", "loose" if piece in ("hoodie", "coat") else "tight")
     loose = fit == "loose"
     out: List[dict] = []
+    if piece == "sailor":
+        piece = "blouse"           # the guide: a blouse (the collar is drawn in 2D)
     if piece in ("shirt", "blouse", "dress"):
         sleeve = _opts(o, "sleeve", "short" if piece == "dress" else "long")
         off = 0.012 if loose else 0.007

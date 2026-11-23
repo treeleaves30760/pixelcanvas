@@ -39,9 +39,9 @@ ARM_PROF = [(0.0, 0.128, 0.0, 0.0), (0.22, 0.134, 0.0, 0.008), (0.6, 0.114, 0.00
 MERGE_BEND = 58.0
 
 # clothes: ease (head heights) over the body
-EASE = {"shirt": 0.012, "blouse": 0.014, "dress": 0.014, "blazer": 0.026, "jacket": 0.034, "hoodie": 0.045,
-        "coat": 0.04, "pants": 0.02, "shorts": 0.03, "socks": 0.01, "thigh-highs": 0.01, "gloves": 0.006}
-TOPS = ("shirt", "blouse", "dress", "blazer", "jacket", "hoodie", "coat")
+EASE = {"shirt": 0.012, "blouse": 0.014, "sailor": 0.016, "dress": 0.014, "blazer": 0.03, "jacket": 0.034,
+        "hoodie": 0.045, "coat": 0.04, "pants": 0.026, "shorts": 0.03, "socks": 0.01, "thigh-highs": 0.01, "gloves": 0.006}
+TOPS = ("shirt", "blouse", "sailor", "dress", "blazer", "jacket", "hoodie", "coat")
 OUTER = ("blazer", "jacket", "hoodie", "coat")
 
 
@@ -342,6 +342,31 @@ def _front_line(tor: "Torso", ts, xs, lift: float, w: float = 0.45) -> dict:
     return {"pts": pts, "w": w, "nrm": nrm}
 
 
+def _back_line(tor: "Torso", ts, xs, lift: float, w: float = 0.45) -> dict:
+    """A line on the back of the trunk (a yoke seam, a back fold), drawn only where the back faces the viewer."""
+    pts, nrm = [], []
+    for t, x in zip(ts, xs):
+        c, X, Z, a, b = tor.at(t)
+        x = float(np.clip(x, -0.98, 0.98))
+        pts.append(c + X * a * x - Z * (b * math.sqrt(1 - x * x) + lift))
+        nrm.append(-Z)
+    return {"pts": np.array(pts), "w": w, "nrm": np.array(nrm)}
+
+
+def _back_folds(tor: "Torso", lift: float, tucked: bool) -> List[dict]:
+    """The back of a shirt or blouse: the yoke seam across the shoulder blades, a box pleat under it, and long soft
+    folds where the cloth hangs from the shoulder blades to the waist (bunched above a waistband when tucked)."""
+    out = [_back_line(tor, [0.85, 0.8, 0.85], [-0.9, 0.0, 0.9], lift, 0.5),
+           dict(_back_line(tor, [0.86, 1.4], [0.0, 0.0], lift, 0.45), fold="fold")]
+    for x0, x1, t0, t1 in ((0.45, 0.32, 1.2, 2.6), (-0.5, -0.36, 1.25, 2.5), (0.15, 0.1, 1.9, 2.8)):
+        out.append(dict(_back_line(tor, [t0, (t0 + t1) / 2, t1], [x0, (x0 + x1) / 2 + 0.03, x1], lift, 0.6),
+                        fold="fold"))
+    if tucked:
+        for x in (-0.55, -0.2, 0.25, 0.6):
+            out.append(dict(_back_line(tor, [2.85, 2.65], [x, x + 0.05], lift, 0.6), fold="fold"))
+    return out
+
+
 def _face_profile(rig, h: float) -> List[dict]:
     """The small solids that give the anime head its profile: a short pointed nose and a soft chin, set on the face
     surface (they show only where they pass the silhouette: in profile and three-quarter view)."""
@@ -634,7 +659,7 @@ def _top_folds(g: str, garments: dict, tor: "Torso", lift: float, female: bool) 
                         fold="fold"))
         out.append(dict(_front_line(tor, [1.3, 1.3 + 0.26 * ln], [sg * 0.96, sg * (0.96 - 0.2 * ln)], lift, 0.7),
                         fold="fold"))
-    if g in ("blouse", "shirt") and any(x in garments for x in ("skirt", "pants", "shorts")):
+    if g in ("blouse", "shirt", "sailor") and any(x in garments for x in ("skirt", "pants", "shorts")):
         # the waistband: a skirt's sits a little above the waist joint, trousers' at it
         t0 = 2.86 if "skirt" in garments else 3.06
         for i, x in enumerate((-0.64, -0.24, 0.16, 0.54)):
@@ -678,7 +703,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
     out: List[dict] = []
     L = tor.limbs
     order = sorted(garments, key=lambda g: F3.LAYER.get(g, 3))
-    inner_top = next((g for g in ("blouse", "shirt", "dress") if g in garments), None)
+    inner_top = next((g for g in ("sailor", "blouse", "shirt", "dress") if g in garments), None)
     for g in order:
         o = garments[g] or {}
         ease = EASE.get(g, 0.02) * h
@@ -696,7 +721,10 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 c, X, Z, a, b = tor.at(5.0)
                 c2 = c - F["pelvis"][:, 1] * 0.08 * h
                 extra = [(c2, X, Z, tor.at(4.0)[3] * 1.0, b * 1.05)]
-            ax, a, dr, fr = tor.tube(0, min(t1, 5.0), ease, n=9 if outer else 8, extra=extra)
+            tb1 = min(t1, 5.0) - (0.27 if g == "hoodie" else 0.0)      # a hoodie ends in its ribbed band
+            ax, a, dr, fr = tor.tube(0, tb1, ease, n=9 if outer else 8, extra=extra)
+            if outer:
+                a, dr = _boxy(g, a, dr, tb1, len(ax) - len(extra), h)
             body_part = _tube(g, g, subj, "clothes", ax, a, {"neck": J["neck"], "shoulder-r": J["shoulder-r"],
                                                                "shoulder-l": J["shoulder-l"], "hip-r": J["hip-r"],
                                                                "hip-l": J["hip-l"], "waist": J["spine"]},
@@ -705,6 +733,11 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             out.append(body_part)
             body_part["details"] += _waist_folds(F, tor, ease + 0.004 * h)
             body_part["details"] += _top_folds(g, garments, tor, ease + 0.004 * h, not is_male(subj, el))
+            if g in ("shirt", "blouse", "sailor", "dress") and not any(x in garments for x in OUTER):
+                body_part["details"] += _back_folds(tor, ease + 0.004 * h,
+                                                    any(x in garments for x in ("skirt", "pants", "shorts")))
+            if g == "sailor":
+                out += _sailor_collar(tor, J, h, subj, ease, eye)
             if g in ("blouse", "shirt", "blazer", "jacket", "coat") and (g == inner_top or not inner_top):
                 # the collar wraps the neck: a band round the neck base, set back so the neck stays in front and
                 # the band shows at its sides and behind it
@@ -719,6 +752,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             # sleeves
             sleeve = str(o.get("sleeve") or ("short" if g == "dress" else "long"))
             trim = g in ("blazer", "coat") and o.get("trim", True) is not False
+            s_end = 0.85 if g == "hoodie" else 0.97          # a hoodie's sleeve ends in its ribbed cuff
             for s in "rl":
                 if sleeve == "none":
                     continue
@@ -729,15 +763,23 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                                      open_end=True, bias=bias - 0.002 * h))
                     continue
                 axs, rs, js = _limb_cover(L, J, s, "upperarm", 0.0, 1.0, ease, sc)
-                axf, rf, jf = _limb_cover(L, J, s, "forearm", 0.0, 0.97, ease * 1.15, sc * 1.05)
+                axf, rf, jf = _limb_cover(L, J, s, "forearm", 0.0, s_end, ease * 1.15, sc * 1.05)
+                # cloth hangs off the elbow: the sleeve narrows little toward the cuff (wider than the wrist, a
+                # cuff opening the hand comes out of), a jacket's least
+                loose_k = 0.92 if outer else 0.8
+                rf = np.maximum(rf, float(rf[0]) * loose_k)
                 if L.merged("arm", s):
                     # a straight-ish arm: one sleeve from the shoulder to the cuff, a little looser toward the wrist
-                    axm, rm, jm = _limb_cover(L, J, s, "arm", 0.0, 1.97, ease, sc)
+                    axm, rm, jm = _limb_cover(L, J, s, "arm", 0.0, 1.0 + s_end, ease, sc)
                     rm = rm * np.linspace(1.0, 1.05, len(rm)) + np.linspace(0.0, 0.15 * ease, len(rm))
+                    u_ = np.linspace(0.0, 1.0 + s_end, len(rm))
+                    rm = np.where(u_ > 1.0, np.maximum(rm, float(np.interp(1.0, u_, rm)) * loose_k), rm)
                     up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axm, rm, jm, round_end=False, open_end=True,
                                bias=bias - 0.002 * h, n_rings=26)
                     lo = up
+                    r_end = float(rm[-1])
                 else:
+                    r_end = float(rf[-1])
                     up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, bias=bias - 0.002 * h)
                     lo = _tube(f"{g}-forearm-{s}", g, subj, f"arm-{s}", axf, rf, jf,
                                round_end=False, open_end=True, bias=bias - 0.003 * h)
@@ -756,13 +798,16 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 cuff = _band(axf[0] + (axf[-1] - axf[0]) * 0.8, fa, float(rf[-2]) * 1.03, eye)
                 lo["details"].append(dict(cuff, w=0.55))
                 out += [up] if lo is up else [up, lo]
-                if trim:
-                    axc, rc, jc = _limb_cover(L, J, s, "forearm", 0.88, 0.96, ease * 1.15 + 0.003 * h, sc * 1.05)
-                    out.append(_tube(f"{g}-trim-{s}", "trim", subj, f"arm-{s}", axc, rc, jc, round_start=False,
-                                     round_end=False, open_end=True, open_start=True, bias=bias - 0.006 * h,
+                if trim or g == "sailor":
+                    # a trim band (a blazer), the sailor's cuff in the collar colour
+                    c0 = 0.88 if trim else 0.8
+                    axc, rc, jc = _limb_cover(L, J, s, "forearm", c0, 0.96, ease * 1.15 + 0.003 * h, sc * 1.05)
+                    rc = np.maximum(rc, r_end + 0.004 * h)
+                    out.append(_tube(f"{g}-trim-{s}", "trim" if trim else "sailor-collar", subj, f"arm-{s}", axc,
+                                     rc, jc, round_start=False, round_end=False, open_end=True, open_start=True, bias=bias - 0.006 * h,
                                      n_rings=5))
             # the front: an open V shows the shirt; lapels, buttons; a blouse collar
-            if outer and g != "hoodie":
+            if outer and g != "hoodie" and _faces(tor, 1.2, 0.0, eye):
                 # a jacket over nothing named closes over a white shirt (never a bare chest)
                 style = str(o.get("style") or ("open" if g == "jacket" and inner_top else "closed"))
                 apex_t = 1.9 if style == "closed" else 4.4
@@ -774,11 +819,24 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 P_, N_ = _fan_samples(np.array(vpts), tor.at(1.5)[2])
                 out.append(_blob(f"{g}-v", inner_mat, subj, "clothes", P_, N_, {"neck": J["neck"]}, rad=0.1 * h,
                                  hull=False, poly3=np.array(vpts), decal=[g]))
+                lapels: List[dict] = []
+                lap_end = min(apex_t, 2.0)
                 for sg in (1.0, -1.0):
-                    # the lapel: from the collar's back down the V to the top button, its notch line across
-                    body_part["details"].append(_front_line(tor, [0.25, 0.9, apex_t * 0.98],
-                                                            [sg * 0.95, sg * 0.82, sg * 0.04], lift, 0.5))
-                    body_part["details"].append(_front_line(tor, [0.55, 0.8], [sg * 0.86, sg * 0.6], lift, 0.42))
+                    # the notched lapel: a panel folded back along the V from the collar to the top button, a
+                    # step lighter than the cloth (it catches the light), the notch cut between collar and lapel
+                    tx = [(0.15 + (lap_end - 0.15) * f, sg * 0.62 * (1 - f) + sg * 0.03 * f)
+                          for f in np.linspace(0.0, 1.0, 6)]
+                    tx += [(lap_end * 0.97, sg * 0.1), (1.35, sg * 0.66), (0.92, sg * 0.9), (0.8, sg * 0.66),
+                           (0.7, sg * 0.9), (0.38, sg * 0.98), (0.12, sg * 0.9)]
+                    lp = np.array([tor.front(t, x, lift + 0.002 * h) for t, x in tx])
+                    P_, N_ = _fan_samples(lp, tor.at(1.0)[2])
+                    lap = _blob(f"{g}-lapel-{'r' if sg > 0 else 'l'}", g, subj, "clothes", P_, N_,
+                                {"lapel": None}, rad=0.1 * h, hull=False, poly3=lp, decal=[g],
+                                dl=5.0, subregion=f"{subj}-lapels")
+                    # the gorge: the seam where the collar meets the lapel, from the notch toward the V
+                    lap["details"].append(_front_line(tor, [0.8, 0.62], [sg * 0.66, sg * 0.5], lift + 0.003 * h,
+                                                      0.45))
+                    lapels.append(lap)
                     # hip pockets: a flap line on each side
                     if t1 > 3.9:
                         body_part["details"].append(_front_line(tor, [3.55, 3.6], [sg * 0.3, sg * 0.72], lift,
@@ -799,6 +857,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                         out.append(_blob(f"{g}-shirt-collar-{'r' if sg > 0 else 'l'}", "collar", subj, "clothes", P_,
                                          N_, {"collar": None}, rad=0.08 * h, poly3=cpts,
                                          decal=[g, f"{g}-v"]))
+                out += lapels
                 if style == "closed":
                     for tt in (apex_t + 0.35, apex_t + 1.1):
                         if tt < 5.0:
@@ -807,9 +866,12 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                             out.append(_solid(f"{g}-button", "trim" if trim else "button", subj, "clothes",
                                               [ell_prim(c, np.eye(3), (0.028 * h,) * 3)], rad=0.03 * h,
                                               bias=bias - 0.02 * h))
-            if g == "blouse" or (g == "shirt" and not any(x in garments for x in OUTER)):
+            if g in ("blouse", "shirt") and _faces(tor, 0.4, 0.0, eye):
+                # the collar points (inside a jacket's V they sit narrower, under its lapels)
+                kx = 0.62 if any(x in garments for x in OUTER if x != "hoodie") else 1.0
                 for sg in (1.0, -1.0):
-                    cpts = np.array([tor.front(0.0, sg * 0.9, ease + 0.01 * h), tor.front(0.75, sg * 0.75, ease + 0.012 * h),
+                    cpts = np.array([tor.front(0.0, sg * 0.9 * kx, ease + 0.01 * h),
+                                     tor.front(0.75, sg * 0.75 * kx, ease + 0.012 * h),
                                      tor.front(0.55, sg * 0.08, ease + 0.012 * h), tor.front(0.05, sg * 0.05, ease + 0.01 * h)])
                     P_, N_ = _fan_samples(cpts, tor.at(0.5)[2])
                     out.append(_blob(f"{g}-collar-{'r' if sg > 0 else 'l'}", g, subj, "clothes", P_, N_,
@@ -820,12 +882,10 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                                                                        "style": "flared"}, motion, hands, grips),
                                     g, subj, tor, h, bias + 0.002 * h, legs=_legs_of(J, h, k, L))
             if g == "hoodie":
-                for pr in F3.garment_prims(rig, "x", g, o, motion, hands, grips):
-                    if pr["piece"] == "hood":
-                        out.append(_solid("hood", g, subj, "clothes", [pr], rad=0.1, bias=0.02 * h))
+                out += _hoodie_parts(tor, J, F, L, h, subj, ease, bias, eye, body_part, t1)
             if g == "coat":
                 out += _shell_parts(F3.garment_prims(rig, "x", "coat", o, motion, hands, grips), g, subj, tor, h,
-                                    bias + 0.002 * h, only="coat-tails")
+                                    bias + 0.002 * h, only="coat-tails", legs=_legs_of(J, h, k, L))
         elif g == "skirt":
             out += _shell_parts(F3.garment_prims(rig, "x", "skirt", o, motion, hands, grips), g, subj, tor, h, bias,
                                 legs=_legs_of(J, h, k, L))
@@ -871,7 +931,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 elif g == "pants":
                     axl, rl, jl = _limb_cover(L, J, s, "shin", 0.0, 0.98, ease * 1.2, 1.12)
                     # the hem widens a little and breaks over the shoe
-                    rl = rl.copy()
+                    rl = np.maximum(rl, float(rl[0]) * 0.93)      # a straight drop from the knee, not the calf
                     rl[-1] *= 1.18
                     rl[-2] *= 1.06
                     lo = _tube(f"{g}-shin-{s}", g, subj, f"leg-{s}", axl, rl, jl, round_end=False, open_end=True,
@@ -909,14 +969,304 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 axs, rs, js = _limb_cover(L, J, s, "shin", 0.5, 1.0, 0.03 * h, 1.1)
                 out.append(_tube(f"{g}-{s}", g, subj, f"foot-{s}", axs, rs, js, round_start=False, open_start=True,
                                  bias=bias))
-        elif g in ("tie", "ribbon", "scarf"):
+        elif g in ("tie", "ribbon"):
+            continue                    # tied at the collar after the tops (see _neckwear)
+        elif g == "scarf":
             for i, pr in enumerate(F3.garment_prims(rig, "x", g, o, motion, hands, grips)):
                 if pr["t"] not in ("ell", "rcone", "cyl"):
                     continue
                 # on the slim trunk: pulled in toward the spine as much as the trunk is slimmer
                 pr = _slim_prim(pr, tor)
                 out.append(_solid(f"{g}-{pr['piece']}-{i}", g, subj, "clothes", [pr], rad=0.05 * h, bias=-0.03 * h))
+    out += _neckwear(garments, tor, J, h, subj, inner_top, eye)
+    out += _hem_shadow(garments, tor, h, subj, eye)
     return out
+
+
+HEM_T = {"blazer": 4.15, "jacket": 3.8, "hoodie": 4.1}
+
+
+def _hem_shadow(garments: dict, tor: "Torso", h: float, subj: str, eye) -> List[dict]:
+    """The shadow a jacket's hem casts on the trousers (or skirt) under it: a dark band following the hem, so the
+    jacket reads as a layer standing off the body, not one suit with the legs."""
+    top = next((g for g in ("blazer", "jacket", "hoodie") if g in garments), None)
+    low = [g for g in ("pants", "shorts", "skirt") if g in garments]
+    if not top or not low or not _faces(tor, HEM_T[top], 0.0, eye):
+        return []
+    t1 = HEM_T[top]
+    lift = EASE.get(low[0], 0.02) * h + 0.01 * h
+    xs = np.linspace(-0.97, 0.97, 13)
+    # deeper in the middle, where the hem stands furthest off the body; a little lower at the sides
+    up = [tor.front(t1 - 0.05, x, lift) for x in xs]
+    dn = [tor.front(t1 + 0.2 + 0.08 * (1 - x * x), x, lift) for x in xs[::-1]]
+    P3 = np.array(up + dn)
+    P_, N_ = _fan_samples(P3, tor.at(t1)[2], 3)
+    over = [n for g in low for n in (g, f"{g}-r", f"{g}-l", f"{g}-shin-r", f"{g}-shin-l")]
+    return [_blob(f"{top}-hem-shadow", low[0], subj, "clothes", P_, N_, {"waist": None}, rad=0.1 * h, hull=False,
+                  poly3=P3, decal=over, line=False, dl=-9.0, subregion=f"{subj}-{low[0]}-shadow")]
+
+
+# ============================================================================================ neckwear
+
+def _faces(tor: "Torso", t: float, x: float, eye, back: bool = False, min_cos: float = 0.05) -> bool:
+    """Whether the trunk's surface at (t, x) (its front, or its back) faces the viewer: a flat mark painted on the
+    trunk (an open V, a lapel, a collar flap) is drawn only on the side that shows."""
+    if eye is None:
+        return not back
+    c, X, Z, a, b = tor.at(t)
+    x = float(np.clip(x, -0.98, 0.98))
+    zs = math.sqrt(1 - x * x) * (-1.0 if back else 1.0)
+    p = c + X * a * x + Z * b * zs
+    n = unit(X * x / max(a, 1e-6) + Z * zs / max(b, 1e-6))
+    return float(n @ unit(np.asarray(eye, float) - p)) > min_cos
+
+
+def _front_plane(tor: "Torso", t: float, lift: float, x0: float = 0.0):
+    """(centre, X her right, Y up, Z out) of the plane that touches the trunk's front at (t, x0)."""
+    c = tor.front(t, x0, lift)
+    _, X, Z, _, _ = tor.at(t)
+    Y = unit(np.cross(Z, X))
+    return c, X, Y, Z
+
+
+def _flat(name: str, mat: str, subj: str, P3: np.ndarray, normal: np.ndarray, rad: float, bias: float,
+          joints=None, **kw) -> dict:
+    """A flat piece of cloth (a ribbon loop, a tie, a collar flap): a 3D polygon with one normal."""
+    P3 = np.asarray(P3, float)
+    n = unit(normal)
+    return _part(name, "blob", mat, subj, "clothes", joints or {"collar": None}, rad=rad, flat3=P3, normal=n,
+                 pts=P3, nrm=np.repeat(n[None], len(P3), 0), bias=bias, **kw)
+
+
+def _smooth_closed2(P: np.ndarray, n: int = 40) -> np.ndarray:
+    """A closed 2D polygon rounded through its corners (Catmull-Rom), ``n`` points."""
+    from .shape2d import _catmull
+    P = np.asarray(P, float)
+    Q = _catmull(np.vstack([P, P[:1]]), n + 1)
+    return Q[:-1]
+
+
+# a bow in head heights (u to her right, v up), drawn as an anime illustrator draws it: two rounded loops pinched
+# into a knot, two tails hanging from the knot with a V-cut end
+BOW_LOOP = [(0.03, 0.028), (0.09, 0.075), (0.17, 0.085), (0.21, 0.03), (0.2, -0.035), (0.15, -0.07), (0.08, -0.05),
+            (0.03, -0.022)]
+BOW_TAIL = [(0.012, -0.02), (0.05, -0.025), (0.1, -0.19), (0.082, -0.172), (0.06, -0.205), (0.022, -0.03)]
+BOW_KNOT = [(-0.04, 0.034), (0.04, 0.034), (0.034, -0.034), (-0.034, -0.034)]
+
+
+def bow_parts(name: str, mat: str, subj: str, c: np.ndarray, X: np.ndarray, Y: np.ndarray, Z: np.ndarray,
+              size: float, bias: float) -> List[dict]:
+    """A ribbon bow lying on a surface at ``c`` (frame X her right, Y up, Z out): tails behind the loops, the knot
+    in front; ``size`` = the head height (metres) the shape above is measured in."""
+    def lift(uv, dz):
+        uv = np.asarray(uv, float) * size
+        return c + np.outer(uv[:, 0], X) + np.outer(uv[:, 1], Y) + Z * dz * size
+    out = []
+    for sg, tag, tilt in ((1.0, "r", 0.0), (-1.0, "l", 0.012)):
+        tail = np.array([(sg * u + sg * tilt * v / 0.2, v) for u, v in BOW_TAIL])
+        out.append(_flat(f"{name}-tail-{tag}", mat, subj, lift(tail, 0.0), Z, 0.05 * size,
+                         bias - 0.002 * size))
+    for sg, tag in ((1.0, "r"), (-1.0, "l")):
+        loop = _smooth_closed2(np.array([(sg * u, v) for u, v in BOW_LOOP]), 28)
+        out.append(_flat(f"{name}-loop-{tag}", mat, subj, lift(loop, 0.003), Z, 0.08 * size,
+                         bias - 0.004 * size))
+        # the crease where the loop pinches into the knot
+        out[-1]["details"].append({"pts": lift([(sg * 0.05, 0.02), (sg * 0.1, 0.0), (sg * 0.05, -0.015)],
+                                               0.0035), "w": 0.6, "fold": "fold"})
+    knot = _smooth_closed2(np.array(BOW_KNOT), 16)
+    out.append(_flat(f"{name}-knot", mat, subj, lift(knot, 0.006), Z, 0.04 * size, bias - 0.006 * size))
+    return out
+
+
+def _hoodie_parts(tor: "Torso", J, F, L: "Limbs", h: float, subj: str, ease: float, bias: float, eye,
+                  body: dict, t1: float) -> List[dict]:
+    """What makes a hoodie read as one: the hood bunched in a thick roll round the back and sides of the neck (its
+    bulk hanging on the back), two drawstrings with tips down the chest, a kangaroo pocket on the belly with slanted
+    hand openings, and ribbed bands at the cuffs and the hem that gather the loose cloth."""
+    out: List[dict] = []
+    c, X, Z, a, b = tor.at(0.3)
+    Y = unit(np.cross(Z, X))
+    rn = max(a, b) * 1.0 + 0.04 * h
+    # the hood's roll: a horseshoe round the neck, thick at the back, thinner where it ends beside the throat
+    ang = np.linspace(-1.0, 1.0, 13)
+    pts, rad = [], []
+    for u in ang:
+        th = u * math.radians(132)
+        # the back of the roll rises behind the neck (the hood's bulk), its front ends lie on the collarbones
+        pts.append(c - Z * math.cos(th) * rn * 0.95 + X * math.sin(th) * rn +
+                   Y * (0.12 * h * max(0.0, math.cos(th)) ** 2 - 0.02 * h))
+        rad.append((0.09 + 0.07 * max(0.0, math.cos(th)) ** 2) * h)
+    hood = _tube("hood", "hoodie", subj, "clothes", pts, rad, {"collar": None}, n_rings=20, n_pts=16,
+                 bias=bias - 0.004 * h)
+    out.append(hood)
+    if _faces(tor, 0.8, 0.0, eye, back=True):
+        # the hood lying on the back: a rounded panel from the neck down over the shoulder blades
+        def back(t, x):
+            c_, X_, Z_, a_, b_ = tor.at(t)
+            x = float(np.clip(x, -0.98, 0.98))
+            return c_ + X_ * a_ * x - Z_ * (b_ * math.sqrt(1 - x * x) + ease + 0.012 * h)
+        tx = [(0.1, -0.62), (0.7, -0.66), (1.3, -0.5), (1.6, 0.0), (1.3, 0.5), (0.7, 0.66), (0.1, 0.62)]
+        P3 = np.array([back(t, x) for t, x in tx])
+        P_, N_ = _fan_samples(P3, -tor.at(0.8)[2])
+        hb = _blob("hood-back", "hoodie", subj, "clothes", P_, N_, {"collar": None}, rad=0.12 * h, hull=False,
+                   poly3=P3, decal=["hoodie"])
+        hb["details"].append({"pts": np.array([back(t, 0.0) for t in (0.3, 0.8, 1.3)]), "w": 0.5, "fold": "fold"})
+        out.append(hb)
+    if _faces(tor, 1.2, 0.0, eye):
+        lift = ease + 0.006 * h
+        # the drawstrings from the hood's ends, falling a little apart, each ending in a tip
+        for sg in (1.0, -1.0):
+            body["details"].append(_front_line(tor, [0.4, 0.9, 1.4, 1.75], [sg * 0.22, sg * 0.25, sg * 0.27,
+                                                                            sg * 0.26], lift, 0.8))
+            body["details"].append(_front_line(tor, [1.78, 1.95], [sg * 0.26, sg * 0.255], lift, 1.6))
+        # the kangaroo pocket: a band across the belly, its sides slanted openings for the hands
+        top_t, bot_t = t1 - 1.25, t1 - 0.32
+        body["details"].append(_front_line(tor, [top_t] * 5, list(np.linspace(-0.42, 0.42, 5)), lift, 0.55))
+        for sg in (1.0, -1.0):
+            body["details"].append(_front_line(tor, [top_t, top_t + 0.45, bot_t],
+                                               [sg * 0.42, sg * 0.66, sg * 0.72], lift, 0.55))
+            body["details"].append(dict(_front_line(tor, [top_t + 0.12, top_t + 0.5], [sg * 0.48, sg * 0.64],
+                                                    lift, 0.4), fold="fold"))
+    # the ribbed hem band: a little narrower than the body (the cloth blouses over it), rib lines across
+    axh, ah, drh, frh = tor.tube(t1 - 0.3, t1 + 0.02, ease * 0.75, n=4)
+    hem = _tube("hoodie-hem", "hoodie", subj, "clothes", axh, ah, {"hip-r": J["hip-r"], "hip-l": J["hip-l"]},
+                frames=frh, depth_ratio=drh, round_start=False, round_end=False, open_start=True, open_end=True,
+                n_rings=5, n_pts=24, bias=bias - 0.003 * h)
+    for x in np.linspace(-0.85, 0.85, 11):
+        hem["details"].append({**_front_line(tor, [t1 - 0.26, t1 - 0.03], [x, x], ease * 0.75 + 0.002 * h, 0.3),
+                               "fold": "fold"})
+    out.append(hem)
+    # ribbed cuffs: snug at the wrist, the sleeve bunching over them
+    for s in "rl":
+        axc, rc, jc = _limb_cover(L, J, s, "forearm", 0.82, 0.98, 0.012 * h, 1.04)
+        cuff = _tube(f"hoodie-cuff-{s}", "hoodie", subj, f"arm-{s}", axc, rc, jc, round_start=False,
+                     round_end=False, open_start=True, open_end=True, n_rings=5, bias=bias - 0.008 * h)
+        fa = unit(axc[-1] - axc[0])
+        for f in np.linspace(0.15, 0.85, 4):
+            q = axc[0] + (axc[-1] - axc[0]) * f
+            cuff["details"].append(dict(_band(q, fa, float(np.mean(rc)) * 1.02, eye, n=7), w=0.3, fold="fold"))
+        out.append(cuff)
+    return out
+
+
+SAILOR_V_T = 1.45          # where a sailor collar's V closes on the chest (trunk t: 0 neck .. 1 shoulders .. 3 waist)
+
+
+def _band_poly(outer: np.ndarray, inner: np.ndarray, f0: float, f1: float) -> np.ndarray:
+    """The strip between fractions f0 and f1 of the way from ``outer`` to ``inner`` (two paths, same length)."""
+    a = outer + (inner - outer) * f0
+    b = outer + (inner - outer) * f1
+    return np.vstack([a, b[::-1]])
+
+
+def _sailor_collar(tor: "Torso", J, h: float, subj: str, ease: float, eye) -> List[dict]:
+    """A sailor collar (seifuku): in front two wide lapels from the shoulders down to a V on the chest, at the back a
+    square flap over the shoulder blades; both in the collar colour (``sailor-collar``) edged with two white stripes.
+    Each is a flat mark on the top, drawn on the side of the trunk that shows."""
+    out: List[dict] = []
+    lift = ease + 0.006 * h
+    over = ["sailor", "sailor-sleeve-r", "sailor-sleeve-l"]
+    V = SAILOR_V_T
+    for sg in (1.0, -1.0):
+        if not _faces(tor, 0.7, sg * 0.5, eye):
+            continue
+        tag = "r" if sg > 0 else "l"
+        fs = np.linspace(0.0, 1.0, 9)
+        # the neckline (inner edge) from behind the neck down to the V; the outer edge from the shoulder top
+        inner = np.array([(V * f ** 1.25, sg * 0.92 * (1 - f) ** 1.1) for f in fs])
+        outer_ = np.array([(0.62 + (V + 0.1 - 0.62) * f, sg * (0.96 * (1 - f) ** 0.75 + 0.02)) for f in fs])
+        poly = np.vstack([outer_, inner[::-1]])
+        P3 = np.array([tor.front(t, x, lift) for t, x in poly])
+        P_, N_ = _fan_samples(P3, tor.at(0.8)[2])
+        out.append(_blob(f"sailor-collar-{tag}", "sailor-collar", subj, "clothes", P_, N_, {"collar": None},
+                         rad=0.1 * h, hull=False, poly3=P3, decal=over))
+        for i, (f0, f1) in enumerate(((0.1, 0.16), (0.23, 0.29))):
+            st = _band_poly(outer_, inner, f0, f1)
+            S3 = np.array([tor.front(t, x, lift + 0.001 * h) for t, x in st])
+            P_, N_ = _fan_samples(S3, tor.at(0.8)[2], 3)
+            out.append(_blob(f"sailor-stripe-{tag}{i}", "collar", subj, "clothes", P_, N_, {"collar": None},
+                             rad=0.02 * h, hull=False, poly3=S3, decal=[f"sailor-collar-{tag}"], line=False))
+    if _faces(tor, 0.8, 0.0, eye, back=True):
+        # the square flap on the back: from the shoulders to below the shoulder blades
+        def back(t, x, lf=lift):
+            c, X, Z, a, b = tor.at(t)
+            x = float(np.clip(x, -0.98, 0.98))
+            return c + X * a * x - Z * (b * math.sqrt(1 - x * x) + lf)
+        bot = 1.75
+        outer_ = [(0.62, 0.97), (1.0, 0.88), (bot, 0.8), (bot, -0.8), (1.0, -0.88), (0.62, -0.97)]
+        neck = [(0.0, -0.85), (0.0, 0.85)]
+        P3 = np.array([back(t, x) for t, x in outer_ + neck])
+        P_, N_ = _fan_samples(P3, -tor.at(0.9)[2])
+        out.append(_blob("sailor-flap", "sailor-collar", subj, "clothes", P_, N_, {"collar": None}, rad=0.12 * h,
+                         hull=False, poly3=P3, decal=over))
+        for i, d in enumerate((0.07, 0.14)):
+            # a U of stripe along the sides and the bottom, inset by d (trunk units)
+            o_ = [(0.62, 0.97 - d), (bot - d, 0.8 - d), (bot - d, -0.8 + d), (0.62, -0.97 + d)]
+            i_ = [(0.62, -0.97 + d + 0.05), (bot - d - 0.06, -0.8 + d + 0.05), (bot - d - 0.06, 0.8 - d - 0.05),
+                  (0.62, 0.97 - d - 0.05)]
+            S3 = np.array([back(t, x, lift + 0.001 * h) for t, x in o_ + i_])
+            P_, N_ = _fan_samples(S3, -tor.at(0.9)[2], 3)
+            out.append(_blob(f"sailor-flap-stripe{i}", "collar", subj, "clothes", P_, N_, {"collar": None},
+                             rad=0.02 * h, hull=False, poly3=S3, decal=["sailor-flap"], line=False))
+    return out
+
+
+def _neckwear(garments: dict, tor: "Torso", J, h: float, subj: str, inner_top: Optional[str],
+              eye=None) -> List[dict]:
+    """A tie and a ribbon tied at the collar of the drawn trunk (not floating on the mannequin's chest): a tie
+    knotted under the collar points with its blade down the shirt front (only where the shirt shows: in a jacket's
+    open V, over the shirt), a ribbon bow under the chin (at a sailor collar's V)."""
+    out: List[dict] = []
+    outer = next((g for g in OUTER if g in garments and g != "hoodie"), None)
+    ease = EASE.get(inner_top or "shirt", 0.012) * h
+    if "tie" in garments and _faces(tor, 1.0, 0.0, eye):
+        lift = ease + 0.007 * h
+        over = [x for x in (inner_top, "shirt", "blouse", "sailor", f"{outer}-v" if outer else None) if x]
+        over += [f"{x}-shirt-collar-{s}" for x in OUTER for s in "rl"]
+        # the knot: a small trapezoid just under the collar points
+        knot_ts = [(0.34, -0.1), (0.34, 0.1), (0.6, 0.065), (0.6, -0.065)]
+        kp = np.array([tor.front(t, x * 0.6, lift) for t, x in knot_ts])
+        out.append(_flat("tie-knot", "tie", subj, kp, tor.at(0.5)[2], 0.03 * h, -0.006 * h, decal=over))
+        # the blade: widening down the shirt front to a point above the belt
+        ts = np.linspace(0.58, 2.55, 8)
+        wid = np.interp(ts, [0.58, 2.3, 2.55], [0.055, 0.105, 0.105]) * h
+        right = [tor.front(t, w / max(tor.at(t)[3], 1e-6), lift) for t, w in zip(ts, wid)]
+        left = [tor.front(t, -w / max(tor.at(t)[3], 1e-6), lift) for t, w in zip(ts, wid)]
+        tip = tor.front(2.78, 0.0, lift)
+        blade = np.array(right + [tip] + left[::-1])
+        tie = _flat("tie", "tie", subj, blade, tor.at(1.6)[2], 0.05 * h, -0.005 * h, decal=over)
+        # the knot's dimple and a soft centre crease down the blade
+        tie["details"].append({"pts": np.array([tor.front(t, 0.0, lift + 0.001 * h) for t in (0.75, 1.1, 1.5)]),
+                               "w": 0.4, "fold": "fold"})
+        out.append(tie)
+    if "ribbon" in garments and _faces(tor, 0.6, 0.0, eye, min_cos=0.15):
+        # tied in front of the collar (over the neck's base and the collar points): drawn on the front side only
+        sailor = "sailor" in garments
+        t0 = SAILOR_V_T + 0.02 if sailor else 0.5
+        lift = ease + 0.03 * h
+        c, X, Y, Z = _front_plane(tor, t0, lift)
+        size = h * (1.3 if sailor else 1.05)
+        out += bow_parts("ribbon", "ribbon", subj, c, X, Y, Z, size, -0.05 * h)
+    return out
+
+
+def _boxy(g: str, a: np.ndarray, dr: np.ndarray, t1: float, n: int, h: float) -> Tuple[np.ndarray, np.ndarray]:
+    """An outer top is cut, not skin-tight: padded shoulders (a blazer, a coat), and from the chest down it drops
+    nearly straight to a boxy hem instead of following the waist in (a hoodie a little blouson)."""
+    a = np.asarray(a, float).copy()
+    b = a * np.asarray(dr, float)
+    ts = np.linspace(0.0, t1, n)
+    pad = {"blazer": 0.035, "jacket": 0.03, "coat": 0.035, "hoodie": 0.02}.get(g, 0.0) * h
+    keep = {"blazer": 0.93, "jacket": 0.95, "coat": 0.95, "hoodie": 0.97}.get(g, 0.9)
+    i_ch = int(np.argmin(np.abs(ts - 2.0)))
+    a_ch, b_ch = a[i_ch], b[i_ch]
+    for i, t in enumerate(ts):
+        if 0.7 <= t <= 1.5:
+            a[i] += pad * (1.0 - abs(t - 1.05) / 0.45) if abs(t - 1.05) < 0.45 else 0.0
+        if t > 2.0:
+            a[i] = max(a[i], a_ch * keep)
+            b[i] = max(b[i], b_ch * keep)
+    return a, b / np.maximum(a, 1e-9)
 
 
 def _slim_prim(pr: dict, tor: Torso) -> dict:
@@ -1005,8 +1355,8 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
         waist_a = tor.at(3.4)[3] + 0.02 * h
         f = waist_a / max(r0, 1e-6)
         flare = max(0.0, hem_r / max(r0 * f, 1e-6) - 1)
-        if legs:
-            flare = min(flare, 0.75)
+        if legs and only != "coat-tails":
+            flare = min(flare, 0.75)          # a skirt lies on the thighs; a coat keeps its flare
         Ax = A[:, 0] * f
         Az = A[:, 2] * f
         Ay = A[:, 1]

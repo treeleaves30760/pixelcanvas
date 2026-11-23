@@ -208,6 +208,7 @@ def build(p) -> dict:
         over = [j for j, q in enumerate(parts) if q["subj"] == pt["subj"] and q["name"] in pt["decal"]]
         R.add_decal(k, outs[k]["poly"], over)
     _clean_hands(parts, outs, R)
+    _fill_cloth_holes(parts, R, S)
     # joints on the canvas, the radius of each part in px
     for pt, o in zip(parts, outs):
         if o is None:
@@ -223,6 +224,47 @@ def build(p) -> dict:
         o["rpx"] = float(pt["rad"]) * cam.f / max(float(z[0]), 0.05)
         o["zc"] = float(z[0])
     return {"parts": parts, "outs": outs, "R": R, "cam": cam, "s": s}
+
+
+def _fill_cloth_holes(parts: list, R, S: float) -> None:
+    """A small window of air walled in by one piece of cloth (a coat's tail folding over itself, a hem ring seen
+    edge-on) is a hole in the drawing, not air: it takes the cloth around it. Gaps between locks of hair, an arm
+    and the trunk (several parts round them) stay open."""
+    lab = R.lab
+    n, cl, st, _ = cv2.connectedComponentsWithStats((lab < 0).astype(np.uint8), 4)
+    if n <= 2:
+        return
+    border = set(np.unique(np.concatenate([cl[0], cl[-1], cl[:, 0], cl[:, -1]])).tolist())
+    big = (0.03 * S * R.s) ** 2
+    ker = np.ones((3, 3), np.uint8)
+    for i in range(1, n):
+        if i in border or st[i, cv2.CC_STAT_AREA] > big:
+            continue
+        x, y, w, h = (int(st[i, j]) for j in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH,
+                                              cv2.CC_STAT_HEIGHT))
+        y0, y1, x0, x1 = max(0, y - 2), min(lab.shape[0], y + h + 2), max(0, x - 2), min(lab.shape[1], x + w + 2)
+        m = cl[y0:y1, x0:x1] == i
+        ring = (cv2.dilate(m.astype(np.uint8), ker) > 0) & ~m
+        nb = lab[y0:y1, x0:x1][ring]
+        nb = nb[nb >= 0]
+        if not len(nb):
+            continue
+        vals, cnt = np.unique(nb, return_counts=True)
+        k = int(vals[np.argmax(cnt)])
+        pk = parts[k]
+        if pk.get("block") or pk["mat"] in ("hair", "skin") or str(pk["mat"]).startswith("prop:"):
+            continue
+        if cnt.max() < 0.85 * len(nb):
+            continue
+        sub = lab[y0:y1, x0:x1]
+        sub[m] = k
+        # depth and normal from the cloth beside it
+        if hasattr(R, "z") and R.z is not None:
+            zs, ns = R.z[y0:y1, x0:x1], R.nrm[y0:y1, x0:x1]
+            ok = ring & (sub == k)
+            if ok.any():
+                zs[m] = float(np.median(zs[ok]))
+                ns[m] = np.median(ns[ok], axis=0)
 
 
 def _clean_hands(parts: list, outs: list, R) -> None:
@@ -966,8 +1008,12 @@ def colour_of(p, pt: dict, cache: dict) -> Tuple[int, int, int]:
     if subj not in cache:
         el = next(e for e in DP.figures(p) if e["subject"] == subj)
         cache[subj] = material_colours(p, el)
-    return cache[subj].get(pt["mat"], cache[subj].get("trim", (128, 128, 128)) if pt["mat"] == "button"
-                           else (128, 128, 128))
+    rgb = cache[subj].get(pt["mat"], cache[subj].get("trim", (128, 128, 128)) if pt["mat"] == "button"
+                          else (128, 128, 128))
+    if pt.get("dl"):
+        from .draw_render import shift_l
+        rgb = shift_l(rgb, float(pt["dl"]))      # a piece a step lighter or darker than its cloth (a lapel)
+    return rgb
 
 
 def _table(p, sc: dict) -> List[dict]:
@@ -2095,7 +2141,7 @@ def _desliver(lab: np.ndarray, tb: List[dict]) -> np.ndarray:
                     sl |= cl == i
         # an inner layer (a shirt, the bare torso) showing in small pieces walled in by the outer clothes (a blazer
         # hem and trousers): a hole in the uniform, not a garment; where it meets the skin (a collar's V) it stays
-        if t["mat"] in ("shirt", "blouse") or t.get("name") == "torso":
+        if t["mat"] in ("shirt", "blouse", "sailor") or t.get("name") == "torso":
             for i in range(1, nc):
                 if st[i, cv2.CC_STAT_AREA] >= 0.25 * small:
                     continue
