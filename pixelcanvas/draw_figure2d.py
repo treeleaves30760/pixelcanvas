@@ -593,6 +593,14 @@ def _strand_rgb(p, pt: dict, cache: dict) -> Optional[Tuple[int, int, int]]:
     return dc.lch_to_rgb(0.62 * L, min(60.0, 1.2 * C + 6.0), h)
 
 
+def _air_pockets(lab: np.ndarray, size: float) -> np.ndarray:
+    """Small areas of air enclosed by the figures (not touching the picture's edge, smaller than ``size`` across)."""
+    n, cl, st, _ = cv2.connectedComponentsWithStats((lab < 0).astype(np.uint8), 4)
+    border = set(np.unique(np.concatenate([cl[0], cl[-1], cl[:, 0], cl[:, -1]])).tolist())
+    keep = [i for i in range(1, n) if i not in border and max(st[i, cv2.CC_STAT_WIDTH], st[i, cv2.CC_STAT_HEIGHT]) < size]
+    return np.isin(cl, keep)
+
+
 def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     """Stroke specs (canvas px) for the parts of the subjects in ``subj_keep`` (and groups)."""
     R = sc["R"]
@@ -602,6 +610,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
     out = []
     rgb_cache: dict = {}
     torso_rad = {pt["subj"]: float(pt.get("rad", 0.17)) for pt in sc["parts"] if pt["name"] == "torso"}
+    pockets = None
     for k, (pt, o) in enumerate(zip(sc["parts"], sc["outs"])):
         if o is None or not pt.get("line", True) or pt["subj"] not in subj_keep:
             continue
@@ -621,6 +630,15 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 far = np.concatenate([R.at(st["pts"] + st["nrm"] * d_) for d_ in (0.006 * S, 0.012 * S)])
                 if np.isin(far, own_k).mean() > 0.5:
                     c = 3 if hair_k else 2
+            if hair_k and c == 1 and st.get("nrm") is not None and len(st["pts"]) >= 3:
+                # the edge of a small window of air walled in by the hair (between waving locks, the neck and a
+                # shoulder): a lock edge, not the figure's contour (no heavy black ring round each gap)
+                if pockets is None:
+                    pockets = _air_pockets(R.lab, 0.09 * S * R.s)
+                q_ = np.round((st["pts"] + st["nrm"] * 0.004 * S) * R.s).astype(int)
+                ok_ = (q_[:, 0] >= 0) & (q_[:, 1] >= 0) & (q_[:, 0] < R.W) & (q_[:, 1] < R.H)
+                if ok_.any() and pockets[q_[ok_, 1], q_[ok_, 0]].mean() > 0.5:
+                    c = 3
             if hair_k and st.get("nrm") is not None:
                 if c == 3:
                     # a lock edge inside the hair tapers into the mass at both ends; a short scrap of one is
