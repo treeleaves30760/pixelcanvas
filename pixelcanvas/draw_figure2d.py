@@ -1118,12 +1118,57 @@ def drawn_corrections(p, labels: np.ndarray, table: List[dict]) -> Dict[int, Tup
 
 # ============================================================================================ cel shadows
 
-def _skin_shadow(rgb, depth: float = 1.0) -> Tuple[int, int, int]:
-    """A cel skin shadow: pink-warm (toward red), never brown or grey."""
-    r, g, b = (float(v) for v in rgb)
+# the scene's key light: one light per picture, from the scene kit and its time of day (a window by day, a low warm
+# sun at sunset, lamps overhead at night); the shadow hue leans toward the ambient sky of that time
+AMBIENT_HUE = {"day": 285.0, "sunset": 328.0, "night": 266.0}
+
+
+def scene_light(p) -> Optional[dict]:
+    """The key light of a scene kit's picture: ``deg`` / ``z`` (as ``plan light``), the light's colour ``key``, the
+    rim's colour ``rim`` and the ambient hue ``amb`` the shadows lean toward (OKLCh degrees). None with no kit."""
+    try:
+        from .scene3d import scene_rec
+        rec = scene_rec(p)
+    except Exception:  # noqa: BLE001
+        rec = None
+    if not rec:
+        return None
+    o = rec.get("opts", {})
+    t = str(o.get("time") or "day")
+    sgn = 1.0 if str(o.get("light") or "left").lower().startswith("l") else -1.0
+    if t == "sunset":
+        # the sun low on one side: a raking warm key, most of the figure in magenta-purple shade, a warm rim
+        return {"deg": 90.0 + 72.0 * sgn, "z": 0.2, "key": (255, 178, 112), "rim": (255, 196, 130),
+                "amb": AMBIENT_HUE["sunset"], "time": t}
+    if t == "night":
+        lamp = o.get("lamp")
+        lc = tuple(int(v) for v in coords.parse_colour(lamp)) if lamp else (255, 212, 150)
+        # lamps overhead: the light from above (a little to the kit's light side), warm; deep blue shade
+        return {"deg": 90.0 + 25.0 * sgn, "z": 0.35, "key": lc, "rim": lc, "amb": AMBIENT_HUE["night"], "time": t}
+    # day: the window side, a little above
+    return {"deg": 90.0 + 48.0 * sgn, "z": 0.5, "key": (255, 246, 228), "rim": (255, 250, 238),
+            "amb": AMBIENT_HUE["day"], "time": t}
+
+
+def ambient_hue(p) -> float:
+    sl = dc.dstate(p).get("key_light") or {}
+    return float(sl.get("amb", AMBIENT_HUE["day"]))
+
+
+def _skin_shadow(rgb, depth: float = 1.0, amb: float = 285.0) -> Tuple[int, int, int]:
+    """A cel skin shadow: rosy, warm-red shifted and a little more saturated (never brown or grey); a touch of the
+    ambient hue at night or at sunset."""
+    L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
     k = min(1.6, depth)
-    return (int(np.clip(r * (1 - 0.05 * k), 0, 255)), int(np.clip(g * (1 - 0.2 * k), 0, 255)),
-            int(np.clip(b * (1 - 0.15 * k), 0, 255)))
+    h2 = _toward(h, 18.0, 0.85)
+    if abs(((amb - 18.0 + 540) % 360) - 180) > 40:          # a cool or magenta ambient pulls the rose a little
+        h2 = _toward(h2, amb, 0.08)
+    return dc.lch_to_rgb(max(8.0, L - 11.0 * k), C * (1.0 + 0.45 * k) + 2.0 * k, h2)
+
+
+def _toward(h, target, k):
+    dh = ((target - h + 540) % 360) - 180
+    return (h + k * dh) % 360
 
 
 def do_cel_shade(ctx, who: str = "all"):
@@ -1139,12 +1184,24 @@ def do_cel_shade(ctx, who: str = "all"):
     lab, z, nrm, s = mp["lab"], mp["z"], mp["nrm"], mp["s"]
     tb = mp["table"]
     Hl, Wl = lab.shape
+    # one key light per picture: a scene kit's time and side give it unless `plan light` set one
+    sl = scene_light(p)
+    if sl is not None and not d["light"].get("set"):
+        d["light"].update({"deg": sl["deg"], "z": sl["z"]})
+    d["key_light"] = sl or {"amb": AMBIENT_HUE["day"], "time": "day"}
+    amb = float(d["key_light"]["amb"])
     lv = dc.light_vec(d)
     lam = (nrm * lv[None, None, :].astype(np.float32)).sum(-1)
     S = float(max(p.W, p.H))
     ops = []
     figs = {el["subject"]: el for el in DP.figures(p)}
     keep = set(subjects) | ({"@" + b["name"] for b in DP.blocks_rec(p)} if with_blocks else set())
+    body_ks = [k for k, t in enumerate(tb) if t["subj"] in keep and t["drawn"] and not t.get("block")
+               and t["mat"] != "hair" and t["group"] != "head" and not t["group"].startswith("hand")
+               and not str(t["mat"]).startswith("prop:")]
+    # the 3D tube normals turn only across a limb; the drawn shape's own roundness (an inflated silhouette) turns
+    # them along it too, so the shoulder's top faces up and a hem faces down: the terminator follows the form
+    nrm = _inflated_normals(nrm, lab, body_ks, 0.75)
     # screen-space cast shadows: a pixel is shaded when, toward the light, a nearer part of the same figure is
     # in front (under bangs, a chin, an arm, a skirt)
     subj_of = np.array([t["subj"] for t in tb] + [""], object)
@@ -1153,6 +1210,7 @@ def do_cel_shade(ctx, who: str = "all"):
     L2 = L2 / max(np.linalg.norm(L2), 1e-6)
     cast = np.zeros_like(lab, bool)          # long reach: an arm on the body, a skirt on the legs
     near = np.zeros_like(lab, bool)          # short reach: the bangs on the forehead, the chin on the neck
+    occl = np.zeros_like(lab, bool)          # contact: right under a nearer part (the deeper tone)
     for subj in subjects:
         el = figs.get(subj)
         if el is None:
@@ -1167,6 +1225,15 @@ def do_cel_shade(ctx, who: str = "all"):
             M = np.float32([[1, 0, -dx], [0, 1, -dy]])
             zs = cv2.warpAffine(zm, M, (Wl, Hl), flags=cv2.INTER_NEAREST, borderValue=1e4)
             tgt |= mine & (zs < z - body.h * 0.1)
+        # occlusion: just under a nearer part of the same figure (a skirt hem on the thighs, the chin on the neck,
+        # a sleeve on the wrist), the deeper second tone; a short reach straight down, whatever the light
+        lab_m = np.where(mine, lab, -2).astype(np.float32)
+        for frac in (0.03, 0.06, 0.09):
+            r = max(1.0, hpx * frac)
+            M = np.float32([[1, 0, 0], [0, 1, r]])
+            zs = cv2.warpAffine(zm, M, (Wl, Hl), flags=cv2.INTER_NEAREST, borderValue=1e4)
+            ls = cv2.warpAffine(lab_m, M, (Wl, Hl), flags=cv2.INTER_NEAREST, borderValue=-2)
+            occl |= mine & (zs < z - body.h * 0.025) & (ls != lab) & (ls >= 0)
     # hair is shaded as one mass, not lock by lock: its normals smoothed over the whole hair of each figure
     lam_hair = lam.copy()
     for subj in subjects:
@@ -1188,7 +1255,7 @@ def do_cel_shade(ctx, who: str = "all"):
     # runs as one calm curve along a limb or the torso (no wobble from the tube's facets, no patches)
     # the cut uses a raking version of the plan light (an illustrator's light comes from the side, so every form
     # gets a readable shadow side; a light from the front alone leaves the limbs flat)
-    lv_c = np.array([lv[0], lv[1], min(float(lv[2]), 0.3)], np.float64)
+    lv_c = np.array([lv[0], lv[1], min(float(lv[2]), 0.12)], np.float64)
     lv_c /= max(1e-6, float(np.linalg.norm(lv_c)))
     lam_c = (nrm * lv_c[None, None, :].astype(np.float32)).sum(-1)
     lam_s = _part_smoothed(lam_c, lab, [k for k, t in enumerate(tb) if t["subj"] in keep and t["drawn"]
@@ -1217,7 +1284,7 @@ def do_cel_shade(ctx, who: str = "all"):
             if float(np.median(lam[m])) < 0.12:
                 sm |= m
             continue
-        thr = 0.05                               # one terminator for skin and cloth alike: one consistent light
+        thr = 0.12                               # one terminator for skin and cloth alike: one consistent light
         if t["mat"] == "hair":
             sm |= m & near      # the hair: short cast shadows; its cel band and under-layer come from _hair_bands
         elif str(t["mat"]).startswith("prop:"):
@@ -1240,13 +1307,16 @@ def do_cel_shade(ctx, who: str = "all"):
                     for k_ in range(1, dpx + 1):
                         under[k_:] |= hm_[:-k_]
                     sm |= m & under
+                    dm |= m & under & occl
         else:
             sm |= m & ((lam_s < thr) | cast | near)
+            if not t["group"].startswith("hand"):
+                dm |= m & occl
     files = ["layers/shade.png", "draw/r3d/shade2d.npz"]
     step = p.begin_step(files)
     try:
-        r_px = 0.005 * S
-        min_a = (0.016 * S) ** 2
+        r_px = 0.0028 * S         # a thin limb keeps its shadow side (a wider opening erased it)
+        min_a = (0.011 * S) ** 2
         for rn, (sm, dm, rgb) in shade_parts.items():
             for mm, depth in ((sm, 1.0), (dm, 1.6)):
                 if not mm.any():
@@ -1255,11 +1325,12 @@ def do_cel_shade(ctx, who: str = "all"):
                 from .regions import clean_name
                 rc = clean_name(rn)
                 reg = p.region_mask(rc) if rc in p.state.get("regions", {}) else big
-                big = S2.clean_shape(big, r_px, min_a) & reg
+                big = S2.clean_shape(big, r_px if depth <= 1.0 else 0.5 * r_px,
+                                     min_a if depth <= 1.0 else 0.3 * min_a) & reg
                 if big.sum() < 6:
                     continue
                 col = _block_shadow(rgb) if rn in {t["region"] for t in tb if t.get("block")} else \
-                    _skin_shadow(rgb, depth) if rn in skin_regions else _cel_shadow(rgb, depth)
+                    _skin_shadow(rgb, depth, amb) if rn in skin_regions else _cel_shadow(rgb, depth, amb)
                 ops.append(Fill(mask_rle=mask_to_rle(big), color=tuple(int(c) for c in col), feather=0.6))
         ops += _hair_underlayer(p, mp, subjects)
         ops += _hair_bands(p, mp, subjects, lv)
@@ -1291,15 +1362,54 @@ def do_cel_shade(ctx, who: str = "all"):
     return rep
 
 
-def _cel_shadow(rgb, depth: float = 1.0) -> Tuple[int, int, int]:
-    """The cel shadow tone: the painter's shadow (hue-shifted, darker); on dark cloth (navy, black) a guaranteed
-    visible step: much darker and a little toward blue-violet, so the form reads on a dark uniform."""
+def _cel_shadow(rgb, depth: float = 1.0, amb: float = 285.0) -> Tuple[int, int, int]:
+    """The cel shadow tone of cloth (or anything not skin): darker, hue turned toward the scene's ambient hue
+    (blue-violet by day, deep blue at night, magenta-purple at sunset), a little more saturated; never grey. White
+    takes a clear tinted shade; navy and black keep a readable deep coloured step (not black)."""
     L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
-    if L >= 38.0:
-        return dc.shadow_of(rgb, depth)
-    from .draw_scene import _toward
-    L2 = max(3.0, L * (0.5 if depth <= 1.0 else 0.35))
-    return dc.lch_to_rgb(L2, C * 1.15 + 5.0, _toward(h, 285.0, 0.3) if C > 4 else 285.0)
+    dl = (6.0 + 0.14 * L) * depth
+    if L < 38.0:
+        dl = L * (0.27 if depth <= 1.0 else 0.42)
+    L2 = max(4.0, L - dl)
+    add = 18.0 * max(0.0, 1.0 - C / 40.0) * min(depth, 1.3)
+    C2 = C * (1.1 if C < 25.0 else 1.0) + add
+    if C < 6.0:
+        h2 = amb
+    elif 0 <= h < 120 or h > 345:
+        h2 = _toward(h, amb, 0.08 * depth)                    # warm cloth: toward red-purple, slowly
+    else:
+        h2 = _toward(h, amb, 0.3 * depth)
+    return dc.lch_to_rgb(L2, C2, h2)
+
+
+def _inflated_normals(nrm: np.ndarray, lab: np.ndarray, ks: List[int], w: float) -> np.ndarray:
+    """The normals with each part ``k`` of ``ks`` blended with its inflated silhouette: the shape seen as a pillow
+    (a blurred mask as a height field), its slope as the normal. ``w`` = the pillow's weight."""
+    out = nrm.copy()
+    H, W = lab.shape
+    for k in ks:
+        m = lab == k
+        if m.sum() < 30:
+            continue
+        ys, xs = np.nonzero(m)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        dist = cv2.distanceTransform(np.pad(m[y0:y1, x0:x1], 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        R = float(dist.max())
+        if R < 2:
+            continue
+        sig = max(1.0, 0.9 * R)
+        pad = int(2.5 * sig) + 2
+        Y0, Y1, X0, X1 = max(0, y0 - pad), min(H, y1 + pad), max(0, x0 - pad), min(W, x1 + pad)
+        mm = m[Y0:Y1, X0:X1]
+        hgt = cv2.GaussianBlur(mm.astype(np.float32), (0, 0), sig)
+        gy, gx = np.gradient(hgt)
+        g = 1.6 * sig
+        ni = np.stack([-gx * g, -gy * g, np.ones_like(gx)], -1)
+        ni /= np.maximum(np.linalg.norm(ni, axis=-1, keepdims=True), 1e-6)
+        sub = out[Y0:Y1, X0:X1]
+        b = sub[mm] + w * ni[mm]
+        sub[mm] = b / np.maximum(np.linalg.norm(b, axis=-1, keepdims=True), 1e-6)
+    return out
 
 
 def _part_smoothed(val: np.ndarray, lab: np.ndarray, ks: List[int], sig: float) -> np.ndarray:
@@ -1315,8 +1425,11 @@ def _part_smoothed(val: np.ndarray, lab: np.ndarray, ks: List[int], sig: float) 
         y0, y1 = max(0, ys.min() - pad), min(H, ys.max() + 1 + pad)
         x0, x1 = max(0, xs.min() - pad), min(W, xs.max() + 1 + pad)
         mm = m[y0:y1, x0:x1].astype(np.float32)
-        num = cv2.GaussianBlur(val[y0:y1, x0:x1].astype(np.float32) * mm, (0, 0), sig)
-        den = cv2.GaussianBlur(mm, (0, 0), sig)
+        # never wider than a third of the part's own half width: a thin limb keeps its lit and its shadow side
+        R = float(cv2.distanceTransform(np.pad(m[y0:y1, x0:x1], 1).astype(np.uint8), cv2.DIST_L2, 5).max())
+        sg = max(0.8, min(sig, 0.35 * R))
+        num = cv2.GaussianBlur(val[y0:y1, x0:x1].astype(np.float32) * mm, (0, 0), sg)
+        den = cv2.GaussianBlur(mm, (0, 0), sg)
         sub = out[y0:y1, x0:x1]
         sel = mm > 0
         sub[sel] = (num / np.maximum(den, 1e-4))[sel]
