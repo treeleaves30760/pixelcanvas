@@ -478,7 +478,7 @@ def _inner_rgb(p, pt: dict, cache: dict) -> Optional[Tuple[int, int, int]]:
         return None
     if float(rgb @ [0.299, 0.587, 0.114]) >= 72:
         return None
-    return tuple(int(round(v)) for v in rgb + (255 - rgb) * 0.24)
+    return tuple(int(round(v)) for v in rgb + (255 - rgb) * 0.16)
 
 
 def _ink_rgb(rgb, kind: str) -> Tuple[int, int, int]:
@@ -512,7 +512,7 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
         a = math.radians(light_deg)
         facing = no @ np.array([math.cos(a), -math.sin(a)])
         facing = ndi.gaussian_filter1d(facing, max(1.0, n / 10.0), mode="nearest")
-        f *= 1.0 - 0.28 * np.clip(facing, 0, 1) + 0.34 * np.clip(-facing, 0, 1)
+        f *= 1.0 - 0.22 * np.clip(facing, 0, 1) + 0.3 * np.clip(-facing, 0, 1)
     # curvature: radius against the line's width
     d1 = np.gradient(P, axis=0)
     d2 = np.gradient(d1, axis=0)
@@ -641,7 +641,7 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 # bigger forms take a heavier line (torso > leg > arm > neck > hand > foot)
                 ref = torso_rad.get(pt["subj"], 0.17) * 0.4
                 w *= float(np.clip((float(pt.get("rad", ref)) / max(ref, 1e-6)) ** 0.3, 0.72, 1.1))
-            pts_ = st["pts"] if block else _ease_corners(st["pts"], st["closed"], 0.004 * S / step)
+            pts_ = st["pts"] if block else _ease_corners(st["pts"], st["closed"], 0.0028 * S / step)
             out.append({"pts": pts_, "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
                         "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block),
                         "i0": st.get("i0"), "i1": st.get("i1"), "n": st.get("n")})
@@ -678,7 +678,8 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
             dense = S2._catmull(q, max(8, len(q) * 6))
             for run in S2.detail_strokes(dense, k, R, step, min_len * 0.7):
                 rgb_d = _strand_rgb(p, pt, rgb_cache) if pt["mat"] == "hair" else _inner_rgb(p, pt, rgb_cache)
-                out.append({"pts": run, "closed": False, "w": det.get("w", W_DET), "part": pt, "k": k,
+                # folds, seams and strands a step under the inner contours (no scratchy marks on the cloth)
+                out.append({"pts": run, "closed": False, "w": 0.85 * det.get("w", W_DET), "part": pt, "k": k,
                             "detail": True, "rgb": rgb_d})
     return out
 
