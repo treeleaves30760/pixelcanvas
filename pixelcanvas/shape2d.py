@@ -506,7 +506,13 @@ def outline_strokes(poly: np.ndarray, k: int, R: Raster, keep_fn, step: float, m
             if len(pts) * step < min_len:
                 continue
             closed = len(r) == n
-            out.append({"pts": pts, "cls": c, "closed": closed})
+            # how each end stops (line weight): "under" where the outline goes under another part (full width),
+            # "turn" where it goes on as a stroke of another class, "merge" where it fades into its own material
+            ends = []
+            for j in ((r[0] - 1) % n, (r[-1] + 1) % n):
+                ends.append("under" if inside[j] != k else ("turn" if cls[j] else "merge"))
+            out.append({"pts": pts, "cls": c, "closed": closed, "nrm": Nn[r], "ends": tuple(ends),
+                        "i0": int(r[0]), "i1": int(r[-1]), "n": n})
     return out
 
 

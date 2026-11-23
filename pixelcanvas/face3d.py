@@ -160,13 +160,19 @@ def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round
     # the lash mass: a filled dark shape above the line, thickest over the pupil's outer third, tapering to
     # both corners (it carries the eye at small sizes)
     t = np.linspace(0, 1, len(lash))
-    th = np.interp(t, [0, 0.25, 0.55, 0.78, 0.92, 1], [0.0, 0.1, 0.2, 0.24, 0.14, 0.0])
-    th = th * Hh * (0.75 if shape == "narrow" else 1.0)
+    th = np.interp(t, [0, 0.2, 0.5, 0.75, 0.9, 1], [0.02, 0.14, 0.27, 0.32, 0.18, 0.0])
+    th = th * Hh * (0.7 if shape == "narrow" else 1.0)
     top_edge = lash + np.stack([np.zeros(len(lash)), th], 1)
     out.append({"name": f"lashfill-{s}", "pts": np.vstack([lash, top_edge[::-1]]), "closed": True, "weight": 0.0,
                 "taper": "none", "kind": "lashfill", "fill": tuple(int(v) for v in lash_rgb)})
-    out.append({"name": f"lash-{s}", "pts": lash, "closed": False, "weight": 2.0, "taper": "both", "kind": "lash",
-                "rgb": lash_rgb, "wprof": [[0, 0.4], [0.3, 0.85], [0.72, 1.25], [1, 0.6]]})
+    out.append({"name": f"lash-{s}", "pts": lash, "closed": False, "weight": 2.2, "taper": "both", "kind": "lash",
+                "rgb": lash_rgb, "wprof": [[0, 0.35], [0.3, 0.9], [0.65, 1.3], [0.85, 1.15], [1, 0.5]]})
+    if shape != "narrow":
+        # lash flicks past the outer corner: two short tapered strokes sweeping out and up
+        for k_, (u0, v0, du, dv) in enumerate(((0.5, out_y + 0.12, 0.2, 0.2), (0.36, top * 0.9 + 0.1, 0.16, 0.24))):
+            out.append({"name": f"flick-{s}{k_}", "pts": _curve([P(u0, v0), P(u0 + 0.6 * du, v0 + 0.55 * dv),
+                                                                 P(u0 + du, v0 + dv)], 6),
+                        "closed": False, "weight": 1.0, "taper": "end", "kind": "lash", "rgb": lash_rgb})
     # the lower lash: a short thin hint at the outer side
     out.append({"name": f"lower-{s}", "pts": _curve([P(0.5, out_y - 0.17), P(0.28, -0.84 * lo - 0.02),
                                                       P(0.0, -lo - 0.02)]),
@@ -202,6 +208,8 @@ def features(expression: str, iris_rgb=(70, 110, 190), lash_rgb=(40, 28, 34), ga
             st = "happy"
         # brows: a tapered stroke, fuller at the inner end
         bi, bo = _BROW.get(e, (0.0, 0.04))
+        if e == "smug" and s == "r":
+            bi, bo = 0.12, 0.34                            # one brow cocked: the smug look reads at a glance
         inner_u = -0.42 if e not in ("crying", "angry", "shout") else -0.5
         brow = _curve([P(inner_u, 1.0 + bi), P(0.05, 1.16 + 0.5 * (bi + bo)), P(0.58, 0.96 + bo)])
         out.append({"name": f"brow-{s}", "pts": brow, "closed": False, "weight": 1.5, "taper": "both",
@@ -209,18 +217,18 @@ def features(expression: str, iris_rgb=(70, 110, 190), lash_rgb=(40, 28, 34), ga
         if st == "happy":
             # a closed laughing eye: an arch
             arc = _curve([P(-0.5, -0.12), P(-0.05, 0.36), P(0.5, -0.06)])
-            out.append({"name": f"eye-{s}", "pts": arc, "closed": False, "weight": 2.1, "taper": "both",
-                        "kind": "lash", "rgb": lash_rgb, "wprof": [[0, 0.5], [0.5, 1.1], [1, 0.8]]})
+            out.append({"name": f"eye-{s}", "pts": arc, "closed": False, "weight": 3.0, "taper": "both",
+                        "kind": "lash", "rgb": lash_rgb, "wprof": [[0, 0.4], [0.45, 1.15], [0.8, 1.05], [1, 0.7]]})
             # two small lash flicks at the outer end
             for k_, (a_, b_) in enumerate(((0.44, 0.0), (0.36, 0.1))):
                 out.append({"name": f"flick-{s}{k_}", "pts": _curve([P(a_, b_), P(a_ + 0.16, b_ + 0.08)], 4),
-                            "closed": False, "weight": 0.9, "taper": "end", "kind": "lash", "rgb": lash_rgb})
+                            "closed": False, "weight": 1.2, "taper": "end", "kind": "lash", "rgb": lash_rgb})
             continue
         if st == "closed":
             # a closed calm eye: the lash curve bowed down, with a short flick
             arc = _curve([P(-0.5, 0.02), P(0.0, -0.22), P(0.52, -0.02)])
-            out.append({"name": f"eye-{s}", "pts": arc, "closed": False, "weight": 2.1, "taper": "both",
-                        "kind": "lash", "rgb": lash_rgb, "wprof": [[0, 0.5], [0.6, 1.1], [1, 0.9]]})
+            out.append({"name": f"eye-{s}", "pts": arc, "closed": False, "weight": 2.8, "taper": "both",
+                        "kind": "lash", "rgb": lash_rgb, "wprof": [[0, 0.4], [0.6, 1.15], [1, 0.85]]})
             out.append({"name": f"flick-{s}", "pts": _curve([P(0.48, -0.04), P(0.64, -0.18)], 4), "closed": False,
                         "weight": 1.1, "taper": "end", "kind": "lash", "rgb": lash_rgb})
             continue
@@ -228,7 +236,8 @@ def features(expression: str, iris_rgb=(70, 110, 190), lash_rgb=(40, 28, 34), ga
             # squeezed shut: a ">" for her right eye, "<" for her left, the point toward the nose
             vee = np.array([P(0.48, 0.34), P(-0.38, -0.02), P(0.48, -0.3)])
             out.append({"name": f"eye-{s}", "pts": _curve(vee[:2], 6).tolist() + _curve(vee[1:], 6)[1:].tolist(),
-                        "closed": False, "weight": 2.2, "taper": "both", "kind": "lash", "rgb": lash_rgb})
+                        "closed": False, "weight": 2.8, "taper": "both", "kind": "lash", "rgb": lash_rgb,
+                        "wprof": [[0, 0.5], [0.5, 1.2], [1, 0.5]]})
             if e == "crying":
                 # tears: a stream from the eye down the cheek, and drops thrown off sideways
                 tear = np.vstack([_curve([P(0.0, -0.3), P(0.1, -0.75), P(0.04, -1.25), P(0.14, -1.7)]),
@@ -329,7 +338,10 @@ def _mouth(out: List[dict], e: str) -> None:
         return
     if e == "smug":
         # a one-sided smirk: up at the picture's right corner
-        line([[-0.06, my + 0.002], [-0.01, my - 0.008], [0.03, my - 0.002], [0.065, my + 0.022]])
+        line([[-0.055, my - 0.002], [-0.01, my - 0.01], [0.035, my - 0.002], [0.07, my + 0.03]], 1.1)
+        out.append({"name": "mouth-dimple", "pts": _curve([[0.066, my + 0.042], [0.078, my + 0.026],
+                                                           [0.074, my + 0.012]], 6),
+                    "closed": False, "weight": 0.7, "taper": "both", "kind": "mouth"})
         return
     if e == "embarrassed":
         xs = np.linspace(-0.045, 0.045, 7)
