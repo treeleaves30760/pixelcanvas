@@ -861,6 +861,31 @@ def _squeeze_far_side(specs: List[dict], side: float) -> List[dict]:
     return out
 
 
+def _brows_below_fringe(specs: List[dict], rig, cam, frame, R, hk: int) -> List[dict]:
+    """A brow that carries the expression (angry, worried ...) and lies mostly under the bangs is lowered onto the
+    skin above the eye, a little at a time, as anime moves a brow out from under a fringe: drawn over dark hair it
+    would not show. The lash line stays clear of it."""
+    out = []
+    for sp in specs:
+        if sp["kind"] != "brow" or not sp.get("over_bangs") or not sp["name"].startswith("brow-"):
+            out.append(sp)
+            continue
+        best = sp
+        on = float(np.mean(R.at(sp["px"]) == hk))
+        low = float(np.asarray(sp["pts"])[:, 1].min()) - FC.EYE_C[1]
+        room = max(0.0, low - 0.11)                      # head units between the brow's lowest point and the lash top
+        for d in (0.015, 0.03, 0.045, 0.06):
+            if on >= 0.6 or d > room:
+                break
+            q = dict(sp, pts=np.asarray(sp["pts"], float) - np.array([0.0, d]))
+            q = FC.project(rig, cam, [q], frame=frame)[0]
+            o2 = float(np.mean(R.at(q["px"]) == hk))
+            if o2 > on + 0.05:
+                best, on = q, o2
+        out.append(best)
+    return out
+
+
 def _look_gaze(el: dict, rig, cam) -> Tuple[float, float]:
     """The eyes finish the look the head does not: the pose's ``--look`` target in the head's frame -> a gaze
     (head units, as ``face --gaze``). The head is cheated toward the viewer (pose3d.FACE_AWAY), so a look to the
@@ -924,6 +949,7 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
                         marks=fc.get("marks") or (), detail=detail, key=_key_side(p, rig, cam))
     frame = FC.cheat_frame(rig, cam)
     specs = FC.project(rig, cam, _squeeze_far_side(feats, side), frame=frame)
+    specs = _brows_below_fringe(specs, rig, cam, frame, sc["R"], heads[0])
     if abs(side) > PROFILE_SIDE and float(rig.Hd[:, 2] @ (cam.C - hc)) > -0.2 * float(np.linalg.norm(cam.C - hc)):
         specs = _profile_face(rig, cam, specs, fc.get("expression", "neutral"), side, hp, iris, lash, shape, brow)
     cut = None

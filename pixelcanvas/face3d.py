@@ -441,9 +441,11 @@ def _mouth_shapes(out: List[dict], e: str, detail: int = 1) -> None:
                           _curve([[0.1, my - 0.004], [0.085, my - 0.075], [0.0, my - 0.13], [-0.085, my - 0.075],
                                   [-0.1, my - 0.004]])])
     elif e == "panicked":
+        # a wobbling frown: the upper lip arches up in a quiver, the corners pulled down
         xs = np.linspace(-0.085, 0.085, 11)
-        top = np.stack([xs, my + 0.01 + 0.014 * (np.arange(11) % 2)], 1)
-        loop = np.vstack([top, _curve([[0.085, my + 0.01], [0.04, my - 0.08], [-0.04, my - 0.08], [-0.085, my + 0.01]])])
+        top = np.stack([xs, my - 0.01 + 0.04 * (1 - (xs / 0.085) ** 2) + 0.009 * (np.arange(11) % 2)], 1)
+        loop = np.vstack([top, _curve([[0.085, my - 0.01], [0.04, my - 0.055], [-0.04, my - 0.055],
+                                       [-0.085, my - 0.01]])])
     else:   # crying: a wide wailing mouth
         loop = np.vstack([_curve([[-0.1, my + 0.02], [0.0, my + 0.005], [0.1, my + 0.02]]),
                           _curve([[0.1, my + 0.02], [0.06, my - 0.1], [-0.06, my - 0.1], [-0.1, my + 0.02]])])
