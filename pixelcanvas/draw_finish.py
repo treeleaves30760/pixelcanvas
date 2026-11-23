@@ -284,7 +284,10 @@ def clean(p, img: np.ndarray, protect: np.ndarray, amount: float) -> Tuple[np.nd
     sig = max(2.0, 0.006 * S)
     out = img.copy()
     n = 0
-    regs = [r for r in p.state.get("regions", {}) if not is_text(r) and not r.startswith(("eye", "iris", "pupil"))]
+    # a scene kit's surfaces are painted clean already: smoothing them smears their detail (flowers, windows,
+    # chalk) into a filter-like blur
+    regs = [r for r, v in p.state.get("regions", {}).items() if not is_text(r) and
+            not r.startswith(("eye", "iris", "pupil")) and (v or {}).get("how") != "scene"]
     for r in regs:
         try:
             m = p.region_mask(r) & ~protect
@@ -417,7 +420,8 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
     if not fmask.any():
         return img, 0.0
     zf = float(np.median(fm["z"][fmask]))
-    sig_max = max(1.0, amount * 0.006 * S)
+    # modest and depth-graded: shapes stay readable (depth comes mostly from the air: background_air)
+    sig_max = max(0.6, amount * 0.0012 * S)
     lw = dc.disk(max(1.5, 0.006 * S))
     figs_d = {k_: cv2.dilate(m.astype(np.uint8), lw) > 0 for k_, m in fm["figs"].items()}
     anyfig = np.zeros_like(fmask)
@@ -448,14 +452,32 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
         if k_ == focus or not m.any():
             continue
         zk = float(np.median(fm["z"][fm["figs"][k_]]))
-        sk = float(sig_of(np.array(zk)))
+        sk = 0.6 * float(sig_of(np.array(zk)))      # a figure stays readable: softened, never smeared
         if sk < 0.6:
             base = np.where(m[..., None], img, base)
             continue
         c, a = _pm_blur(img, m, sk)
         base = base * (1 - a[..., None]) + c * a[..., None]
+    base = background_air(base, ~figs_d[focus], zb, zf, amount)
     base = paste_figure(base, img, fmask, fm.get("line_a"), S)
     return base, float((sb > 0.5).mean())
+
+
+def background_air(img: np.ndarray, bg: np.ndarray, zb: np.ndarray, zf: float, amount: float) -> np.ndarray:
+    """Depth by value and colour, not by blur: behind the focus the background's value range is compressed toward
+    its own mean and its saturation lowered, more the farther (up to about a sixth), so the figure keeps the
+    strongest contrast and colour in the picture."""
+    if not bg.any():
+        return img
+    w = np.clip((zb - zf) / np.maximum(zb, 1e-3) / 0.7, 0.0, 1.0) * bg
+    w = 0.35 + 0.65 * w
+    w = w * bg * float(np.clip(amount / 0.6, 0.0, 1.5))
+    lab = _lab(np.clip(img, 0, 1))
+    Lm = float(np.median(lab[..., 0][bg]))
+    k = cv2.GaussianBlur((0.16 * w).astype(np.float32), (0, 0), 3.0)[..., None]   # a smooth weight: no seams
+    lab[..., 0] = lab[..., 0] + (Lm - lab[..., 0]) * k[..., 0]
+    lab[..., 1:] = lab[..., 1:] * (1 - 0.8 * k)
+    return np.clip(_rgb(lab), 0, 1)
 
 
 def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Optional[np.ndarray], S: float):
@@ -574,7 +596,7 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         wacc = np.zeros((H, W), np.float32)
         bf = bg.astype(np.float32)
         for k in range(n):
-            sc = 1.0 + 0.06 * amount * k / (n - 1)
+            sc = 1.0 + 0.025 * amount * k / (n - 1)
             M = np.float32([[sc, 0, (1 - sc) * c[0]], [0, sc, (1 - sc) * c[1]]])
             Mi = cv2.invertAffineTransform(M)
             acc += cv2.warpAffine(img * bf[..., None], Mi, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
@@ -596,7 +618,7 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         mode = "toward the viewer: radial zoom blur of the background, radial speed lines at the edges"
     else:
         d = np.asarray(d, float)
-        L = max(5, int(amount * 0.08 * S))
+        L = max(3, int(amount * 0.03 * S))
         from_k = np.zeros((2 * L + 1, 2 * L + 1), np.float32)
         for t in np.linspace(-L, L, 4 * L + 1):
             from_k[int(round(L + d[1] * t)), int(round(L + d[0] * t))] = 1.0
@@ -610,14 +632,24 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         # thin lines trailing behind the figure, clear of its silhouette
         back = -d
         y0, y1 = ys.min(), ys.max()
+        x0, x1 = xs.min(), xs.max()
         gap = 0.02 * S
-        for yy in np.linspace(y0 + 0.2 * (y1 - y0), y1 - 0.15 * (y1 - y0), 4) + rng.uniform(-0.03, 0.03, 4) * S:
-            yy = int(np.clip(yy, 0, H - 1))
-            row = np.nonzero(fmask[yy])[0]
-            if len(row) == 0:
-                continue
-            x_edge = row.min() if back[0] < 0 else row.max()
-            st = np.array([x_edge, yy], float) + back * gap
+        vertical = abs(back[1]) > abs(back[0])
+        a0, a1 = (x0, x1) if vertical else (y0, y1)
+        for t_ in np.linspace(a0 + 0.2 * (a1 - a0), a1 - 0.15 * (a1 - a0), 4) + rng.uniform(-0.03, 0.03, 4) * S:
+            if vertical:                     # up or down: lines trail from the figure's lower (upper) edge
+                xx = int(np.clip(t_, 0, W - 1))
+                col = np.nonzero(fmask[:, xx])[0]
+                if len(col) == 0:
+                    continue
+                st = np.array([xx, col.max() if back[1] > 0 else col.min()], float) + back * gap
+            else:
+                yy = int(np.clip(t_, 0, H - 1))
+                row = np.nonzero(fmask[yy])[0]
+                if len(row) == 0:
+                    continue
+                x_edge = row.min() if back[0] < 0 else row.max()
+                st = np.array([x_edge, yy], float) + back * gap
             ln = rng.uniform(0.2, 0.32) * S * (0.5 + amount)
             _wedge(lines, st + back * ln, st, max(1.2, rng.uniform(0.0025, 0.004) * S))
         mode = "sideways: background blurred along the motion, speed lines trailing behind"

@@ -87,20 +87,30 @@ class Camera:
     placed by shifting the lens and verticals stay vertical. ``fov`` spans the picture's longer side."""
 
     def __init__(self, W: int, H: int, horizon: float = 450.0, eye: float = 1.5, fov: float = 50.0,
-                 tilt: float = 0.0):
+                 tilt: float = 0.0, x: float = 0.0, z: float = 0.0):
         self.W, self.H = int(W), int(H)
         self.horizon, self.eye, self.fov, self.tilt = float(horizon), float(eye), float(fov), float(tilt)
+        self.x, self.z = float(x), float(z)            # where the camera stands on the ground (a framed shot)
+        self.placer: Optional["Camera"] = None         # a framed camera: the camera --at picture points refer to
         self.f = (max(W, H) / 2.0) / math.tan(math.radians(fov) / 2.0)
         t = math.radians(tilt)
         self.right = np.array([1.0, 0.0, 0.0])
         self.fwd = np.array([0.0, math.sin(t), math.cos(t)])
         self.up = np.array([0.0, math.cos(t), -math.sin(t)])
-        self.C = np.array([0.0, self.eye, 0.0])
+        self.C = np.array([self.x, self.eye, self.z])
         self.cx = W / 2.0
         self.cy = self.horizon * H / 1000.0 - self.f * math.tan(t)
 
     def resized(self, W: int, H: int) -> "Camera":
-        return Camera(W, H, self.horizon, self.eye, self.fov, self.tilt)
+        c = Camera(W, H, self.horizon, self.eye, self.fov, self.tilt, self.x, self.z)
+        if self.placer is not None:
+            c.placer = self.placer.resized(W, H)
+        return c
+
+    def place_cam(self) -> "Camera":
+        """The camera picture points given with --at (and x,y targets) are read in: the layout camera of a framed
+        shot, else this one."""
+        return self.placer if self.placer is not None else self
 
     def to_cam(self, P) -> np.ndarray:
         Q = np.asarray(P, float).reshape(-1, 3) - self.C
@@ -1774,6 +1784,7 @@ def solve_figure(spec: dict, cam: Camera, blocks: Dict[str, Block], others: Dict
     if not fit:
         return _solve_figure(spec, cam, blocks, others)
     x0, y0, x1, y1 = [float(v) for v in fit]
+    pc = cam.place_cam()
     s2 = {k: v for k, v in spec.items() if k != "fit"}
     s2["at"] = [(x0 + x1) / 2, y1]
     s2["on"] = None
@@ -1781,12 +1792,12 @@ def solve_figure(spec: dict, cam: Camera, blocks: Dict[str, Block], others: Dict
     res = None
     for _ in range(6):
         res = _solve_figure(s2, cam, blocks, others)
-        bx = figure_extent(res, cam)
+        bx = figure_extent(res, pc)
         h, w = max(bx[3] - bx[1], 1.0), max(bx[2] - bx[0], 1.0)
         s2["height"] = float(np.clip(s2["height"] * min((y1 - y0) / h, (x1 - x0) / w), 0.3, 4.0))
         s2["at"] = [s2["at"][0] + (x0 + x1) / 2 - (bx[0] + bx[2]) / 2, s2["at"][1] + y1 - bx[3]]
-        if cam.ground_point(s2["at"][0], s2["at"][1]) is None:
-            s2["at"][1] = cam.horizon + 5
+        if pc.ground_point(s2["at"][0], s2["at"][1]) is None:
+            s2["at"][1] = pc.horizon + 5
     res = _solve_figure(s2, cam, blocks, others)
     res["fit"] = {"height": s2["height"], "at": [round(v, 1) for v in s2["at"]]}
     return res
@@ -1806,7 +1817,10 @@ def figure_extent(res: dict, cam: Camera) -> Tuple[float, float, float, float]:
 
 
 def frame_lines(res: dict, cam: Camera) -> List[str]:
-    """Parts the picture's frame cuts, one line, with an --at that brings the figure in."""
+    """Parts the picture's frame cuts, one line, with an --at that brings the figure in (none in a framed shot: the
+    frame cuts what the shot leaves out on purpose)."""
+    if cam.placer is not None:
+        return []
     J = res["J"]
     names = ["head-top", "hand-r", "hand-l", "foot-r", "foot-l", "heel-r", "heel-l", "elbow-r", "elbow-l", "knee-r",
              "knee-l"]
@@ -1832,6 +1846,128 @@ def frame_lines(res: dict, cam: Camera) -> List[str]:
         side.append("bottom")
     return [f"the frame cuts {', '.join(sorted(set(k.split('-')[0] for k in cut)))} at the {'/'.join(side)}: "
             f"{sug}, or --fit x0,y0,x1,y1"]
+
+
+# ============================================================================================ framing
+
+# shot -> (where the frame's bottom edge cuts the body, head room, bottom margin, nearest camera distance in metres)
+# the cut is a point on the body: (joint a, joint b, t) = a + t (b - a); None = the whole figure (feet in the frame)
+SHOTS = {
+    "full": (None, 0.05, 0.04, 2.6),
+    "knee": (("hip", "knee", 1.05), 0.06, 0.0, 2.2),
+    "cowboy": (("hip", "knee", 0.55), 0.06, 0.0, 2.0),
+    "medium": (("pelvis", "spine", 0.0), 0.07, 0.0, 1.7),
+    "bust": (("chest", "spine", 0.45), 0.08, 0.0, 1.5),
+    "closeup": (("neck", "chest", 0.55), 0.07, 0.0, 1.3),
+}
+SHOT_ALIAS = {"long": "full", "full-body": "full", "fullbody": "full", "wide": "full", "american": "cowboy",
+              "thigh": "cowboy", "thighs": "cowboy", "three-quarter": "knee", "knees": "knee", "mid": "medium",
+              "waist": "medium", "half": "medium", "upper-body": "medium", "upperbody": "medium", "chest": "bust",
+              "portrait": "bust", "medium-closeup": "bust", "close-up": "closeup", "close": "closeup",
+              "face": "closeup", "head": "closeup"}
+
+
+def shot_key(word: str) -> Optional[str]:
+    w = str(word or "").strip().lower()
+    w = SHOT_ALIAS.get(w, w)
+    return w if w in SHOTS else None
+
+
+def _cut_points(J, shot: str) -> List[np.ndarray]:
+    cut = SHOTS[shot][0]
+    if cut is None:
+        return []
+    a, b, t = cut
+    out = []
+    for s in ("r", "l") if a in ("hip", "knee") else ("",):
+        ka = f"{a}-{s}" if s else a
+        kb = f"{b}-{s}" if s and b in ("hip", "knee") else b
+        out.append(J[ka] + t * (J[kb] - J[ka]))
+    return out
+
+
+def _frame_points(res: dict, shot: str) -> Tuple[np.ndarray, List[np.ndarray]]:
+    """The points a shot keeps in the picture (joints above the cut, the head with its hair, the hands) and the cut
+    points (the frame's bottom edge)."""
+    J = res["J"]
+    cuts = _cut_points(J, shot)
+    ylim = min(float(c[1]) for c in cuts) - 0.02 if cuts else -1e9
+    up = np.array([0.0, 1.0, 0.0])
+    hd = J["head"]
+    r = 0.6 * float(np.linalg.norm(J["head-top"] - J["chin"]))       # the head's half width with its hair
+    pts = [J["head-top"] + up * 0.05, hd + np.array([r, 0, 0]), hd - np.array([r, 0, 0])]
+    for k, v in J.items():
+        if k.startswith("spine") or k in ("head-top",):
+            continue
+        if shot in ("bust", "closeup") and k.startswith(("elbow", "wrist", "hand")):
+            continue                               # a near shot frames the face: a raised hand may leave it
+        if float(v[1]) >= ylim:
+            pts.append(v)
+    sh = [J["shoulder-r"], J["shoulder-l"]]
+    for v in sh:                                   # the shoulders' flesh
+        if float(v[1]) >= ylim:
+            d = v - J["neck"]
+            d[1] = 0
+            n = float(np.linalg.norm(d))
+            if n > 1e-6:
+                pts.append(v + d / n * 0.07)
+    return np.array(pts), cuts
+
+
+def frame_camera(base: Camera, solved: List[dict], shot: str) -> Tuple[Camera, List[str]]:
+    """The camera of a framed shot: it keeps the base camera's eye height and tilt, walks over the ground to the
+    figures (x, z), shifts the lens (the horizon) and, nearer than the shot's nearest distance, narrows the lens, so
+    the figures fill the picture from the head to the shot's cut (feet, knees, thighs, waist, chest, shoulders)."""
+    if not solved:
+        return base, []
+    _, mt, mb, dmin = SHOTS[shot]
+    W, H = base.W, base.H
+    ms = 0.05
+    tw, ty0, ty1 = 1000.0 * (1 - 2 * ms), 1000.0 * mt, 1000.0 * (1 - mb)
+    th = ty1 - ty0
+    x, z, hz, fov = base.x, base.z, base.horizon, base.fov
+    pts_all, cuts_all = [], []
+    for res in solved:
+        P, c = _frame_points(res, shot)
+        pts_all.append(P)
+        cuts_all += c
+    P = np.concatenate(pts_all, 0)
+    Cp = np.array(cuts_all) if cuts_all else None
+    cam = base
+    for _ in range(40):
+        cam = Camera(W, H, hz, base.eye, fov, base.tilt, x, z)
+        U = cam.project_units(P)
+        q = cam.to_cam(P)[:, 2]
+        top, left, right = float(U[:, 1].min()), float(U[:, 0].min()), float(U[:, 0].max())
+        bottom = float(cam.project_units(Cp)[:, 1].max()) if Cp is not None else float(U[:, 1].max())
+        h, w = max(bottom - top, 1.0), max(right - left, 1.0)
+        sc = max(h / th, w / tw)
+        zc = float(np.median(q))
+        # nearer or farther along the view; nearer than the shot's nearest distance (or back past where the
+        # camera stood) the lens narrows (widens) instead
+        sc = sc ** 0.8
+        want = zc * sc
+        d_new = float(np.clip(want, dmin, zc + (z - min(base.z, 0.0))))
+        z += zc - d_new
+        k = want / max(d_new, 1e-6)
+        fov = float(np.clip(2 * math.degrees(math.atan(math.tan(math.radians(fov) / 2) * k)), 6.0, 110.0))
+        # across: centre the figures
+        x += ((left + right) / 2 - 500.0) / 1000.0 * W / cam.f * zc
+        # up and down: the lens shift (horizon); the whole figure keeps its feet on the bottom margin, a cut shot
+        # its head room
+        if Cp is None:
+            hz += 0.8 * (ty1 - bottom)
+        elif w / tw > h / th * 1.02:
+            hz += 0.8 * (ty0 - top)
+        else:
+            hz += 0.8 * ((ty0 - top) + (ty1 - bottom)) / 2
+    cam = Camera(W, H, hz, base.eye, fov, base.tilt, x, z)
+    cam.placer = base
+    U = cam.project_units(P)
+    cut = f", cut at {cam.project_units(Cp)[:, 1].max():.0f}" if Cp is not None else ""
+    lines = [f"framed {shot}: the camera walks to x {x:.2f} m, z {z:.2f} m (eye {base.eye:g} m), fov {fov:.0f}, "
+             f"horizon {hz:.0f}; the figures from {U[:, 1].min():.0f}{cut}"]
+    return cam, lines
 
 
 def _solve_figure(spec: dict, cam: Camera, blocks: Dict[str, Block], others: Dict[str, dict]) -> dict:
@@ -2054,10 +2190,17 @@ def _place(spec, pk, pre, E, reach, cam, blocks, others) -> dict:
     if stand_blk is not None:
         tc = stand_blk.top_centre()
         if at is not None:
-            g = cam.ground_point(at[0], at[1], tc[1])
+            g = cam.place_cam().ground_point(at[0], at[1], tc[1])
             if g is None:
                 raise UsageError(f"--at {at[0]:g},{at[1]:g} is above the top of {on} as seen from the camera; give "
                                  f"a point lower in the picture", f"pixelcanvas pose girl --on {on}")
+            if not stand_blk.contains(g[0], g[2]) and stand_blk.kind not in ("cylinder", "railing") and                     stand_blk.kind not in POST_KINDS:
+                # the point seen beside the block: the nearest point of its top (you said --on it)
+                w_, d_, _ = stand_blk.size
+                q = stand_blk.local([g[0], 0.0, g[2]])
+                q = [float(np.clip(q[0], -w_ / 2 + 0.25, w_ / 2 - 0.25)), 0.0, float(np.clip(q[2], 0.15, d_ - 0.1))]
+                c = stand_blk.world(q)
+                g = np.array([c[0], stand_blk.top_at(c[0], c[2]), c[2]])
             target = g
             sup_y = stand_blk.top_at(g[0], g[2])
         else:
@@ -2065,10 +2208,11 @@ def _place(spec, pk, pre, E, reach, cam, blocks, others) -> dict:
     else:
         if at is None:
             at = [500.0, 950.0]
-        g = cam.ground_point(at[0], at[1], 0.0)
+        pc = cam.place_cam()
+        g = pc.ground_point(at[0], at[1], 0.0)
         if g is None:
             raise UsageError(f"--at {at[0]:g},{at[1]:g} is not on the ground: it must be below the horizon "
-                             f"(y > {cam.horizon:.0f})", f"pixelcanvas pose girl --at 500,{min(990, cam.horizon + 300):.0f}")
+                             f"(y > {pc.horizon:.0f})", f"pixelcanvas pose girl --at 500,{min(990, pc.horizon + 300):.0f}")
         target = g
     rest = pre["rest"]
     lift = float(spec.get("lift") if spec.get("lift") is not None else pre.get("lift", 0.0))
@@ -2261,8 +2405,9 @@ def _target_point(limb_name, tgt, J, cam: Camera, blocks, others):
     s = limb_name.split("-")[1]
     root = J[f"shoulder-{s}"] if limb_name.startswith(("hand", "arm")) else J[f"hip-{s}"]
     if isinstance(tgt, (list, tuple)) and len(tgt) == 2:
-        depth = float(cam.to_cam(root)[0, 2])
-        return cam.point_at_depth(tgt[0], tgt[1], depth), f"{tgt[0]:g},{tgt[1]:g}"
+        pc = cam.place_cam()
+        depth = float(pc.to_cam(root)[0, 2])
+        return pc.point_at_depth(tgt[0], tgt[1], depth), f"{tgt[0]:g},{tgt[1]:g}"
     name = str(tgt)
     if name in blocks:
         b = blocks[name]

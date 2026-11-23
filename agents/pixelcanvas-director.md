@@ -37,7 +37,7 @@ key: <direction, colour>  fill: <colour>
 `steps.txt`, one command per line (no `pixelcanvas` prefix needed), the camera first:
 
 ```
-camera --horizon 430 --eye-height 1.1 --fov 55
+camera --horizon 430 --eye-height 1.1 --fov 55 --frame girl,boy:full
 scene corridor --time day --wall "#e6dcc4" --trim "#7a4e30" --floor "#b07a4a" --lamps 4
 figure girl --pose run --at 360,820 --heads 6.5 --yaw 20 --twist 15 --look camera --hand-shape-r fist --wear "blouse:white,skirt:navy:pleated,thigh-highs:black,shoes:brown" --hair "twintails,blunt,pink,ribbon,bows:black" --face "smile,blue"
 figure boy --pose walk --at 680,790 --heads 6.5 --yaw -20 --look left --wear "shirt:white,shorts:#1f2a4a,socks:#1f2a4a,shoes:brown" --hair "short,side,#1a1820" --face "grin,brown,left"
@@ -49,6 +49,11 @@ rooftop stairs park track studio sky; `--time day|sunset|night`; colours `--wall
 figures. Add a `block` only for what a figure touches or stands behind (a bench, a ledge, stairs, a railing):
 `block bench box --size 1.8,0.45,0.45 --at 520,860`. With horizon 430 and eye height 1.1 m a figure standing at
 y 800-830 is about half the canvas tall; lower on the canvas is nearer and bigger.
+`--frame <who>:<shot>` on the camera line fills the picture with those figures at that crop: `full` (head to
+feet), `knee`, `cowboy` (to mid-thigh), `medium` (to the waist), `bust` (to the chest), `closeup` (head and
+shoulders); `girl,boy:full` frames two. The camera walks to them after every pose, so `--at` only sets where they
+stand relative to each other and the place; the scene is painted again from the framed camera at `render`. A kit's
+own surfaces take `--on`: `scene rooftop --ledge 0.95 --fence none` then `figure girl --pose sit-ledge --on ledge`.
 
 `figure` options: `--pose <preset>` (`pose list` groups them: stand / arms, move, air, sit, low / lying, lean,
 fight); modifiers `--lean --twist --bend <deg>`, `--look camera|left|right|up|down|back|at:x,y`, `--energy 0..1`,

@@ -268,7 +268,8 @@ pixelcanvas new pic --size 1000x1200 --request "a chibi fox mage holding a staff
 2. **sketch** - people in a scene: set the camera, pose each figure in 3D, add the blocks they touch. The tool does
    the perspective, foreshortening and overlap; you give intent:
    `pixelcanvas camera --horizon 760 --eye-height 0.7` (low angle; the report says how tall a person is at each
-   ground y) · `pixelcanvas block wall box --at 780,870 --size 3.5,0.4,1.0` (also `stairs --steps 6`,
+   ground y) · `pixelcanvas camera --frame girl:cowboy` fills the picture with her at that crop (full, knee, cowboy,
+   medium, bust, closeup; `girl,boy:full` for two), resolved again after every pose · `pixelcanvas block wall box --at 780,870 --size 3.5,0.4,1.0` (also `stairs --steps 6`,
    `cylinder` for a pole or tree, `plane`, `railing`; sizes in metres) ·
    `pixelcanvas pose girl --preset run --at 330,990 --yaw 65` (`--at` = where she touches the ground; yaw 0 faces
    you, 90 faces right; `pixelcanvas pose list` shows run, sprint, jump, leap, sit-ledge, sit-stairs, kneel,
