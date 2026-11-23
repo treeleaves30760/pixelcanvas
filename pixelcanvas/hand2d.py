@@ -7,8 +7,10 @@ is read off that buffer the way an illustrator draws a hand:
 
 - the silhouette: the outline of everything, closed and smoothed (fingers closer than a pixel or two on the canvas
   merge, so a small hand reads as a mitten with a thumb and an index finger);
-- one to four inner lines: where a finger lies over the palm or another finger (depth edges: the curled fingers of
-  a fist, the thumb across them) and the separations between neighbouring fingers.
+- inner lines by priority, as many as the hand's size on the canvas carries (one on a mitten-sized hand, two on a
+  full-shot hand, four on a close one): the thumb's own edge first (what tells a hand from a mitten), then for a
+  curled hand the knuckle arc, then the separations between fingers. Fingers closer than about two lines' width
+  are closed into one shape with a thin separation line (no slit filled with ink).
 
 The part returned is a flat shape2d blob (``flat3`` outline, ``details`` lines) lying in that plane, so it
 foreshortens exactly as the posed hand does, front or back, left or right. A hand gripping a prop is two parts:
@@ -28,16 +30,17 @@ from .shape2d import unit
 
 # finger curls (degrees at the three joints, index .. pinky), spread (degrees toward the thumb, index .. pinky),
 # thumb (two segment directions in (u, t, n): along the fingers, toward the thumb side, out of the palm)
-_FIST_THUMB = ((0.55, 0.2, 0.8), (0.25, -0.8, 0.55))
+_FIST_THUMB = ((0.7, 0.05, 0.7), (0.26, -0.94, 0.21))
 SHAPES: Dict[str, dict] = {
-    "relaxed": {"curl": [(14, 22, 12), (22, 28, 14), (28, 32, 16), (34, 36, 18)], "spread": (8, 0, -3, -7),
+    # relaxed: a gentle curl that grows from the index to the little finger (never a hook: a claw)
+    "relaxed": {"curl": [(8, 12, 6), (12, 16, 8), (16, 20, 10), (21, 24, 12)], "spread": (7, 0, -3, -6),
                 "thumb": ((0.8, 0.48, 0.35), (0.92, 0.08, 0.38))},       # along the index, a little forward
     "open": {"curl": [(4, 6, 4), (3, 5, 3), (4, 6, 4), (6, 8, 5)], "spread": (10, 2, -5, -12), "thumb": ((0.5, 0.85, 0.08), (0.7, 0.7, 0.0))},
     "spread": {"curl": [(2, 3, 2)] * 4, "spread": (18, 4, -9, -24), "thumb": ((0.3, 0.95, 0.0), (0.5, 0.86, 0.0))},
     "flat": {"curl": [(0, 2, 1)] * 4, "spread": (3, 0, -1, -3), "thumb": ((0.72, 0.62, 0.0), (0.92, 0.38, 0.0))},
     "reach": {"curl": [(10, 14, 8), (12, 16, 9), (15, 18, 10), (18, 22, 12)], "spread": (11, 2, -5, -12),
               "thumb": ((0.5, 0.78, 0.3), (0.75, 0.5, 0.25))},
-    "fist": {"curl": [(92, 100, 70)] * 4, "spread": (2, 0, -1, -3), "thumb": _FIST_THUMB},
+    "fist": {"curl": [(92, 100, 70)] * 4, "spread": (2, 0, -1, -3), "thumb": _FIST_THUMB, "tlen": (0.32, 0.22)},
     "point": {"curl": [(0, 3, 2), (92, 100, 70), (92, 100, 70), (92, 100, 70)], "spread": (3, 0, -1, -3),
               "thumb": _FIST_THUMB},
     "peace": {"curl": [(0, 2, 2), (0, 2, 2), (92, 100, 70), (92, 100, 70)], "spread": (10, -9, -1, -3),
@@ -49,13 +52,15 @@ ALIASES = {"wave": "spread", "rest": "flat", "hip": "flat", "palm": "flat", "rea
            "v": "peace", "hold": "grip"}
 
 # the hand in hand lengths (L): palm outline (x along the fingers, y toward the thumb), knuckles, finger lengths
-PALM = [(-0.08, -0.115), (0.2, -0.17), (0.44, -0.17), (0.5, -0.06), (0.51, 0.06), (0.47, 0.165), (0.2, 0.17),
-        (-0.08, 0.115)]
-KNUCKLES = [(0.47, 0.13), (0.5, 0.045), (0.49, -0.045), (0.45, -0.125)]
-FINGER_LEN = (0.43, 0.47, 0.44, 0.35)
-FINGER_R = (0.044, 0.045, 0.043, 0.037)
+# a box-ish palm about as wide as it is long at the knuckles, the knuckle line an arc peaking at the middle finger
+PALM = [(-0.08, -0.13), (0.2, -0.195), (0.43, -0.195), (0.5, -0.07), (0.51, 0.07), (0.47, 0.19), (0.2, 0.2),
+        (-0.08, 0.13)]
+KNUCKLES = [(0.47, 0.15), (0.5, 0.05), (0.49, -0.05), (0.45, -0.145)]
+FINGER_LEN = (0.42, 0.46, 0.43, 0.34)
+FINGER_R = (0.048, 0.049, 0.047, 0.041)
 PHALANX = (0.45, 0.3, 0.25)
 MITTEN_PX = 0.022          # a hand shorter than this share of the canvas is drawn as a mitten (one inner line)
+DETAIL_PX = 0.06           # below this share a hand takes two inner lines (the thumb, the knuckles), above it four
 GRID = 300                 # depth-buffer size across the hand (px)
 
 
@@ -90,17 +95,18 @@ def hand_pieces(W, u, t, n, L: float, shape: str, grip_r: Optional[float] = None
         return W + shift + u * (x * L) + t * (y * L) + n * (z * L)
     out = []
     # the wrist: a short capsule the forearm overlaps
-    out.append({"kind": "cap", "label": 1, "a": P(-0.2, 0.0), "b": P(0.02, 0.0), "ra": 0.118 * L, "rb": 0.115 * L})
+    out.append({"kind": "cap", "label": 1, "a": P(-0.12, 0.0), "b": P(0.02, 0.0), "ra": 0.112 * L, "rb": 0.115 * L})
     # the palm: a flat wedge with a little thickness
-    poly = [P(x, y, z) for z in (-0.05, 0.05) for x, y in PALM]
+    poly = [P(x, y, z) for z in (-0.065, 0.065) for x, y in PALM]
     out.append({"kind": "poly", "label": 1, "pts": np.array(poly)})
     # the thenar mound and the thumb
-    tb = P(0.06, 0.1, 0.03)
+    tb = P(0.06, 0.12, 0.03)
     d1 = unit(sp["thumb"][0][0] * u + sp["thumb"][0][1] * t + sp["thumb"][0][2] * n)
     d2 = unit(sp["thumb"][1][0] * u + sp["thumb"][1][1] * t + sp["thumb"][1][2] * n)
-    m = tb + d1 * 0.25 * L
-    out.append({"kind": "cap", "label": 10, "a": P(0.02, 0.05, 0.02), "b": m, "ra": 0.085 * L, "rb": 0.055 * L})
-    out.append({"kind": "cap", "label": 11, "a": m, "b": m + d2 * 0.2 * L, "ra": 0.054 * L, "rb": 0.047 * L})
+    l1, l2 = sp.get("tlen", (0.25, 0.2))
+    m = tb + d1 * l1 * L
+    out.append({"kind": "cap", "label": 10, "a": P(0.02, 0.06, 0.02), "b": m, "ra": 0.09 * L, "rb": 0.058 * L})
+    out.append({"kind": "cap", "label": 11, "a": m, "b": m + d2 * l2 * L, "ra": 0.057 * L, "rb": 0.05 * L})
     # the fingers
     for i in range(4):
         kx, ky = KNUCKLES[i]
@@ -221,39 +227,82 @@ def _edges(zb, lb, cover, thr: float, max_sep: bool, margin: int = 2) -> np.ndar
     return E & inner
 
 
+def _longest_path(pts: set) -> List[Tuple[int, int]]:
+    """The longest shortest path through a set of 8-connected pixels (two breadth-first sweeps)."""
+    from collections import deque
+    nbr = ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+    def bfs(src):
+        prev = {src: None}
+        q = deque([src])
+        last = src
+        while q:
+            cur = q.popleft()
+            last = cur
+            y, x = cur
+            for dy, dx in nbr:
+                nx_ = (y + dy, x + dx)
+                if nx_ in pts and nx_ not in prev:
+                    prev[nx_] = cur
+                    q.append(nx_)
+        return last, prev
+    far, _ = bfs(next(iter(pts)))
+    end, prev = bfs(far)
+    path = [end]
+    while prev[path[-1]] is not None:
+        path.append(prev[path[-1]])
+    return path
+
+
 def _trace(mask: np.ndarray, min_len: float) -> List[np.ndarray]:
-    """Polylines (grid px, x y) along the thin lines of a mask, longest first."""
+    """Polylines (grid px, x y) along the thin lines of a mask, longest first: each connected web of edges gives its
+    longest run first (through the forks where three edges meet), then the longest run of what is left, and so on."""
     from skimage.morphology import skeletonize
     sk = skeletonize(cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
-    nb = ndi.convolve(sk.astype(int), np.ones((3, 3), int), mode="constant") - 1
     labels, n = ndi.label(sk, np.ones((3, 3)))
     out = []
     for c in range(1, n + 1):
         ys, xs = np.nonzero(labels == c)
         if len(xs) < min_len:
             continue
-        pts = set(zip(ys.tolist(), xs.tolist()))
-        ends = [p for p in pts if nb[p] == 1]
-        cur = ends[0] if ends else next(iter(pts))
-        path = [cur]
-        pts.discard(cur)
-        while True:
-            y, x = cur
-            nxt = None
-            for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-                if (y + dy, x + dx) in pts:
-                    nxt = (y + dy, x + dx)
-                    break
-            if nxt is None:
+        left = set(zip(ys.tolist(), xs.tolist()))
+        for _ in range(6):
+            if len(left) < min_len:
                 break
-            pts.discard(nxt)
-            path.append(nxt)
-            cur = nxt
-        if len(path) < min_len:
-            continue
-        P = np.array([(x, y) for y, x in path], float)
-        P = np.stack([ndi.gaussian_filter1d(P[:, k], 2.0, mode="nearest") for k in range(2)], 1)
-        out.append(P[::3] if len(P) > 9 else P)
+            # the longest run of each remaining piece
+            pieces, seen = [], set()
+            for p0 in list(left):
+                if p0 in seen:
+                    continue
+                comp, stack = {p0}, [p0]
+                while stack:
+                    y, x = stack.pop()
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            q_ = (y + dy, x + dx)
+                            if q_ in left and q_ not in comp:
+                                comp.add(q_)
+                                stack.append(q_)
+                seen |= comp
+                if len(comp) >= min_len:
+                    pieces.append(comp)
+            if not pieces:
+                break
+            got = False
+            for comp in pieces:
+                path = _longest_path(comp)
+                for (y, x) in path:                      # the run and the pixels touching it are used up
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            left.discard((y + dy, x + dx))
+                if len(path) < min_len:
+                    continue
+                got = True
+                P = np.array([(x, y) for y, x in path], float)
+                P = np.stack([ndi.gaussian_filter1d(P[:, k], 2.0, mode="nearest") for k in range(2)], 1)
+                out.append(P[::3] if len(P) > 9 else P)
+            if not got:
+                break
     out.sort(key=lambda p: -len(p))
     return out
 
@@ -264,7 +313,7 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     from .anime2d import _part
     W, u, t, n = F3.hand_frame(rig, s)
     W = np.asarray(W, float)
-    L = 0.5 * h * min(k, 1.15) * 1.05              # wrist to fingertip about 0.75 of the face (chin to hairline)
+    L = 0.5 * h * min(k, 1.15) * 0.95              # wrist to fingertip about half the head (0.7 of the face)
     name, _ = shape_of(shape)
     eye = np.asarray(eye, float)
     shift = np.zeros(3)
@@ -288,13 +337,17 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     # how big the hand is on the canvas: the gap that still reads as a gap
     canvas_px = None
     small = False
+    medium = False
     if cam is not None:
         z = float(cam.project(np.asarray([W]))[1][0])
         if z > 1e-6:
             canvas_px = cam.f * L / z
             small = canvas_px < MITTEN_PX * max(cam.W, cam.H)
+            medium = canvas_px < DETAIL_PX * max(cam.W, cam.H)
     grid_per_canvas = (GRID / (ext / L)) / canvas_px if canvas_px else 1.0
-    close_r = int(max(1, round(1.6 * grid_per_canvas))) if small else int(max(1, round(0.8 * grid_per_canvas)))
+    # a slit between two fingers narrower than about two of the hand's lines would fill with ink: it is closed and
+    # drawn as one thin separation line instead
+    close_r = int(max(1, round((2.0 if (small or medium) else 1.4) * grid_per_canvas)))
     ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_r + 1, 2 * close_r + 1))
     covm = cv2.morphologyEx(cover.astype(np.uint8), cv2.MORPH_CLOSE, ker)
     gL = GRID / (ext / L)                                   # grid px per hand length
@@ -308,32 +361,59 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
         covm = np.maximum(covm, gclosed)
     else:
         gap = np.zeros(cover.shape, bool)
+    # the closed slits between fingers (not the notch between the thumb and the index: that stays open)
+    slit = (covm > 0) & ~cover & (cv2.dilate((_finger_of(lb) >= 2).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    gap = gap | slit
     thr = 0.6 * FINGER_R[1] * L
     mg = int(max(2, round(0.025 * gL)))
     edges = _edges(zb, lb, covm > 0, thr, max_sep=True, margin=mg)
     edges |= gap & (cv2.erode(covm, np.ones((2 * mg + 1, 2 * mg + 1), np.uint8)) > 0)
-    lines = _trace(edges, 0.16 * GRID / (ext / L))
-    if name in ("fist", "point", "peace", "grip"):
+    lines = _trace(edges, 0.09 * GRID / (ext / L))
+    fo = _finger_of(lb)
+    thumbish = cv2.dilate((fo == 1).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+
+    def on_thumb(ln):
+        q = np.round(ln).astype(int)
+        q[:, 0] = np.clip(q[:, 0], 0, lb.shape[1] - 1)
+        q[:, 1] = np.clip(q[:, 1], 0, lb.shape[0] - 1)
+        return float(thumbish[q[:, 1], q[:, 0]].mean()) > 0.6
+
+    def straightish(ln):
+        return np.linalg.norm(ln[-1] - ln[0]) > 0.45 * float(np.sum(np.linalg.norm(np.diff(ln, axis=0), axis=1)))
+    # the thumb's own edge first (the line that tells a hand from a mitten), then the rest, longest first
+    thumb_lines = [ln for ln in lines if on_thumb(ln)]
+    other = [ln for ln in lines if not on_thumb(ln)]
+    lines = thumb_lines[:1] + other + thumb_lines[1:]
+    curled_shape = name in ("fist", "point", "peace", "grip")
+    arc = None
+    if curled_shape:
         # the curled fingers' fold: a curve through the middle knuckles (the line every drawn fist has)
         curled = [i for i in range(4) if SHAPES[name]["curl"][i][0] > 45 or name == "grip"]
-        pk = [pc["b"] for pc in pieces if pc["kind"] == "cap" and pc["label"] >= 20 and (pc["label"] - 20) % 4 == 0
-              and (pc["label"] - 20) // 4 in curled]
-        if len(pk) >= 2:
+        inner = cv2.erode(covm, np.ones((5, 5), np.uint8)) > 0
+
+        def knuckle_arc(key, end):
+            pk = [pc[end] for pc in pieces if pc["kind"] == "cap" and pc["label"] >= 20
+                  and (pc["label"] - 20) % 4 == key and (pc["label"] - 20) // 4 in curled]
+            if len(pk) < 2:
+                return None
             g, _ = pl.xy(np.array(pk))
             g = (g - lo) * px
-            inner = cv2.erode(covm, np.ones((5, 5), np.uint8)) > 0
             ok = [q for q in g if 0 <= int(q[1]) < inner.shape[0] and 0 <= int(q[0]) < inner.shape[1]
                   and inner[int(q[1]), int(q[0])]]
-            if len(ok) >= 2 and np.linalg.norm(ok[-1] - ok[0]) > 0.12 * gL:
-                # one smooth arc through the knuckles (a quadratic from the first to the last, bowed to the middle)
-                a0, a1, cm = ok[0], ok[-1], np.mean(ok, 0)
-                ctl = 2 * cm - 0.5 * (a0 + a1)
-                tt = np.linspace(0, 1, 9)[:, None]
-                arc = (1 - tt) ** 2 * a0 + 2 * (1 - tt) * tt * ctl + tt ** 2 * a1
-                # with at most one other line, never a loop (a loop round the curled fingers reads as a box)
-                rest = [ln for ln in lines if np.linalg.norm(ln[-1] - ln[0]) >
-                        0.45 * float(np.sum(np.linalg.norm(np.diff(ln, axis=0), axis=1)))]
-                lines = [arc] + rest[:1]
+            if len(ok) < 2 or np.linalg.norm(ok[-1] - ok[0]) <= 0.12 * gL:
+                return None
+            # one smooth arc from the first knuckle to the last, bowed to the middle
+            a0, a1, cm = ok[0], ok[-1], np.mean(ok, 0)
+            ctl = 2 * cm - 0.5 * (a0 + a1)
+            tt = np.linspace(0, 1, 9)[:, None]
+            return (1 - tt) ** 2 * a0 + 2 * (1 - tt) * tt * ctl + tt ** 2 * a1
+        # the fold through the middle knuckles; seen from the back, the knuckle line across the back of the hand
+        arc = knuckle_arc(0, "b")
+        if arc is None and not thumb_lines:
+            arc = knuckle_arc(0, "a")
+        # the thumb, the knuckle arc, then the separations of the curled fingers (never a loop round them: a box)
+        rest = [ln for ln in other if straightish(ln)]
+        lines = thumb_lines[:1] + ([arc] if arc is not None else []) + rest
     if not lines and name not in ("fist", "point", "grip"):
         # no edge to read (a hand seen from its side): the separation between the index and the middle finger
         def chain(i):
@@ -348,8 +428,8 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
               and inner[int(q[1]), int(q[0])]]
         if len(ok) >= 2 and np.linalg.norm(ok[-1] - ok[0]) > 0.12 * gL:
             lines.append(np.array(ok))
-    curled_shape = name in ("fist", "point", "peace", "grip")
-    lines = lines[:(2 if curled_shape else 1)] if small else lines[:4]
+    lines = lines[:(2 if curled_shape else 1)] if small else (lines[:2] if medium else lines[:4])
+    wd = 0.62 if (small or medium) else 0.48          # few inner lines on a small hand, each one firm enough to read
 
     def outline(m):
         cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -388,7 +468,7 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
             for ln in lines:
                 mid = ln[len(ln) // 2].astype(int)
                 if fing[min(mid[1], fing.shape[0] - 1), min(mid[0], fing.shape[1] - 1)]:
-                    fpart["details"].append({"pts": pl.lift(to_plane(ln), front_d - 0.001 * h), "w": 0.4})
+                    fpart["details"].append({"pts": pl.lift(to_plane(ln), front_d - 0.001 * h), "w": wd})
             parts.append(fpart)
         return parts
     # in front of the wrist's end of the forearm, so the hand is never cut by the cloth it hangs beside
@@ -398,6 +478,6 @@ def hand_parts(rig, s: str, shape: str, mat: str, subj: str, eye, h: float, k: f
     part = _part(f"hand-{s}", "blob", mat, subj, f"hand-{s}", joints, rad=0.12 * h,
                  flat3=pl.lift(to_plane(poly), depth), normal=view, bias=-0.004 * h, mitten=small)
     for ln in lines:
-        part["details"].append({"pts": pl.lift(to_plane(ln), depth - 0.001 * h), "w": 0.4})
+        part["details"].append({"pts": pl.lift(to_plane(ln), depth - 0.001 * h), "w": wd})
     parts.append(part)
     return parts
