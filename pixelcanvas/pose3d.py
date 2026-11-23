@@ -382,7 +382,7 @@ PRESETS: Dict[str, dict] = {
         "body": {"lean": -4}, "head": {"nod": -18, "tilt": 6}, "spine": {"bend": -14, "side": 6},
         "arm-r": {"raise": 135, "forward": 18}, "arm-l": {"raise": 122, "forward": 28},
         "elbow-r": {"bend": 25}, "elbow-l": {"bend": 38},
-        "leg-r": {"forward": 18, "raise": 12}, "knee-r": {"bend": 70}, "foot-r": {"point": 35},
+        "leg-r": {"forward": 48, "raise": 10}, "knee-r": {"bend": 80}, "foot-r": {"point": 35},
         "leg-l": {"forward": -14, "raise": 10}, "knee-l": {"bend": 105}, "foot-l": {"point": 40}}, rest="air", lift=0.35),
     "leap": _P("a long leap: legs split front and back in the air, arms out", {
         "body": {"lean": 14}, "head": {"nod": -12},
