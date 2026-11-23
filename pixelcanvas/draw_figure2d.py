@@ -311,6 +311,11 @@ def _outline(p, cam, pt: dict, R) -> Optional[dict]:
                                                   P[:, 1].max() + pad))
             if o["hit"] is None:
                 return None
+            if pt.get("mask_poly"):
+                # a tube with an extra solid on it (a kneecap): the outline of the pixels it covers
+                poly = S2.mask_outline(o["hit"][0], o["hit"][1], R.s)
+                if poly is not None:
+                    o["poly"] = poly
         return o
     if pt.get("prims"):
         q, zz = cam.project(pt["pts"])
@@ -362,32 +367,74 @@ def _outline(p, cam, pt: dict, R) -> Optional[dict]:
 
 
 def _canopy_outline(cam, pt: dict) -> Optional[dict]:
-    """The canopy seen from the camera: the hull of its top and rib tips with the rim scalloped between the tips,
-    the ribs that face the viewer as lines."""
+    """The canopy seen from the camera: a shallow dome on eight ribs whose rim swings in a curved scallop between
+    the rib tips. Its outline is the dome's silhouette (the rim curve and, seen from above, the top); the ribs are
+    curved lines from the hub to the tips: every rib when the underside shows (seen from below the rim, the shaft
+    runs up inside to the hub), the ones on the near side when the top shows."""
     cn = pt["canopy"]
     tips, apex, c, up = cn["tips"], cn["apex"], cn["c"], cn["up"]
-    qt, zt = cam.project(tips)
-    qa, za = cam.project(apex[None])
-    if (zt <= 0.05).any() or za[0] <= 0.05:
-        return None
-    allp = np.vstack([qt, qa])
-    hull = cv2.convexHull(allp.astype(np.float32), returnPoints=False).ravel().tolist()
-    order = hull[::-1] if cv2.contourArea(allp[hull].astype(np.float32), oriented=True) < 0 else hull
-    poly = []
     n = len(tips)
-    for i, j in zip(order, order[1:] + order[:1]):
-        poly.append(allp[i])
-        if i < n and j < n and (abs(i - j) == 1 or abs(i - j) == n - 1):
-            m = 0.5 * (allp[i] + allp[j])
-            poly.append(m + (qa[0] - m) * 0.08)              # the rim sags between two ribs
-    poly = np.asarray(poly)
-    P = S2._catmull(np.vstack([poly, poly[:2]]), 10 * len(poly))[:-10] if len(poly) > 3 else poly
-    toward = (tips - c) @ S2.unit(cam.C - c)
-    ribs = [np.vstack([qa[0], qt[i]]) for i in range(n) if toward[i] > -0.05 * np.linalg.norm(tips[0] - c)]
-    n3 = S2.unit(up)
+    R = float(np.mean(np.linalg.norm(tips - c, axis=1)))
+    drop = float(np.mean((c - tips) @ up))
+    hgt = float((apex - c) @ up)
+    x = S2.unit(tips[0] - c - up * float((tips[0] - c) @ up))
+    z = np.cross(up, x)
+
+    def surf(phi, t):
+        """The dome at angle phi, t from the hub (0) to the rim (1); the rim pulled in between the ribs."""
+        sc = 1.0 - 0.07 * (1.0 - np.cos(n * phi)) / 2.0 * t ** 2
+        dirs = np.cos(phi)[..., None] * x + np.sin(phi)[..., None] * z
+        return (c + dirs * (R * t * sc)[..., None] + up * (hgt * (1.0 - t ** 2) - drop * t ** 2)[..., None])
+
+    phi = np.linspace(0.0, 2 * math.pi, n * 12, endpoint=False)
+    rim = surf(phi, np.ones_like(phi))
+    qr, zr = cam.project(rim)
+    qa, za = cam.project(apex[None])
+    if (zr <= 0.05).any() or za[0] <= 0.05:
+        return None
+    rc = c - up * drop
+    under = float((cam.C - rc) @ up) < 0.0
+    # the silhouette: the rim curve filled, with the dome over it (fans from the top to the rim)
+    tg, pg = np.meshgrid(np.linspace(0.0, 1.0, 7), phi)
+    D3 = surf(pg, tg)
+    qd, zd = cam.project(D3.reshape(-1, 3))
+    allq = np.vstack([qr, qd])
+    lo = allq.min(0) - 4
+    sc_ = 2.0
+    w, h = (np.ceil((allq.max(0) + 4 - lo) * sc_)).astype(int)
+    if w < 3 or h < 3 or w * h > 2.5e7:
+        return None
+    m = np.zeros((h, w), np.uint8)
+    qd2 = qd.reshape(len(phi), -1, 2)
+    for i in range(len(phi)):
+        j = (i + 1) % len(phi)
+        for a in range(qd2.shape[1] - 1):
+            quad = np.array([qd2[i, a], qd2[i, a + 1], qd2[j, a + 1], qd2[j, a]])
+            cv2.fillConvexPoly(m, np.round((quad - lo) * sc_).astype(np.int32), 1)
+    cv2.fillPoly(m, [np.round((qr - lo) * sc_).astype(np.int32)], 1)
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cs:
+        return None
+    P = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)
+    P = S2.smooth_closed(P, 1.5) / sc_ + lo
+    # ribs: curved lines on the dome from the hub to each tip
+    ribs = []
+    ts = np.linspace(0.06, 1.0, 12)
+    for i in range(n):
+        ph = 2 * math.pi * i / n
+        P3 = surf(np.full_like(ts, ph), ts)
+        if not under:
+            nrm = S2.unit(P3[-1] - c + up * R * 0.4)
+            if float(nrm @ S2.unit(cam.C - P3[-1])) < -0.05:
+                continue
+        q, _ = cam.project(P3)
+        ribs.append(q)
+    n3 = -up if under else up
     ns = S2.unit(np.array([n3 @ cam.right, -(n3 @ cam.up), -(n3 @ cam.fwd)]))
-    spx = np.vstack([qt, qa])
-    sz = np.concatenate([zt, za])
+    spx = np.vstack([qr, qd, qa])
+    sz = np.concatenate([zr, zd, za])
+    if under:
+        pt["bias"] = 0.0                    # the shaft inside the canopy is in front of its underside
     return {"poly": P, "spx": spx, "sz": sz, "snrm": np.repeat(ns[None], len(spx), 0), "details_px": ribs}
 
 
@@ -2286,6 +2333,32 @@ def _figure_shadows(p, mp: dict, subjects: List[str]) -> list:
         op = float(np.clip(1.0 - 0.45 * lift, 0.45, 1.0))
         # one calm flat shape, a little soft at its rim (the anime contact shadow)
         out.append(Fill(mask_rle=mask_to_rle(sh), color=col, feather=max(1.2, 0.12 * ry_px), opacity=0.6 * op))
+        # each foot planted on the ground: a tight darker shadow under the drawn shoe (where the weight sits), as
+        # wide as the shoe's lowest part, hugging its bottom edge
+        for s_ in "rl":
+            if min(J[f"heel-{s_}"][1], J[f"foot-{s_}"][1]) > 0.04:
+                continue
+            ks_ = [k_ for k_, t_ in enumerate(tb) if t_["subj"] == el["subject"] and
+                   t_["name"] in (f"foot-{s_}", f"sole-{s_}")]
+            fm = np.isin(up, ks_) if ks_ else None
+            if fm is None or fm.sum() < 12:
+                continue
+            ys, xs = np.nonzero(fm)
+            y1 = int(ys.max())
+            fh = max(2, int(ys.max() - ys.min()))
+            low = ys >= y1 - 0.3 * fh
+            xa, xb = float(xs[low].min()), float(xs[low].max())
+            rxf = 0.5 * (xb - xa) + 0.12 * fh
+            ryf = max(2.0, 0.22 * rxf)
+            cxf = 0.5 * (xa + xb) + float(np.sign(off[0])) * 0.1 * rxf
+            mf = np.zeros((p.H, p.W), np.uint8)
+            cv2.ellipse(mf, (int(round(cxf)), int(round(y1 - 0.25 * ryf))), (int(round(rxf)), int(round(ryf))), 0, 0,
+                        360, 1, -1)
+            shf = (mf > 0) & ground
+            if shf.sum() < 6:
+                continue
+            out.append(Fill(mask_rle=mask_to_rle(shf), color=_ground_shadow_colour(col), feather=max(1.0, 0.3 * ryf),
+                            opacity=0.55))
     return out
 
 

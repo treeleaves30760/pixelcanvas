@@ -604,8 +604,8 @@ PRESETS.update({
     "sit-ledge": _X("sitting on a ledge or wall, legs hanging over the edge, one swinging forward, leaning in a "
                     "little; the right hand on the ledge beside the hip, the left in the lap (--on <block>)", {
         "spine": {"bend": 8, "side": 6}, "chest": {"side": 3}, "pelvis": {"side": -3}, "head": {"tilt": 10, "nod": -4},
-        "leg-r": {"forward": 92, "raise": 1}, "knee-r": {"bend": 58}, "foot-r": {"point": 20},
-        "leg-l": {"forward": 84, "raise": 3}, "knee-l": {"bend": 102}, "foot-l": {"point": 28}},
+        "leg-r": {"forward": 92, "raise": 1}, "knee-r": {"bend": 58}, "foot-r": {"point": 34},
+        "leg-l": {"forward": 84, "raise": 3}, "knee-l": {"bend": 102}, "foot-l": {"point": 40}},
         reach={"r": "seat", "l": "thigh"}, rest="seat", hands={"r": "flat", "l": "relaxed"}),
     "sit-bench": _X("sitting on a bench leaning back a little, hands on the seat beside her, one foot forward "
                     "(--on <block>)", {
@@ -1455,7 +1455,18 @@ def prop_prims(kind: str, hand: str, length: Optional[float], body: Body, J, F, 
             # held at the shoulder: the shaft leans in so the canopy covers her head
             a2 = unit(np.array([lean[0], L, lean[2]]))
         top = grip + a2 * L
-        cyl(grip - a2 * 0.05, top, 0.012, f"{owner} shaft")
+        cyl(grip - a2 * 0.05, top, 0.01, f"{owner} shaft")
+        # the crook handle under the hand: the shaft runs on a little, then hooks round (a J)
+        hd = side - a2 * float(side @ a2)
+        hd = unit(hd) if np.linalg.norm(hd) > 1e-6 else unit(np.cross(a2, [0, 0, 1.0]))
+        rr = 0.032
+        s0 = grip - a2 * 0.05
+        cen = s0 - a2 * 0.05 + hd * rr
+        hook = [s0, s0 - a2 * 0.05] + [cen + hd * rr * math.cos(t) + a2 * rr * math.sin(t)
+                                        for t in np.linspace(math.pi * 1.15, math.pi * 2.0, 6)[1:]]
+        from .render3d import rcone as _rcone
+        for a_, b_ in zip(hook, hook[1:]):
+            out.append(dict(_rcone(a_, b_, 0.012, 0.012), part=f"{owner} handle", group=owner))
         x = unit(np.cross(a2, [0, 0, 1.0]) if abs(a2[2]) < 0.9 else np.cross(a2, [1.0, 0, 0]))
         z = np.cross(x, a2)
         out.append({"t": "ell", "c": top - a2 * 0.12, "A": np.stack([x * 0.55, a2 * 0.2, z * 0.55], 1),

@@ -442,6 +442,13 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
             for nm, u0, u1, ja, jb in ((nA, 0.0, 1.0, jA, jM), (nB, 1.0, 2.0, jM, jB)):
                 ax, r = limbs.span(limb, s, u0, u1, 10)
                 parts.append(_tube(f"{nm}-{s}", "skin", subj, f"{limb}-{s}", ax, r, {ja: J[ja], jb: J[jb]}))
+            kc = _kneecap2d(J, s, garments, h, k, limbs) if limb == "leg" else None
+            if kc is not None:
+                # the thigh ends in the kneecap: its outline follows the solid it draws (the knee's corner)
+                th_ = parts[-2]
+                th_["prims"].append(kc[0])
+                th_["details"].append(kc[1])
+                th_["mask_poly"] = True
         # hands: an anime hand silhouette for the hand shape, turned to the viewer, foreshortened with the hand
         W = J[f"wrist-{s}"]
         hmat = "gloves" if "gloves" in garments else "skin"
@@ -477,14 +484,23 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     # ---- held props
     for pe in held or []:
         from .pose3d import prop_prims
+        solids: Dict[str, list] = {}
         for pr in prop_prims(pe["type"], pe["hand"], pe.get("length"), body, J, F, pe["id"]):
             nm = f"{pe['name']}-{pr['part'].split()[-1]}"
             if pr["part"].endswith("canopy") and eye is not None:
                 parts.append(_canopy2d(pr, nm, f"prop:{pe['name']}", subj))
             elif pr["t"] in ("ell", "rcone", "cyl"):
-                parts.append(_solid(nm, f"prop:{pe['name']}", subj, "props", [pr], rad=0.05))
+                if nm not in solids:
+                    # the pieces of one named part (a crook handle's segments) are one solid with one outline
+                    solids[nm] = [len(parts)]
+                    parts.append(None)
+                solids[nm].append(pr)
             elif pr["t"] == "box":
                 parts.append(_box2d(pr, nm, f"prop:{pe['name']}", subj, cam))
+                if pe["type"] == "bag":
+                    parts += _bag2d(pr, parts[-1], f"prop:{pe['name']}", subj)
+        for nm, (ix, *prs) in solids.items():
+            parts[ix] = _solid(nm, f"prop:{pe['name']}", subj, "props", prs, rad=0.05)
     # the joints the folds and seams need
     for pt in parts:
         pt.setdefault("subj", subj)
@@ -494,51 +510,100 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
 def _foot2d(rig, J, s: str, garments: dict, subj: str, h: float, k: float) -> List[dict]:
     """A foot or a shoe as one solid (one outline): a rounded heel and a longer, flatter toe box, both cut flat
     underneath so the sole lies on the ground plane, and the instep rising to the ankle. A shoe is fuller and
-    rounder at the toe; a bare or stockinged foot is slimmer and tapers to the toes."""
+    rounder at the toe and stands on its own sole: a slab a little wider than the upper, thicker under the heel,
+    in the sole's colour, so the sole plane reads from every side (a band from the side, a rim from above, the
+    whole tread from below); a seam over the toe box marks the top of the foot. A bare or stockinged foot is
+    slimmer and tapers to the toes."""
     from .render3d import ell_prim, rcone
     Ft = rig.F[f"foot-{s}"]
     up, side = unit(Ft[:, 1]), unit(Ft[:, 0])
     Gh, Gt = np.asarray(J[f"heel-{s}"], float), np.asarray(J[f"foot-{s}"], float)
     fw = unit(Gt - Gh)
-    fwd = unit(np.cross(side, up))
-    if float(fwd @ fw) < 0:
-        fwd = -fwd
-    shoe = garments.get("shoes") is not None or garments.get("boots") is not None
-    fmat = "shoes" if "shoes" in garments else "boots" if "boots" in garments else         ("socks" if "socks" in garments else "thigh-highs" if "thigh-highs" in garments else "skin")
+    # the foot's up: square to the heel-toe line (a pointed foot tips with it)
+    up = unit(up - fw * float(up @ fw))
+    side = unit(np.cross(up, fw)) * (1.0 if float(np.cross(up, fw) @ side) >= 0 else -1.0)
+    boots = garments.get("boots") is not None
+    shoe = garments.get("shoes") is not None or boots
+    fmat = "shoes" if "shoes" in garments else "boots" if "boots" in garments else \
+        ("socks" if "socks" in garments else "thigh-highs" if "thigh-highs" in garments else "skin")
     hk = h * k
-    L = float(np.linalg.norm(Gt - Gh)) * (0.9 if shoe else 0.84)
+    L = float(np.linalg.norm(Gt - Gh)) * (1.0 if shoe else 0.86)
     ank = np.asarray(J[f"ankle-{s}"], float)
     # (width, height) half sizes of the heel and toe box
-    hw, hh, tw, th = (0.11, 0.1, 0.136, 0.088) if shoe else (0.08, 0.085, 0.09, 0.052)
+    hw, hh, tw, th = (0.1, 0.1, 0.128, 0.082) if shoe else (0.08, 0.085, 0.09, 0.052)
     hw, hh, tw, th = hw * hk, hh * hk, tw * hk, th * hk
     cut = -0.55
-    R = np.stack([side, up, fwd], 1)
-    heel_c = Gh + fw * 0.2 * L + up * (-cut) * hh
-    toe_c = Gh + fw * (0.64 if shoe else 0.62) * L + up * (-cut) * th
-    prims = [ell_prim(heel_c, R, (hw, hh, 0.22 * L), clip={"below": cut}),
-             ell_prim(toe_c, R, (tw, th, (0.38 if shoe else 0.36) * L), clip={"below": cut}),
-             rcone(ank, Gh + fw * 0.42 * L + up * (0.13 if shoe else 0.1) * hk, (0.072 if shoe else 0.062) * hk,
-                   (0.085 if shoe else 0.066) * hk)]
+    R = np.stack([side, up, fw], 1)
+    # a shoe's upper stands on its sole: lifted by the sole's thickness (thicker under the heel)
+    st_h, st_t = ((0.09, 0.05) if boots else (0.08, 0.05)) if shoe else (0.0, 0.0)
+    st_h, st_t = st_h * hk, st_t * hk
+    heel_c = Gh + fw * 0.22 * L + up * ((-cut) * hh + st_h * 0.8)
+    toe_c = Gh + fw * (0.64 if shoe else 0.62) * L + up * ((-cut) * th + st_t * 0.8)
+    tl, hl = (0.37 if shoe else 0.36) * L, 0.23 * L
+    prims = [ell_prim(heel_c, R, (hw, hh, hl), clip={"below": cut}),
+             ell_prim(toe_c, R, (tw, th, tl), clip={"below": cut}),
+             rcone(ank, Gh + fw * 0.42 * L + up * ((0.13 if shoe else 0.1) * hk + st_t), (0.07 if shoe else 0.062) * hk,
+                   (0.084 if shoe else 0.066) * hk)]
     part = _solid(f"foot-{s}", fmat, subj, f"foot-{s}", prims, {f"ankle-{s}": ank}, rad=0.08 * h,
                   bias=-0.012 * h if shoe else 0.0)
+    out = [part]
     if shoe:
-        # the sole: a line a little above the ground round the shoe (drawn on the sides that face the viewer)
-        lo = 0.03 * hk
-        ang = np.linspace(-math.pi, math.pi, 49)
+        # the sole: the heel and toe ellipsoids a little wider and longer, cut to a slab from the ground up to the
+        # upper's lower edge (a block under the heel, thinner under the ball of the foot)
+        sw = 1.1
+        y0h, y0t = cut - (st_h * 0.8) / hh, cut - (st_t * 0.8) / th
+        sole = [ell_prim(heel_c, R, (hw * sw, hh, hl * 1.06), clip={"below": y0h, "above": cut + 0.22 * st_h / hh}),
+                ell_prim(toe_c, R, (tw * sw, th, tl * 1.05), clip={"below": y0t, "above": cut + 0.22 * st_t / th})]
+        out.append(_solid(f"sole-{s}", "sole", subj, f"foot-{s}", sole, {f"heel-{s}": Gh}, rad=0.06 * h,
+                          bias=-0.011 * h))
+        # the seam round the top of the toe box (a loafer's moc toe, a sneaker's toe cap): a U open toward the ankle
         pts, nrm = [], []
-        for a_ in ang:
-            # round the heel and toe ellipses' footprint at sole height: a stadium from the heel to the toe
-            ca, sa = math.cos(a_), math.sin(a_)
-            if ca >= 0:
-                c0, ax_, wx = toe_c, (0.38 * L), tw
-            else:
-                c0, ax_, wx = heel_c, 0.22 * L, hw
-            f = math.sqrt(max(0.0, 1 - cut * cut)) * 0.98
-            P = c0 - up * (-cut) * (th if ca >= 0 else hh) + up * lo + fw * ca * ax_ * f + side * sa * wx * f
-            pts.append(P)
-            nrm.append(unit(fw * ca * wx / max(ax_, 1e-9) + side * sa))
-        part["details"].append({"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.45})
-    return [part]
+        for t in np.linspace(-1.0, 1.0, 15):
+            x = 0.62 * t
+            z = -0.25 + 0.8 * math.sqrt(max(0.0, 1.0 - t * t))
+            y = math.sqrt(max(0.05, 1.0 - x * x - z * z))
+            q = np.array([x, y, z])
+            pts.append(toe_c + R @ (q * [tw, th, tl]) * 1.01)
+            nrm.append(unit(R @ (q / [tw, th, tl])))
+        part["details"].append({"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.42})
+        # the heel counter: the back of the shoe from the collar down to the sole (a short seam up the heel)
+        pts, nrm = [], []
+        for yy in np.linspace(cut + 0.12, 0.55, 6):
+            zz = -math.sqrt(max(0.0, 1.0 - yy * yy)) * 0.995
+            q = np.array([0.0, yy, zz])
+            pts.append(heel_c + R @ (q * [hw, hh, hl]))
+            nrm.append(unit(R @ (q / [hw, hh, hl])))
+        part["details"].append({"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.36})
+    return out
+
+
+def _kneecap2d(J, s: str, garments: dict, h: float, k: float, limbs: "Limbs") -> Optional[Tuple[dict, dict]]:
+    """A bent knee's kneecap: a flat rounded pad on the front of the knee, a little proud of the round joint, so
+    the knee's corner reads angular in profile, and its lower edge as a short U where it faces the viewer (the
+    patella over the shin). (prim, detail) for the thigh's part; None under trousers or thigh-highs (the cloth
+    bridges it) and on a leg bent less than 40 degrees."""
+    from .render3d import ell_prim
+    if "pants" in garments or "thigh-highs" in garments:
+        return None
+    H_, K, A = (np.asarray(J[f"{q}-{s}"], float) for q in ("hip", "knee", "ankle"))
+    d1, d2 = unit(K - H_), unit(A - K)
+    bend = math.degrees(math.acos(float(np.clip(d1 @ d2, -1, 1))))
+    if bend < 40.0:
+        return None
+    hk = h * k
+    a = unit(d1 - d2)                                      # the knee's corner points this way
+    y = unit(d2 - a * float(d2 @ a))                       # down the shin
+    x = unit(np.cross(y, a))
+    rk = limbs.radius("leg", s, 1.0)
+    c = K + a * (rk * 0.78)
+    R = np.stack([x, y, a], 1)
+    semi = np.array([0.076, 0.09, 0.05]) * hk
+    pts, nrm = [], []
+    for th in np.radians(np.linspace(-105, 105, 13)):
+        q = np.array([0.8 * math.sin(th), 0.8 * math.cos(th), 0.6])
+        pts.append(c + R @ (q * semi) * 1.01)
+        nrm.append(unit(R @ (q / semi)))
+    return ell_prim(c, R, tuple(semi)), {"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.38}
 
 
 # ============================================================================================ clothes
@@ -1426,6 +1491,51 @@ def _box2d(pr: dict, name: str, mat: str, subj: str, cam=None) -> dict:
         part["details"].append({"pts": np.array([c - A[:, i] * 0.92 + A[:, j] * 0.35, c + A[:, i] * 0.9 + A[:, j] * 0.35]),
                                 "w": 0.45})
     return part
+
+
+def _bag2d(pr: dict, part: dict, mat: str, subj: str) -> List[dict]:
+    """A school bag on a box prop: the flap over the front (its edge rounded at the corners, a clasp at its middle)
+    on both broad faces (the one toward the viewer draws), and a carrying handle arching off the top edge."""
+    A = np.asarray(pr["A"], float)
+    c = np.asarray(pr["c"], float)
+    half = np.linalg.norm(A, axis=0)
+    t, l = int(np.argmin(half)), int(np.argmax(half))
+    m = 3 - t - l
+    U = A / np.maximum(half, 1e-9)
+    path = [(-0.9, 1.0), (-0.9, -0.1), (-0.84, -0.26), (-0.7, -0.32), (0.7, -0.32), (0.84, -0.26), (0.9, -0.1),
+            (0.9, 1.0)]
+    for sg in (-1.0, 1.0):
+        def at(lv, mv, tv=sg * 1.01):
+            q = np.zeros(3)
+            q[l], q[m], q[t] = lv, mv, tv
+            return c + A @ q
+        nrm_ = U[:, t] * sg
+        P = np.array([at(a, b) for a, b in path])
+        part["details"].append({"pts": P, "nrm": np.repeat(nrm_[None], len(P), 0), "w": 0.5})
+        # the clasp: a small tab hanging from the flap's edge
+        cl = np.array([at(-0.12, -0.3), at(-0.12, -0.52), at(0.12, -0.52), at(0.12, -0.3)])
+        part["details"].append({"pts": cl, "nrm": np.repeat(nrm_[None], len(cl), 0), "w": 0.4})
+    # the seam round the sides, halfway through the bag's thickness (where the front panel meets the gusset)
+    ring_ = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]
+    for (l0, m0), (l1, m1) in zip(ring_, ring_[1:]):
+        sp = np.linspace(0.0, 1.0, 6)[:, None]
+        lm = np.array([l0, m0]) * (1 - sp) + np.array([l1, m1]) * sp
+        q = np.zeros((len(sp), 3))
+        q[:, l], q[:, m] = lm[:, 0] * 1.01, lm[:, 1] * 1.01
+        nrm_ = unit(U[:, l] * (l0 + l1) * 0.5 + U[:, m] * (m0 + m1) * 0.5)
+        part["details"].append({"pts": c + q @ A.T, "nrm": np.repeat(nrm_[None], len(q), 0), "w": 0.4})
+    # the handle: a slim loop off the middle of the top edge, standing up on an upright bag, flopped down against
+    # the side on a bag held flat
+    upw = np.array([0.0, 1.0, 0.0])
+    d = U[:, m] if float(U[:, m] @ upw) > 0.5 else unit(-upw - U[:, l] * float(-upw @ U[:, l]))
+    base = c + U[:, m] * half[m] * 1.03
+    ls = np.linspace(-1.0, 1.0, 9)
+    bump = 0.09
+    ax = np.array([base + U[:, l] * half[l] * 0.32 * v + d * bump * math.sqrt(max(0.0, 1 - v * v)) for v in ls])
+    r = 0.01
+    handle = _tube(part["name"] + "-handle", mat, subj, "props", ax, [r] * len(ax), {}, n_rings=10, n_pts=10,
+                   bias=0.0)
+    return [handle]
 
 
 def _canopy2d(pr: dict, name: str, mat: str, subj: str) -> dict:

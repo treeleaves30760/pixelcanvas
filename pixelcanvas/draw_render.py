@@ -159,6 +159,12 @@ def material_colours(p, el: dict) -> Dict[str, Tuple[int, int, int]]:
             trim = (o or {})["trim"]
     out["trim"] = _col(p, trim, F3.TRIM_COLOUR)
     out["button"] = out["trim"]
+    # a shoe's sole: a light shoe (a sneaker) on a light grey sole, a dark one (a loafer, a boot) on a darker one
+    sh = out.get("shoes") or out.get("boots")
+    if sh is not None:
+        lum = 0.3 * sh[0] + 0.59 * sh[1] + 0.11 * sh[2]
+        tgt, f = ((120, 116, 120), 0.5) if lum > 150 else ((24, 20, 20), 0.6)
+        out["sole"] = tuple(int(round(c + (t - c) * f)) for c, t in zip(sh, tgt))
     return out
 
 
