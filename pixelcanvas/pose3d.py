@@ -1829,10 +1829,38 @@ def _look_edits(E: dict, look, J, F, cam: Camera) -> dict:
         _add(E, "spine", "twist", 0.6 * extra)
         _add(E, "chest", "twist", 0.4 * extra)
         turn -= extra
+    if look != "back":
+        turn, nod = _cheat_to_viewer(turn, nod, J, F, cam)
     turn = float(np.clip(turn, -105, 105))
     nod = float(np.clip(nod, -60, 60))
     E.setdefault("neck", {}).update({"turn": 0.42 * turn, "nod": 0.4 * nod})
     E.setdefault("head", {}).update({"turn": 0.58 * turn, "nod": 0.6 * nod})
+    return E
+
+
+# how far a looking face may turn away from the viewer: artists cheat the head toward the camera and let the eyes
+# do the rest of the looking (a three-quarter view at most; up and down a little)
+FACE_AWAY = {"turn": 50.0, "up": 20.0, "down": 24.0}
+
+
+def _cheat_to_viewer(turn: float, nod: float, J, F, cam: Camera) -> Tuple[float, float]:
+    """(turn, nod) of the head on the chest, kept within FACE_AWAY of the head's angles toward the camera."""
+    turn_c, nod_c = _look_angles(J, F, cam.C)
+    if abs(turn_c) <= 105:
+        turn = float(np.clip(turn, turn_c - FACE_AWAY["turn"], turn_c + FACE_AWAY["turn"]))
+    nod = float(np.clip(nod, nod_c - FACE_AWAY["up"], nod_c + FACE_AWAY["down"]))
+    return turn, nod
+
+
+def _cheat_nod(E: dict, J, F, cam: Camera) -> dict:
+    """--look up / down: the head's nod (neck + head) kept within FACE_AWAY of the nod toward the camera."""
+    E = {k: dict(v) for k, v in E.items()}
+    nod = float(E.get("neck", {}).get("nod", 0.0)) + float(E.get("head", {}).get("nod", 0.0))
+    _, nod_c = _look_angles(J, F, cam.C)
+    want = float(np.clip(nod, nod_c - FACE_AWAY["up"], nod_c + FACE_AWAY["down"]))
+    if abs(want - nod) > 0.5:
+        _add(E, "neck", "nod", 0.4 * (want - nod))
+        _add(E, "head", "nod", 0.6 * (want - nod))
     return E
 
 
@@ -2078,8 +2106,9 @@ def _solve_figure(spec: dict, cam: Camera, blocks: Dict[str, Block], others: Dic
         res["ik"] = [ln for ln in res["ik"] if "the top of" not in ln] + \
             ([f"the {contact} stay {abs(res['contact_gap']):.2f} m {'above' if res['contact_gap'] > 0 else 'below'} "
               f"the top of {spec['on']} at the body's limits"] if abs(res.get("contact_gap", 0)) > 0.06 else [])
-    if look not in (None, "up", "down"):
-        E1, clamps = clamp_edits(_look_edits(E, look, res["J"], res["F"], cam))
+    if look is not None:
+        E1, clamps = clamp_edits(_look_edits(E, look, res["J"], res["F"], cam) if look not in ("up", "down") else
+                                 _cheat_nod(E, res["J"], res["F"], cam))
         gap = res.get("contact_gap")
         res = _place(spec, pk, pre, E1, reach, cam, blocks, others)
         res["contact_gap"] = res.get("contact_gap", gap)

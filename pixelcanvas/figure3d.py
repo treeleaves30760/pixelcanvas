@@ -328,11 +328,15 @@ FACE_POINTS = {  # head-frame (x her right... in units of the head height h) -> 
 }
 
 
-def face_surface(rig: Rig, xy: np.ndarray, lift: float = 0.004, male: Optional[bool] = None) -> np.ndarray:
+def face_surface(rig: Rig, xy: np.ndarray, lift: float = 0.004, male: Optional[bool] = None,
+                 frame: Optional[np.ndarray] = None) -> np.ndarray:
     """World points on the front of the face for head-frame offsets xy (units of h; x toward her right): a ray from
-    in front of the face straight back onto the cranium and jaw."""
+    in front of the face straight back onto the cranium and jaw. ``frame`` (3x3, columns x y z) lays the features
+    out in a frame turned from the head's own (the anime cheat of a turned face toward the viewer); the rays still
+    land on the head's solids."""
     from .render3d import intersect
-    Hd, h = rig.Hd, rig.h
+    h = rig.h
+    Hd = rig.Hd if frame is None else np.asarray(frame, float)
     if male is None:
         male = bool(getattr(rig, "male", False))
     xy = np.asarray(xy, float).reshape(-1, 2)
@@ -801,6 +805,9 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
     k = 0
     lens = {"long": 3.3, "medium": 1.75, "bob": 1.0, "short": 0.55, "spiky": 0.5, "ponytail": 0.5,
             "twintails": 0.62, "braid": 0.55, "braids": 0.55, "bun": 0.45, "buns": 0.45}
+    male = bool(getattr(rig, "male", False))
+    if male and style == "medium":
+        lens["medium"] = 1.1                      # a boy's medium cut ends at the nape, not on the shoulders
     Lb = lens.get(style, 1.5) * h
     # bangs: a row of locks over the forehead
     if bangs != "none":
@@ -819,7 +826,9 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
             down = -Hd[:, 1]
             d0 = unit(Hd[:, 2] * 0.3 + down * 0.9 + Hd[:, 0] * sweep)
             # blunt bangs end at the brows; side and parted bangs reach a little lower on one side
-            length = 0.42 * h * (1.0 if bangs == "blunt" else (0.85 + 0.28 * (i / (n - 1))))
+            # (only long hair lets a side-swept lock fall over an eye: shorter cuts keep the eyes clear)
+            reach = 0.28 if style == "long" and not male else 0.1
+            length = 0.42 * h * (1.0 if bangs == "blunt" else (0.85 + reach * (i / (n - 1))))
             if style == "spiky":
                 length *= 0.85
             def hug(i_):
@@ -833,7 +842,7 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
         for sg in (1.0, -1.0):
             root, nrm = _cap_point(rig, sg * 1.25, 0.25, 1.08)
             ln = {"short": 0.42, "bob": 0.9, "braid": 0.8, "braids": 0.8, "bun": 0.8, "buns": 0.8, "ponytail": 0.9,
-                  "twintails": 0.9}.get(style, 1.25) * h          # tied hair: face-framing locks to the jaw
+                  "twintails": 0.9}.get(style, 0.75 if male else 1.25) * h  # tied hair: face-framing locks to the jaw
             out += _lock(rig, owner, k, root, unit(-Hd[:, 1] + 0.3 * nrm), ln, r0 * 0.9, gvec, col, nseg=6, tip=0.1)
             k += 1
     # the back and the crown

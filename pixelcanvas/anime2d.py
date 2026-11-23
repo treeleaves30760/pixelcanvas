@@ -403,7 +403,7 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     if eye is not None:
         # the nose's outline only near profile: in three-quarter view it would leave an arc past the far cheek
         to_eye = np.asarray(eye, float) - J["head"]
-        if abs(float(rig.Hd[:, 0] @ to_eye)) > 0.8 * float(np.linalg.norm(to_eye)):
+        if abs(float(rig.Hd[:, 0] @ to_eye)) > 0.9 * float(np.linalg.norm(to_eye)):
             head_pr += _face_profile(rig, h)
     # no joint shared with the neck: the chin's line is always drawn
     parts.append(_solid("head", "skin", subj, "head", head_pr, {"head": J["head"]}, rad=0.42 * h, bias=0.08 * h,
