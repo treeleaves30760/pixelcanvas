@@ -449,20 +449,20 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
         if k_ == focus or not m.any():
             continue
         zk = float(np.median(fm["z"][fm["figs"][k_]]))
-        sk = float(sig_of(np.array(zk)))
+        sk = 0.6 * float(sig_of(np.array(zk)))      # a figure stays readable: softened, never smeared
         if sk < 0.6:
             base = np.where(m[..., None], img, base)
             continue
         c, a = _pm_blur(img, m, sk)
         base = base * (1 - a[..., None]) + c * a[..., None]
-    base = background_air(base, bg & ~anyfig, zb, zf, amount)
+    base = background_air(base, ~figs_d[focus], zb, zf, amount)
     base = paste_figure(base, img, fmask, fm.get("line_a"), S)
     return base, float((sb > 0.5).mean())
 
 
 def background_air(img: np.ndarray, bg: np.ndarray, zb: np.ndarray, zf: float, amount: float) -> np.ndarray:
     """Depth by value and colour, not by blur: behind the focus the background's value range is compressed toward
-    its own mean and its saturation lowered, more the farther (up to about a third), so the figure keeps the
+    its own mean and its saturation lowered, more the farther (up to about a sixth), so the figure keeps the
     strongest contrast and colour in the picture."""
     if not bg.any():
         return img
@@ -471,9 +471,9 @@ def background_air(img: np.ndarray, bg: np.ndarray, zb: np.ndarray, zf: float, a
     w = w * bg * float(np.clip(amount / 0.6, 0.0, 1.5))
     lab = _lab(np.clip(img, 0, 1))
     Lm = float(np.median(lab[..., 0][bg]))
-    k = (0.3 * w)[..., None]
-    lab[..., 0] = lab[..., 0] + (Lm + 6.0 - lab[..., 0]) * k[..., 0]
-    lab[..., 1:] = lab[..., 1:] * (1 - 0.9 * k)
+    k = cv2.GaussianBlur((0.16 * w).astype(np.float32), (0, 0), 3.0)[..., None]   # a smooth weight: no seams
+    lab[..., 0] = lab[..., 0] + (Lm - lab[..., 0]) * k[..., 0]
+    lab[..., 1:] = lab[..., 1:] * (1 - 0.8 * k)
     return np.clip(_rgb(lab), 0, 1)
 
 
