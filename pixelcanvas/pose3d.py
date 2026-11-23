@@ -1840,7 +1840,7 @@ def _look_edits(E: dict, look, J, F, cam: Camera) -> dict:
 
 # how far a looking face may turn away from the viewer: artists cheat the head toward the camera and let the eyes
 # do the rest of the looking (a three-quarter view at most; up and down a little)
-FACE_AWAY = {"turn": 50.0, "up": 20.0, "down": 24.0}
+FACE_AWAY = {"turn": 50.0, "up": 20.0, "down": 16.0}
 
 
 def _cheat_to_viewer(turn: float, nod: float, J, F, cam: Camera) -> Tuple[float, float]:

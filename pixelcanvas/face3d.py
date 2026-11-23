@@ -102,8 +102,8 @@ def _open_eye(out, e, s, sg, P, cx, cy, iris_rgb, lash_rgb, gx, gy, shape="round
     out_y = 0.14 - (0.08 if e in ("sad", "teary") else 0.0) + (0.06 if e in ("angry", "shout") else 0.0)
     out_y += {"sharp": 0.1, "droopy": -0.12, "narrow": 0.03}.get(shape, 0.0)
     fierce = e in ("angry", "shout")
-    upper = _curve([P(-0.52, -0.02 + tilt_in), P(-0.25, top * (0.62 if fierce else 0.94)), P(0.15, top),
-                    P(0.5, out_y + 0.04), P(0.56, out_y - 0.02)])
+    upper = _curve([P(-0.52, -0.02 + tilt_in), P(-0.25, top * (0.4 if fierce else 0.94)),
+                    P(0.15, top * (0.82 if fierce else 1.0)), P(0.5, out_y + 0.04), P(0.56, out_y - 0.02)])
     lo = 0.5 if opn >= 1 else 0.47
     bot = [P(0.52, out_y - 0.14), P(0.3, -0.84 * lo), P(-0.12, -lo), P(-0.48, -0.16)]
     lower = _curve(bot)
@@ -436,9 +436,10 @@ def _mouth_shapes(out: List[dict], e: str, detail: int = 1) -> None:
                           _curve([[0.075, my - 0.012], [0.05, my - 0.05], [-0.05, my - 0.05], [-0.075, my - 0.012]])])
     elif e == "shout":
         # the yell: a big trapezoid, wide at the top with sharp corners, deep and round below
-        loop = np.vstack([_curve([[-0.1, my + 0.022], [0.0, my + 0.012], [0.1, my + 0.022]], 8),
-                          _curve([[0.1, my + 0.022], [0.08, my - 0.07], [0.0, my - 0.135], [-0.08, my - 0.07],
-                                  [-0.1, my + 0.022]])])
+        # (the upper lip arches up and the corners pull down: a yell, not a laugh)
+        loop = np.vstack([_curve([[-0.1, my - 0.004], [-0.05, my + 0.024], [0.05, my + 0.024], [0.1, my - 0.004]], 8),
+                          _curve([[0.1, my - 0.004], [0.085, my - 0.075], [0.0, my - 0.13], [-0.085, my - 0.075],
+                                  [-0.1, my - 0.004]])])
     elif e == "panicked":
         xs = np.linspace(-0.085, 0.085, 11)
         top = np.stack([xs, my + 0.01 + 0.014 * (np.arange(11) % 2)], 1)
