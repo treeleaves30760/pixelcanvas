@@ -1300,12 +1300,104 @@ def drawn_corrections(p, labels: np.ndarray, table: List[dict]) -> Dict[int, Tup
 
 # ============================================================================================ cel shadows
 
-def _skin_shadow(rgb, depth: float = 1.0) -> Tuple[int, int, int]:
-    """A cel skin shadow: pink-warm (toward red), never brown or grey."""
-    r, g, b = (float(v) for v in rgb)
+# the scene's key light: one light per picture, from the scene kit and its time of day (a window by day, a low warm
+# sun at sunset, lamps overhead at night); the shadow hue leans toward the ambient sky of that time
+AMBIENT_HUE = {"day": 285.0, "sunset": 328.0, "night": 266.0}
+
+
+def scene_light(p) -> Optional[dict]:
+    """The key light of a scene kit's picture: ``deg`` / ``z`` (as ``plan light``), the light's colour ``key``, the
+    rim's colour ``rim`` and the ambient hue ``amb`` the shadows lean toward (OKLCh degrees). None with no kit."""
+    try:
+        from .scene3d import scene_rec
+        rec = scene_rec(p)
+    except Exception:  # noqa: BLE001
+        rec = None
+    if not rec:
+        return None
+    o = rec.get("opts", {})
+    t = str(o.get("time") or "day")
+    sgn = 1.0 if str(o.get("light") or "left").lower().startswith("l") else -1.0
+    if t == "sunset":
+        # the sun low on one side: a raking warm key, most of the figure in magenta-purple shade, a warm rim
+        return {"deg": 90.0 + 72.0 * sgn, "z": 0.2, "key": (255, 178, 112), "rim": (255, 196, 130),
+                "amb": AMBIENT_HUE["sunset"], "time": t}
+    if t == "night":
+        lamp = o.get("lamp")
+        lc = tuple(int(v) for v in coords.parse_colour(lamp)) if lamp else (255, 212, 150)
+        # lamps overhead: the light from above, toward the lamps in the picture (or the kit's light side), warm;
+        # deep blue shade
+        deg = 90.0 + 25.0 * sgn
+        ld = _lamp_direction(p)
+        if ld is not None:
+            deg = float(np.clip(ld, 40.0, 140.0))
+        return {"deg": deg, "z": 0.35, "key": lc, "rim": lc, "amb": AMBIENT_HUE["night"], "time": t}
+    # day: the window side, a little above
+    return {"deg": 90.0 + 48.0 * sgn, "z": 0.5, "key": (255, 246, 228), "rim": (255, 250, 238),
+            "amb": AMBIENT_HUE["day"], "time": t}
+
+
+def _lamp_direction(p) -> Optional[float]:
+    """The direction (plan light degrees) from the drawn figures toward the lamps of the scene, nearer lamps weighing
+    more; None with no lamp in the picture."""
+    try:
+        from .scene3d import LIGHT_NPZ
+        f = p.root / LIGHT_NPZ
+        if not f.exists():
+            return None
+        lamps = np.asarray(np.load(f, allow_pickle=False)["lamps"], float).reshape(-1, 2)
+    except Exception:  # noqa: BLE001
+        return None
+    if not len(lamps):
+        return None
+    cs = []
+    for el in DP.figures(p):
+        try:
+            cs.append(np.mean(dc.u2px(p, [el["j2d"]["head-top"], el["j2d"]["chin"]]), 0))
+        except Exception:  # noqa: BLE001
+            continue
+    c = np.mean(cs, 0) if cs else np.array([p.W / 2.0, p.H / 2.0])
+    v = lamps - c[None, :]
+    dist = np.linalg.norm(v, axis=1)
+    ok = dist > 1.0
+    if not ok.any():
+        return None
+    w = 1.0 / np.maximum(dist[ok], 0.05 * max(p.W, p.H))
+    u = (v[ok] / dist[ok, None] * w[:, None]).sum(0)
+    if np.linalg.norm(u) < 1e-6:
+        return None
+    return float(math.degrees(math.atan2(-u[1], u[0])) % 360.0)
+
+
+def hair_base(rgb) -> Tuple[int, int, int]:
+    """The flat colour of hair: black hair is painted a deep blue-grey (anime never fills hair with black, so its
+    shadow and ring still read); other colours as given."""
+    rgb = tuple(int(v) for v in rgb[:3])
+    L, C, h = dc.rgb_to_lch(rgb)
+    if L >= 27.0:
+        return rgb
+    return dc.lch_to_rgb(27.0, max(C, 7.0), _toward(h, 272.0, 0.5) if C > 3 else 272.0)
+
+
+def ambient_hue(p) -> float:
+    sl = dc.dstate(p).get("key_light") or {}
+    return float(sl.get("amb", AMBIENT_HUE["day"]))
+
+
+def _skin_shadow(rgb, depth: float = 1.0, amb: float = 285.0) -> Tuple[int, int, int]:
+    """A cel skin shadow: rosy, warm-red shifted and a little more saturated (never brown or grey); a touch of the
+    ambient hue at night or at sunset."""
+    L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
     k = min(1.6, depth)
-    return (int(np.clip(r * (1 - 0.05 * k), 0, 255)), int(np.clip(g * (1 - 0.2 * k), 0, 255)),
-            int(np.clip(b * (1 - 0.15 * k), 0, 255)))
+    h2 = _toward(h, 18.0, 0.85)
+    if abs(((amb - 18.0 + 540) % 360) - 180) > 40:          # a cool or magenta ambient pulls the rose a little
+        h2 = _toward(h2, amb, 0.15)
+    return dc.lch_to_rgb(max(8.0, L - 11.0 * k), C * (1.0 + 0.45 * k) + 2.0 * k, h2)
+
+
+def _toward(h, target, k):
+    dh = ((target - h + 540) % 360) - 180
+    return (h + k * dh) % 360
 
 
 def do_cel_shade(ctx, who: str = "all"):
@@ -1320,13 +1412,26 @@ def do_cel_shade(ctx, who: str = "all"):
     subjects, with_blocks = _subjects(p, who)
     lab, z, nrm, s = mp["lab"], mp["z"], mp["nrm"], mp["s"]
     tb = mp["table"]
+    lab = _desliver(lab, tb)
     Hl, Wl = lab.shape
+    # one key light per picture: a scene kit's time and side give it unless `plan light` set one
+    sl = scene_light(p)
+    if sl is not None and not d["light"].get("set"):
+        d["light"].update({"deg": sl["deg"], "z": sl["z"]})
+    d["key_light"] = sl or {"amb": AMBIENT_HUE["day"], "time": "day"}
+    amb = float(d["key_light"]["amb"])
     lv = dc.light_vec(d)
     lam = (nrm * lv[None, None, :].astype(np.float32)).sum(-1)
     S = float(max(p.W, p.H))
     ops = []
     figs = {el["subject"]: el for el in DP.figures(p)}
     keep = set(subjects) | ({"@" + b["name"] for b in DP.blocks_rec(p)} if with_blocks else set())
+    body_ks = [k for k, t in enumerate(tb) if t["subj"] in keep and t["drawn"] and not t.get("block")
+               and t["mat"] != "hair" and t["group"] != "head" and not t["group"].startswith("hand")
+               and not str(t["mat"]).startswith("prop:")]
+    # the 3D tube normals turn only across a limb; the drawn shape's own roundness (an inflated silhouette) turns
+    # them along it too, so the shoulder's top faces up and a hem faces down: the terminator follows the form
+    nrm = _inflated_normals(nrm, lab, body_ks, 0.75)
     # screen-space cast shadows: a pixel is shaded when, toward the light, a nearer part of the same figure is
     # in front (under bangs, a chin, an arm, a skirt)
     subj_of = np.array([t["subj"] for t in tb] + [""], object)
@@ -1335,6 +1440,7 @@ def do_cel_shade(ctx, who: str = "all"):
     L2 = L2 / max(np.linalg.norm(L2), 1e-6)
     cast = np.zeros_like(lab, bool)          # long reach: an arm on the body, a skirt on the legs
     near = np.zeros_like(lab, bool)          # short reach: the bangs on the forehead, the chin on the neck
+    occl = np.zeros_like(lab, bool)          # contact: right under a nearer part (the deeper tone)
     for subj in subjects:
         el = figs.get(subj)
         if el is None:
@@ -1349,8 +1455,19 @@ def do_cel_shade(ctx, who: str = "all"):
             M = np.float32([[1, 0, -dx], [0, 1, -dy]])
             zs = cv2.warpAffine(zm, M, (Wl, Hl), flags=cv2.INTER_NEAREST, borderValue=1e4)
             tgt |= mine & (zs < z - body.h * 0.1)
+        # occlusion: just under a nearer part of the same figure (a skirt hem on the thighs, the chin on the neck,
+        # a sleeve on the wrist), the deeper second tone; a short reach straight down, whatever the light
+        lab_m = np.where(mine, lab, -2).astype(np.float32)
+        for frac in (0.03, 0.06, 0.09):
+            r = max(1.0, hpx * frac)
+            M = np.float32([[1, 0, 0], [0, 1, r]])
+            zs = cv2.warpAffine(zm, M, (Wl, Hl), flags=cv2.INTER_NEAREST, borderValue=1e4)
+            ls = cv2.warpAffine(lab_m, M, (Wl, Hl), flags=cv2.INTER_NEAREST, borderValue=-2)
+            occl |= mine & (zs < z - body.h * 0.025) & (ls != lab) & (ls >= 0)
     # hair is shaded as one mass, not lock by lock: its normals smoothed over the whole hair of each figure
     lam_hair = lam.copy()
+    lv_r = np.array([lv[0], lv[1], min(float(lv[2]), 0.25)], np.float64)    # a raking light on the hair too
+    lv_r /= max(1e-6, float(np.linalg.norm(lv_r)))
     for subj in subjects:
         el = figs.get(subj)
         if el is None:
@@ -1364,13 +1481,15 @@ def do_cel_shade(ctx, who: str = "all"):
         ns = np.stack([cv2.GaussianBlur((nrm[..., c] * hm).astype(np.float32), (0, 0), sig) for c in range(3)], -1)
         ns = ns / np.maximum(w[..., None], 1e-4)
         ns /= np.maximum(np.linalg.norm(ns, axis=-1, keepdims=True), 1e-4)
-        lh = (ns * lv[None, None, :].astype(np.float32)).sum(-1)
+        # and the mass as one pillow: its far edge turns away from the light (smoothing alone leaves it flat)
+        ns = _inflated_normals(ns, np.where(hm, 0, -1).astype(np.int32), [0], 1.3)
+        lh = (ns * lv_r[None, None, :].astype(np.float32)).sum(-1)
         lam_hair[hm] = lh[hm]
     # one light, simple shapes: the lighting is smoothed inside each part before it is cut, so the terminator
     # runs as one calm curve along a limb or the torso (no wobble from the tube's facets, no patches)
     # the cut uses a raking version of the plan light (an illustrator's light comes from the side, so every form
     # gets a readable shadow side; a light from the front alone leaves the limbs flat)
-    lv_c = np.array([lv[0], lv[1], min(float(lv[2]), 0.3)], np.float64)
+    lv_c = np.array([lv[0], lv[1], min(float(lv[2]), 0.12)], np.float64)
     lv_c /= max(1e-6, float(np.linalg.norm(lv_c)))
     lam_c = (nrm * lv_c[None, None, :].astype(np.float32)).sum(-1)
     lam_s = _part_smoothed(lam_c, lab, [k for k, t in enumerate(tb) if t["subj"] in keep and t["drawn"]
@@ -1391,7 +1510,8 @@ def do_cel_shade(ctx, who: str = "all"):
             shade_parts[rn][0][...] |= m            # the far leg: in shadow as one shape
             continue
         if rn not in shade_parts:
-            shade_parts[rn] = (np.zeros_like(m), np.zeros_like(m), tuple(t["rgb"]))
+            shade_parts[rn] = (np.zeros_like(m), np.zeros_like(m),
+                               hair_base(tuple(t["rgb"])) if t["mat"] == "hair" else tuple(t["rgb"]))
         if t["mat"] == "skin":
             skin_regions.add(rn)
         sm, dm, _ = shade_parts[rn]
@@ -1399,9 +1519,11 @@ def do_cel_shade(ctx, who: str = "all"):
             if float(np.median(lam[m])) < 0.12:
                 sm |= m
             continue
-        thr = 0.05                               # one terminator for skin and cloth alike: one consistent light
+        thr = 0.12                               # one terminator for skin and cloth alike: one consistent light
         if t["mat"] == "hair":
-            sm |= m & near      # the hair: short cast shadows; its cel band and under-layer come from _hair_bands
+            # the hair mass's own shadow side (its normals smoothed as one mass) and the short cast shadows of the
+            # locks in front; its under-layer and the ring come from _hair_underlayer / _hair_bands
+            sm |= m & ((lam_hair < -0.08) | near)
         elif str(t["mat"]).startswith("prop:"):
             # a held thing (an umbrella, a sword): one tone per part, its ribs and edges do not band it
             if float(np.median(lam_s[m])) < thr:
@@ -1411,6 +1533,25 @@ def do_cel_shade(ctx, who: str = "all"):
         elif t["group"] == "head":
             # the face stays lit: a thin edge on its far side, the shadow under the bangs and the chin
             sm |= m & ((lam < (-0.35 if t["name"] != "head" else -0.72)) | near)
+            hair_m = np.isin(lab, [j for j, u in enumerate(tb) if u["subj"] == t["subj"] and u["mat"] == "hair"])
+            if t["name"] == "head" and hair_m.any():
+                # the bangs cast a hard band on the forehead (down and away from the light): the shape of their
+                # tips, moved down
+                ys_ = np.nonzero(m)[0]
+                hh = float(ys_.max() - ys_.min() + 1)
+                bm = hair_m & np.isin(lab, [j for j, u in enumerate(tb) if u["subj"] == t["subj"]
+                                            and str(u["name"]).startswith("bangs")])
+                if not bm.any():
+                    bm = hair_m
+                dy, dx = 0.17 * hh, -0.05 * hh * float(np.sign(L2[0]))
+                Mb = np.float32([[1, 0, dx], [0, 1, dy]])
+                band = cv2.warpAffine(bm.astype(np.uint8), Mb, (Wl, Hl), flags=cv2.INTER_NEAREST) > 0
+                sm |= m & band & ~bm
+            if t["name"] == "neck" and hair_m.any():
+                # the hair's shadow on the neck: next to the hair hanging beside or behind it
+                ys_ = np.nonzero(m)[0]
+                r_ = max(1, int(0.35 * (ys_.max() - ys_.min() + 1)))
+                sm |= m & (cv2.dilate(hair_m.astype(np.uint8), np.ones((r_, r_), np.uint8)) > 0)
             if t["name"] == "neck":
                 # the chin's shadow on the neck: a band under the jaw line, as cel faces draw it
                 hk_ = [j for j, u in enumerate(tb) if u["subj"] == t["subj"] and u["name"] == "head"]
@@ -1422,13 +1563,25 @@ def do_cel_shade(ctx, who: str = "all"):
                     for k_ in range(1, dpx + 1):
                         under[k_:] |= hm_[:-k_]
                     sm |= m & under
+                    dm |= m & under & occl
         else:
             sm |= m & ((lam_s < thr) | cast | near)
+            if not t["group"].startswith("hand"):
+                dm |= m & occl
     files = ["layers/shade.png", "draw/r3d/shade2d.npz"]
+    from .scene3d import scene_rec
+    relit = scene_rec(p) is not None and (p.root / "layers" / "light.png").exists()
+    if relit:
+        files.append("layers/light.png")
     step = p.begin_step(files)
     try:
-        r_px = 0.005 * S
-        min_a = (0.016 * S) ** 2
+        if relit:
+            # the scene's light on the figures again, now that their colour areas are final (it follows them to
+            # their outlines)
+            from .scene3d import relight
+            relight(p)
+        r_px = 0.0028 * S         # a thin limb keeps its shadow side (a wider opening erased it)
+        min_a = (0.011 * S) ** 2
         for rn, (sm, dm, rgb) in shade_parts.items():
             for mm, depth in ((sm, 1.0), (dm, 1.6)):
                 if not mm.any():
@@ -1437,11 +1590,12 @@ def do_cel_shade(ctx, who: str = "all"):
                 from .regions import clean_name
                 rc = clean_name(rn)
                 reg = p.region_mask(rc) if rc in p.state.get("regions", {}) else big
-                big = S2.clean_shape(big, r_px, min_a) & reg
+                fine = depth > 1.0 or rn in skin_regions
+                big = S2.clean_shape(big, 0.55 * r_px if fine else r_px, 0.3 * min_a if fine else min_a) & reg
                 if big.sum() < 6:
                     continue
                 col = _block_shadow(rgb) if rn in {t["region"] for t in tb if t.get("block")} else \
-                    _skin_shadow(rgb, depth) if rn in skin_regions else _cel_shadow(rgb, depth)
+                    _skin_shadow(rgb, depth, amb) if rn in skin_regions else _cel_shadow(rgb, depth, amb)
                 ops.append(Fill(mask_rle=mask_to_rle(big), color=tuple(int(c) for c in col), feather=0.6))
         ops += _hair_underlayer(p, mp, subjects)
         ops += _hair_bands(p, mp, subjects, lv)
@@ -1473,15 +1627,55 @@ def do_cel_shade(ctx, who: str = "all"):
     return rep
 
 
-def _cel_shadow(rgb, depth: float = 1.0) -> Tuple[int, int, int]:
-    """The cel shadow tone: the painter's shadow (hue-shifted, darker); on dark cloth (navy, black) a guaranteed
-    visible step: much darker and a little toward blue-violet, so the form reads on a dark uniform."""
+def _cel_shadow(rgb, depth: float = 1.0, amb: float = 285.0) -> Tuple[int, int, int]:
+    """The cel shadow tone of cloth (or anything not skin): darker, hue turned toward the scene's ambient hue
+    (blue-violet by day, deep blue at night, magenta-purple at sunset), a little more saturated; never grey. White
+    takes a clear tinted shade; navy and black keep a readable deep coloured step (not black)."""
     L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
-    if L >= 38.0:
-        return dc.shadow_of(rgb, depth)
-    from .draw_scene import _toward
-    L2 = max(3.0, L * (0.5 if depth <= 1.0 else 0.35))
-    return dc.lch_to_rgb(L2, C * 1.15 + 5.0, _toward(h, 285.0, 0.3) if C > 4 else 285.0)
+    dl = (6.0 + 0.14 * L) * depth
+    if L < 38.0:
+        dl = L * (0.27 if depth <= 1.0 else 0.42)
+    L2 = max(4.0, L - dl)
+    # the ambient tint shows on light colours; dark ones (black boots, navy) keep their own hue, not a new colour
+    add = 18.0 * max(0.0, 1.0 - C / 40.0) * min(depth, 1.3) * float(np.clip((L - 22.0) / 40.0, 0.0, 1.0))
+    C2 = C * (1.1 if C < 25.0 else 1.0) + add
+    if C < 6.0:
+        h2 = amb
+    elif 0 <= h < 120 or h > 345:
+        h2 = _toward(h, amb, 0.08 * depth)                    # warm cloth: toward red-purple, slowly
+    else:
+        h2 = _toward(h, amb, 0.3 * depth)
+    return dc.lch_to_rgb(L2, C2, h2)
+
+
+def _inflated_normals(nrm: np.ndarray, lab: np.ndarray, ks: List[int], w: float) -> np.ndarray:
+    """The normals with each part ``k`` of ``ks`` blended with its inflated silhouette: the shape seen as a pillow
+    (a blurred mask as a height field), its slope as the normal. ``w`` = the pillow's weight."""
+    out = nrm.copy()
+    H, W = lab.shape
+    for k in ks:
+        m = lab == k
+        if m.sum() < 30:
+            continue
+        ys, xs = np.nonzero(m)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        dist = cv2.distanceTransform(np.pad(m[y0:y1, x0:x1], 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        R = float(dist.max())
+        if R < 2:
+            continue
+        sig = max(1.0, 0.9 * R)
+        pad = int(2.5 * sig) + 2
+        Y0, Y1, X0, X1 = max(0, y0 - pad), min(H, y1 + pad), max(0, x0 - pad), min(W, x1 + pad)
+        mm = m[Y0:Y1, X0:X1]
+        hgt = cv2.GaussianBlur(mm.astype(np.float32), (0, 0), sig)
+        gy, gx = np.gradient(hgt)
+        g = 1.6 * sig
+        ni = np.stack([-gx * g, -gy * g, np.ones_like(gx)], -1)
+        ni /= np.maximum(np.linalg.norm(ni, axis=-1, keepdims=True), 1e-6)
+        sub = out[Y0:Y1, X0:X1]
+        b = sub[mm] + w * ni[mm]
+        sub[mm] = b / np.maximum(np.linalg.norm(b, axis=-1, keepdims=True), 1e-6)
+    return out
 
 
 def _part_smoothed(val: np.ndarray, lab: np.ndarray, ks: List[int], sig: float) -> np.ndarray:
@@ -1497,8 +1691,11 @@ def _part_smoothed(val: np.ndarray, lab: np.ndarray, ks: List[int], sig: float) 
         y0, y1 = max(0, ys.min() - pad), min(H, ys.max() + 1 + pad)
         x0, x1 = max(0, xs.min() - pad), min(W, xs.max() + 1 + pad)
         mm = m[y0:y1, x0:x1].astype(np.float32)
-        num = cv2.GaussianBlur(val[y0:y1, x0:x1].astype(np.float32) * mm, (0, 0), sig)
-        den = cv2.GaussianBlur(mm, (0, 0), sig)
+        # never wider than a third of the part's own half width: a thin limb keeps its lit and its shadow side
+        R = float(cv2.distanceTransform(np.pad(m[y0:y1, x0:x1], 1).astype(np.uint8), cv2.DIST_L2, 5).max())
+        sg = max(0.8, min(sig, 0.35 * R))
+        num = cv2.GaussianBlur(val[y0:y1, x0:x1].astype(np.float32) * mm, (0, 0), sg)
+        den = cv2.GaussianBlur(mm, (0, 0), sg)
         sub = out[y0:y1, x0:x1]
         sel = mm > 0
         sub[sel] = (num / np.maximum(den, 1e-4))[sel]
@@ -1535,8 +1732,9 @@ def _far_limbs(lab: np.ndarray, z: np.ndarray, tb: List[dict], subjects: List[st
 
 
 def _hair_bands(p, mp: dict, subjects: List[str], lv) -> list:
-    """A highlight on the crown on the lit side (the anime 'angel ring'): a few short pieces with pointed lower
-    edges, on the hair cap only (never across the bangs, where a band reads as a headband); spiky hair gets none."""
+    """The anime 'angel ring': one highlight band round the head's dome, concentric with the top of the hair seen in
+    the picture, about a third of the way down from the crown, shifted toward the light, its lower edge in points
+    (a row of teeth, one per lock), across the cap and the bangs alike; spiky hair gets none."""
     from .draw_render import look_of
     from .ops import Fill, mask_to_rle
     out = []
@@ -1548,48 +1746,118 @@ def _hair_bands(p, mp: dict, subjects: List[str], lv) -> list:
             continue
         body, J, F = DP._fig_state(el)
         rig = F3.Rig(body, J, F)
-        h = rig.h
-        Hd = rig.Hd
         c = rig.cr_c
-        y0 = 0.3 * h
-        R0 = 0.45 * h
-        # an arc on the lit side of the crown, its lower edge in points
-        side = 1.0 if lv[0] > 0 else -1.0
-        th = np.linspace(-0.5, 0.5, 40) * math.pi + side * 0.35
-        teeth = np.abs(np.sin(th * 6.0)) ** 2
-        up = [c + Hd @ np.array([R0 * math.sin(t), y0, R0 * math.cos(t)]) for t in th]
-        dn = [c + Hd @ np.array([R0 * 0.99 * math.sin(t), y0 - (0.03 + 0.1 * tt) * h, R0 * 0.99 * math.cos(t)])
-              for t, tt in zip(th, teeth)]
-        P3 = np.array(up + dn[::-1])
-        nrm = (P3 - c)
-        vis = (nrm * (cam.C - P3)).sum(1) > 0
-        if vis.mean() < 0.3:
-            continue
-        q, zz = cam.project(P3)
         hc, zh = cam.project(c[None])
-        if 2.4 * R0 * cam.f / max(float(zh[0]), 1e-3) < 70:
-            continue                    # a small head on the canvas: no ring (it would read as crumbs)
-        if float(np.median(q[:, 1])) > float(hc[0, 1]):
-            continue                    # seen from below, the crown is out of sight: no band on the forehead
-        band = dc.poly_mask(p.H, p.W, q)
+        if float(zh[0]) <= 0.1:
+            continue
+        # the crown in sight: the head's up vector must not point away from the camera (seen from below)
+        upv = rig.Hd @ np.array([0.0, 1.0, 0.0])
+        top3 = c + upv * 0.5 * rig.h
+        tq, _ = cam.project(top3[None])
+        if float(tq[0, 1]) > float(hc[0, 1]):
+            continue                    # upside down in the picture: no ring
         hair_ids = [k for k, t in enumerate(tb) if t["subj"] == el["subject"] and t["mat"] == "hair"]
+        if not hair_ids:
+            continue
         hm = _smooth_up(np.isin(lab, hair_ids), p)
-        # only where the band faces the camera: the head's front half in the picture
+        cx, cy = float(hc[0, 0]), float(hc[0, 1])
+        # the dome's radius from the hair itself: the top of the hair right above the head's centre
+        col_ = hm[:, int(np.clip(cx, 0, p.W - 1))]
+        ys_ = np.nonzero(col_[: int(np.clip(cy, 1, p.H))])[0]
+        if not len(ys_):
+            continue
+        R = cy - float(ys_.min())
+        if R < 0.018 * max(p.W, p.H):
+            continue                    # a small head on the canvas: no ring (it would read as crumbs)
+        ang_up = math.atan2(-(float(tq[0, 1]) - cy), float(tq[0, 0]) - cx)     # the head's up in the picture
+        side = 1.0 if lv[0] > 0 else -1.0
+        th = np.linspace(-1.05, 1.05, 90)
+        th0 = ang_up - side * 0.22     # turned toward the light
+        r_out, r_in = 0.8 * R, 0.7 * R
+        n_teeth = 8
+        teeth = np.abs(np.sin((th + 1.05) / 2.1 * math.pi * n_teeth)) ** 1.5
+        outer = [(cx + r_out * math.cos(th0 + t), cy - r_out * math.sin(th0 + t)) for t in th]
+        inner = [(cx + (r_in - 0.09 * R * tt) * math.cos(th0 + t), cy - (r_in - 0.09 * R * tt) * math.sin(th0 + t))
+                 for t, tt in zip(th, teeth)]
+        # the band thins out toward its two ends (a crescent): the ring is brightest where it faces the light
+        taper = np.clip(1.0 - (np.abs(th) / 1.05) ** 2, 0.0, 1.0)
+        outer = [(cx + (r_in + (r_out - r_in) * (0.25 + 0.75 * tp)) * math.cos(th0 + t),
+                  cy - (r_in + (r_out - r_in) * (0.25 + 0.75 * tp)) * math.sin(th0 + t)) for t, tp in zip(th, taper)]
+        band = dc.poly_mask(p.H, p.W, np.array(outer + inner[::-1]))
+        for gk in (2, 5):               # two narrow gaps between locks: pieces, not a headband
+            tg = -1.05 + (gk + 0.5) / n_teeth * 2.1
+            a0, a1 = th0 + tg - 0.05, th0 + tg + 0.05
+            wedge = [(cx, cy)] + [(cx + 1.2 * R * math.cos(a_), cy - 1.2 * R * math.sin(a_))
+                                  for a_ in np.linspace(a0, a1, 6)]
+            band &= ~dc.poly_mask(p.H, p.W, np.array(wedge))
         band &= hm
-        # on the top mass (cap and back locks), never across the bangs, where a band reads as a headband
-        bang_ids = [k for k in hair_ids if str(tb[k]["name"]).startswith("bangs")]
-        if bang_ids:
-            band &= ~_smooth_up(np.isin(lab, bang_ids), p)
-        # one clean zig-zag band: no cuts, no crumbs
+        face = _smooth_up(np.isin(lab, [k for k, t in enumerate(tb) if t["subj"] == el["subject"]
+                                        and t["group"] == "head"]), p)
+        band &= ~face
         nlab, cl, st, _ = cv2.connectedComponentsWithStats(band.astype(np.uint8), 8)
-        band = np.isin(cl, [i for i in range(1, nlab) if st[i, cv2.CC_STAT_AREA] >= (0.01 * max(p.W, p.H)) ** 2])
+        band = np.isin(cl, [i for i in range(1, nlab) if st[i, cv2.CC_STAT_AREA] >= (0.006 * max(p.W, p.H)) ** 2])
         if band.sum() < 10:
             continue
-        hairc = tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair"))
-        ring = dc.light_of(hairc, 0.8)
-        if dc.lum(hairc) < 30:          # dark hair: a cool tinted shine, not grey
-            ring = tuple(int(c + (t_ - c) * 0.55) for c, t_ in zip(hairc, (80, 90, 125)))
+        hairc = hair_base(tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair")))
+        ring = dc.light_of(hairc, 1.0)
+        if dc.lum(hairc) < 40:          # dark hair: the hair's own hue, clearly lighter, a touch cool (not grey)
+            L, C, h = dc.rgb_to_lch(hairc)
+            ring = dc.lch_to_rgb(min(62.0, L + 20.0), C + 3.0, _toward(h, 265.0, 0.25) if C > 3 else 265.0)
         out.append(Fill(mask_rle=mask_to_rle(band), color=ring, feather=0.6))
+    return out
+
+
+def _desliver(lab: np.ndarray, tb: List[dict]) -> np.ndarray:
+    """The label map without slivers: one or two pixel strips of a large part showing between two others (a shirt
+    hem between a blazer and trousers) take the label of the part round them, so no white line or stray shadow
+    shows on a uniform. Thin parts of their own (a ribbon, a strand, a finger) are kept."""
+    out = lab.copy()
+    sl = np.zeros(lab.shape, bool)
+    ker = np.ones((3, 3), np.uint8)
+    small = (0.03 * max(lab.shape)) ** 2
+    for k, t in enumerate(tb):
+        if t.get("block") or t["mat"] == "hair" or t["group"] in ("head", "face")                 or str(t["group"]).startswith("hand"):
+            continue
+        m = lab == k
+        n = int(m.sum())
+        if n < 60:
+            continue
+        rest = m
+        if t["mat"] != "skin":
+            op = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, ker) > 0
+            if op.sum() >= 0.5 * n:     # (a thin part of its own is kept whole)
+                sl |= m & ~op
+                rest = op
+        # small pieces cut off from the part's main body (a shirt tail or the bare torso peeking between a blazer
+        # hem and trousers): they read as holes in the clothes
+        nc, cl, st, _ = cv2.connectedComponentsWithStats(rest.astype(np.uint8), 8)
+        if nc > 2:
+            areas = st[1:, cv2.CC_STAT_AREA]
+            big = float(areas.max())
+            for i, a_ in enumerate(areas, 1):
+                if a_ < 0.25 * big and a_ < small:
+                    sl |= cl == i
+        # an inner layer (a shirt, the bare torso) showing in small pieces walled in by the outer clothes (a blazer
+        # hem and trousers): a hole in the uniform, not a garment; where it meets the skin (a collar's V) it stays
+        if t["mat"] in ("shirt", "blouse") or t.get("name") == "torso":
+            for i in range(1, nc):
+                if st[i, cv2.CC_STAT_AREA] >= 0.25 * small:
+                    continue
+                pc = cl == i
+                ring = (cv2.dilate(pc.astype(np.uint8), ker, iterations=2) > 0) & ~pc
+                nb = lab[ring]
+                if not len(nb):
+                    continue
+                cloth = np.array([j >= 0 and j != k and tb[j]["subj"] == t["subj"] and tb[j]["mat"] not in
+                                  ("skin", "hair", t["mat"]) and tb[j]["group"] != "head" for j in nb])
+                if cloth.mean() > 0.8:
+                    sl |= pc
+    if not sl.any():
+        return out
+    _, (iy, ix) = ndi.distance_transform_edt(sl, return_indices=True)
+    rep = lab[iy, ix]
+    ok = sl & (rep >= 0)
+    out[ok] = rep[ok]
     return out
 
 
@@ -1655,10 +1923,14 @@ def _hair_underlayer(p, mp: dict, subjects: List[str]) -> list:
         m = S2.clean_shape(m, 0.004 * max(p.W, p.H), (0.01 * max(p.W, p.H)) ** 2)
         if m.sum() < 10:
             continue
-        hairc = tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair"))
-        col = dc.shadow_of(hairc, 1.0)
-        if dc.lum(hairc) < 30:      # dark hair: the under-layer clearly deeper than the base, a little cool
-            col = (hairc[0] * 0.35, hairc[1] * 0.35, hairc[2] * 0.35 + 6)
+        hairc = hair_base(tuple(next(t["rgb"] for t in tb if t["subj"] == el["subject"] and t["mat"] == "hair")))
+        # the under-layer: the hair's shadow tone toward the scene's ambient, a step deeper; dark hair stays a
+        # deep coloured tone (never a black hole under the hair)
+        col = _cel_shadow(hairc, 1.25, ambient_hue(p))
+        if dc.lum(hairc) < 40:
+            L, C, h = dc.rgb_to_lch(hairc)
+            col = dc.lch_to_rgb(max(8.0, L * 0.68), C + 6.0, _toward(h, ambient_hue(p), 0.35) if C > 3
+                                else ambient_hue(p))
         out.append(Fill(mask_rle=mask_to_rle(m), color=tuple(int(c) for c in col), feather=0.6))
     return out
 
@@ -1773,6 +2045,7 @@ def flat_drawn(ctx, rep) -> None:
     if mp is None:
         return
     lab, tb = mp["lab"], mp["table"]
+    lab = _desliver(lab, tb)
     keep = set(drawn(p))
     keep |= {"@" + b["name"] for b in DP.blocks_rec(p)} if "@scene" in keep else set()
     up = cv2.resize(lab, (p.W, p.H), interpolation=cv2.INTER_NEAREST)
@@ -1793,6 +2066,8 @@ def flat_drawn(ctx, rep) -> None:
             rgb = swatch(p, clean_name(rn))
         except Exception:  # noqa: BLE001
             pass
+        if tb[ks[0]]["mat"] == "hair":
+            rgb = hair_base(rgb)
         ops.append(Fill(mask_rle=mask_to_rle(cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0),
                         color=tuple(int(c) for c in rgb), feather=0.8))
         masks[clean_name(rn)] = m
