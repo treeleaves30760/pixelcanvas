@@ -418,7 +418,7 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
         return img, 0.0
     zf = float(np.median(fm["z"][fmask]))
     # modest and depth-graded: shapes stay readable (depth comes mostly from the air: background_air)
-    sig_max = max(0.8, amount * 0.0025 * S)
+    sig_max = max(0.6, amount * 0.0012 * S)
     lw = dc.disk(max(1.5, 0.006 * S))
     figs_d = {k_: cv2.dilate(m.astype(np.uint8), lw) > 0 for k_, m in fm["figs"].items()}
     anyfig = np.zeros_like(fmask)
