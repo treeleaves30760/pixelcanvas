@@ -493,7 +493,7 @@ def _ink_rgb(rgb, kind: str) -> Tuple[int, int, int]:
 
 
 def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], light_deg: float, seed: int,
-                 n_knots: int = 28, ends=None, join_w=None) -> List[List[float]]:
+                 n_knots: int = 28, ends=None, join_w=None, tip: float = 0.7) -> List[List[float]]:
     """A hand-inked weight along one line, as ``wprof`` knots [[arc fraction, factor], ...] (mean about 1):
     heavier where the outline's outer side faces away from the light (the shadow side and the underside), thinner
     toward the light, thinner on tight curves (thinner than 6 widths of radius), and a slow pressure swell of a
@@ -519,10 +519,10 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
     cross = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])
     kap = cross / (np.linalg.norm(d1, axis=1) ** 3 + 1e-9)
     kap = ndi.gaussian_filter1d(kap, max(1.0, 1.5 * w_px / max(L / n, 1e-6)), mode="nearest")
-    f *= np.clip(0.55 + 0.45 * (1.0 / (kap * 6.0 * max(w_px, 1.0) + 1e-9)), 0.55, 1.0)
+    f *= np.clip(tip + (1 - tip) * (1.0 / (kap * 6.0 * max(w_px, 1.0) + 1e-9)), tip, 1.0)
     rng = np.random.default_rng(seed)
     per = rng.uniform(0.35, 0.8)
-    f *= 1.0 + 0.07 * np.sin(2 * math.pi * t / per + rng.uniform(0, 6.3)) + 0.03 * np.sin(
+    f *= 1.0 + 0.05 * np.sin(2 * math.pi * t / per + rng.uniform(0, 6.3)) + 0.02 * np.sin(
         2 * math.pi * t / (per * 0.37) + rng.uniform(0, 6.3))
     f /= max(1e-6, float(f.mean()))
     # where the line goes under another form it keeps most of its weight, eased a little so two ends meeting
@@ -541,6 +541,23 @@ def line_profile(path: np.ndarray, w_px: float, nrm_out: Optional[np.ndarray], l
     e_f = min(0.3, (6.0 * w_px + 4.0) / L)
     tk = np.unique(np.concatenate([np.linspace(0, 1, n_knots), np.linspace(0, e_f, 5), np.linspace(1 - e_f, 1, 5)]))
     return [[round(float(a), 3), round(float(b), 3)] for a, b in zip(tk, np.interp(tk, t, f))]
+
+
+def _ease_corners(P: np.ndarray, closed: bool, sigma: float) -> np.ndarray:
+    """A contour drawn in one sweep: the facets and kinks of the shape it follows rounded off (a gaussian along the
+    line, ``sigma`` in samples); an open line keeps its two ends where they are."""
+    P = np.asarray(P, float)
+    n = len(P)
+    if n < 5 or sigma < 0.5:
+        return P
+    sg = min(sigma, n / 6.0)
+    if closed:
+        return S2.smooth_closed(P, sg)
+    Q = np.stack([ndi.gaussian_filter1d(P[:, j], sg, mode="nearest") for j in range(2)], 1)
+    # pin the ends: blend back to the original over about two sigmas from each end
+    i = np.arange(n, dtype=float)
+    a = np.clip(np.minimum(i, n - 1 - i) / max(2.0 * sg, 1.0), 0, 1)[:, None]
+    return P * (1 - a) + Q * a
 
 
 def end_taper(ends, closed: bool) -> str:
@@ -624,7 +641,8 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 # bigger forms take a heavier line (torso > leg > arm > neck > hand > foot)
                 ref = torso_rad.get(pt["subj"], 0.17) * 0.4
                 w *= float(np.clip((float(pt.get("rad", ref)) / max(ref, 1e-6)) ** 0.3, 0.72, 1.1))
-            out.append({"pts": st["pts"], "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
+            pts_ = st["pts"] if block else _ease_corners(st["pts"], st["closed"], 0.004 * S / step)
+            out.append({"pts": pts_, "closed": st["closed"], "w": w, "part": pt, "k": k, "rgb": rgb,
                         "cls": c, "ends": st.get("ends"), "nrm": st.get("nrm"), "block": bool(block),
                         "i0": st.get("i0"), "i1": st.get("i1"), "n": st.get("n")})
             mine.append(out[-1])
@@ -804,7 +822,11 @@ def face_specs(p, sc: dict, el: dict) -> Tuple[list, List[dict]]:
     for sp in specs:
         P = sp["px"]
         # brows show through the bangs (as anime draws them); everything else only where the face shows
-        vis = sp["vis"] & ((R.at(P) == hk) | bool(sp.get("float")) | (sp["kind"] in ("brow", "mark")))
+        on_face = R.at(P) == hk
+        vis = sp["vis"] & (on_face | bool(sp.get("float")) | (sp["kind"] in ("brow", "mark")))
+        if sp["kind"] == "brow" and on_face.mean() >= 0.3:
+            # a brow mostly on the face: the bangs over part of it hide that part (no line across the hair)
+            vis = vis & ndi.binary_dilation(on_face, iterations=1)
         far_eye = cut is not None and sp["name"].split("-")[0] in _EYE_PARTS and             sp["name"].partition("-")[2][:1] == cut.__defaults__[0]
         if far_eye:
             vis = vis & ~cut(P)
@@ -1049,7 +1071,8 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
             if not st.get("block"):
                 seed = int(hashlib.md5(f"{pt['subj']}{pt['name']}{len(d['lines'])}".encode()).hexdigest()[:8], 16)
                 rec["wprof"] = line_profile(path, draw_line.base_width(p) * w_rec, st.get("nrm"), light_deg, seed,
-                                            ends=ends, join_w=st.get("join_w"))
+                                            ends=ends, join_w=st.get("join_w"),
+                                            tip=0.35 if pt["mat"] == "hair" else 0.7)
             rec["d2d"] = pt["subj"]
             rec["d2d_group"] = pt["group"]
             rec["d2d_part"] = pt["name"]
