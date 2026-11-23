@@ -383,7 +383,9 @@ PRESETS: Dict[str, dict] = {
         "arm-r": {"raise": 135, "forward": 18}, "arm-l": {"raise": 122, "forward": 28},
         "elbow-r": {"bend": 25}, "elbow-l": {"bend": 38},
         "leg-r": {"forward": 48, "raise": 10}, "knee-r": {"bend": 80}, "foot-r": {"point": 35},
-        "leg-l": {"forward": -14, "raise": 10}, "knee-l": {"bend": 105}, "foot-l": {"point": 40}}, rest="air", lift=0.35),
+        # the other foot flicked out to the side: its lower leg and shoe show beside the skirt, not hidden behind
+        "leg-l": {"forward": 25, "raise": 18, "twist": -40}, "knee-l": {"bend": 85}, "foot-l": {"point": 40}},
+        rest="air", lift=0.35),
     "leap": _P("a long leap: legs split front and back in the air, arms out", {
         "body": {"lean": 14}, "head": {"nod": -12},
         "leg-r": {"forward": 80}, "knee-r": {"bend": 12}, "foot-r": {"point": 30},
