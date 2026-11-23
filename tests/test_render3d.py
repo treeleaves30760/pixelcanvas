@@ -335,10 +335,15 @@ def test_anime_proportions_slimmer_than_the_3d_body():
     res = P3.solve_figure(spec, cam, {}, {})
     el = {"rig": spec}
     parts = {pt["name"]: pt for pt in A2.figure_parts(el, res["body"], res["J"], res["F"], {}, "g")}
-    up, fore = parts["upperarm-r"]["prims"], parts["forearm-r"]["prims"]
-    assert fore[-1]["rb"] < 0.65 * up[0]["ra"]                     # the arm tapers to a thin wrist
-    shin = parts["shin-r"]["prims"]
-    assert shin[-1]["rb"] < 0.6 * parts["thigh-r"]["prims"][0]["ra"]
+    # a standing figure's arms and legs are each one shape from the shoulder / hip to the wrist / ankle
+    assert "arm-r" in parts and "leg-r" in parts and "upperarm-r" not in parts and "shin-r" not in parts
+    arm, leg = parts["arm-r"]["prims"], parts["leg-r"]["prims"]
+    up, fore = arm, arm
+    assert arm[-1]["rb"] < 0.65 * arm[0]["ra"]                     # the arm tapers to a thin wrist
+    assert leg[-1]["rb"] < 0.6 * leg[0]["ra"]
+    rr = np.array([pr["ra"] for pr in leg])
+    knee, calf = int(np.argmin(rr[: len(rr) * 2 // 3])), int(np.argmax(rr[len(rr) // 2:])) + len(rr) // 2
+    assert rr[calf] > rr[knee] and rr[0] > 1.4 * rr[calf]          # a calf below the knee; thigh about 1.5x calf
     tor = A2.Torso(res["body"], res["J"], res["F"], res["body"].h, res["body"].k)
     assert tor.at(3)[3] < 0.8 * tor.at(4)[3] and tor.at(3)[3] < 0.8 * tor.at(1)[3]   # a waist
     rig = F3.Rig(res["body"], res["J"], res["F"])

@@ -23,6 +23,19 @@ SHIN = [(0.0, 0.112), (0.1, 0.108), (0.3, 0.13), (0.6, 0.094), (0.88, 0.06), (1.
 NECK = 0.108
 HAND_SCALE = 0.86
 
+# one profile along the whole limb, u from the limb's top (0) over the knee / elbow (1) to the ankle / wrist (2):
+# (u, radius, forward offset, outward offset) in head heights. The offsets move the axis so the two contours are not
+# parallel: the thigh's front swells forward, the calf bulges behind and a little outward high up, the shin's front
+# runs straight to a slim ankle; the forearm swells just below the elbow on its outer side.
+LEG_PROF = [(0.0, 0.22, 0.0, 0.0), (0.25, 0.21, 0.012, 0.004), (0.55, 0.182, 0.014, 0.0), (0.85, 0.13, 0.006, -0.006),
+            (1.0, 0.116, 0.008, -0.004), (1.12, 0.12, 0.0, 0.004), (1.3, 0.142, -0.024, 0.014),
+            (1.5, 0.128, -0.02, 0.0), (1.72, 0.09, -0.008, -0.006), (1.9, 0.062, 0.0, -0.002), (2.0, 0.06, 0.0, 0.0)]
+ARM_PROF = [(0.0, 0.122, 0.0, 0.0), (0.22, 0.122, 0.0, 0.006), (0.6, 0.1, 0.006, 0.0), (0.92, 0.084, 0.0, 0.0),
+            (1.0, 0.082, -0.004, 0.0), (1.16, 0.094, 0.004, 0.008), (1.45, 0.08, 0.002, 0.004),
+            (1.8, 0.06, 0.0, 0.0), (2.0, 0.052, 0.0, 0.0)]
+# a limb bent less than this at the knee / elbow is drawn as one shape with one silhouette (no seam at the joint)
+MERGE_BEND = 58.0
+
 # clothes: ease (head heights) over the body
 EASE = {"shirt": 0.012, "blouse": 0.014, "dress": 0.014, "blazer": 0.026, "jacket": 0.034, "hoodie": 0.045,
         "coat": 0.04, "pants": 0.02, "shorts": 0.03, "socks": 0.01, "thigh-highs": 0.01, "gloves": 0.006}
@@ -159,14 +172,16 @@ class Torso:
     """Elliptic cross-sections down the trunk (neck base, shoulders, chest, waist, hips, crotch) from the anime
     template."""
 
-    def __init__(self, body, J, F, h: float, k: float, tpl: Optional[Dict[str, float]] = None):
+    def __init__(self, body, J, F, h: float, k: float, tpl: Optional[Dict[str, float]] = None, female: bool = False):
         C, S, P = F["chest"], F["spine"], F["pelvis"]
         tpl = tpl or template(body.heads, False)
+        # a girl's chest: a little deeper and forward at the bust line (the profile curves out and back in)
+        bust = 0.035 * h if female else 0.0
         sh = 0.5 * (J["shoulder-r"] + J["shoulder-l"])
         lv = [  # (centre, X, Z, a, b)
             (J["neck"] + C[:, 1] * 0.02 * h, C[:, 0], C[:, 2], tpl["neck"] * h, tpl["neck"] * h),
             (sh - C[:, 1] * 0.07 * h, C[:, 0], C[:, 2], (tpl["shoulder"] - 0.07) * h, 0.22 * h),
-            (sh + (J["spine"] - sh) * 0.42, C[:, 0], C[:, 2], tpl["chest"] * h, 0.27 * h),
+            (sh + (J["spine"] - sh) * 0.42 + C[:, 2] * 0.5 * bust, C[:, 0], C[:, 2], tpl["chest"] * h, 0.27 * h + bust),
             (J["spine"], S[:, 0], S[:, 2], tpl["waist"] * h, 0.22 * h),
             (J["pelvis"] + P[:, 1] * 0.02 * h, P[:, 0], P[:, 2], tpl["hip"] * h, 0.26 * h),
             (J["pelvis"] - P[:, 1] * 0.17 * h, P[:, 0], P[:, 2], 0.78 * tpl["hip"] * h, 0.2 * h),
@@ -190,9 +205,19 @@ class Torso:
         c = A[0] + f * (B[0] - A[0])
         X = unit(A[1] + f * (B[1] - A[1]))
         Z = unit(A[2] + f * (B[2] - A[2]))
-        return c, X, Z, A[3] + f * (B[3] - A[3]), A[4] + f * (B[4] - A[4])
+        # the widths follow a smooth curve through the levels (Catmull-Rom), not straight lines between them: the
+        # ribcage rounds into the waist and the waist out to the hips, a bean instead of a box
+        lv = self.lv
+        j0, j3 = max(i - 1, 0), min(i + 2, len(lv) - 1)
+
+        def cr(q):
+            p0, p1, p2, p3 = lv[j0][q], A[q], B[q], lv[j3][q]
+            return 0.5 * ((2 * p1) + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f +
+                          (-p0 + 3 * p1 - 3 * p2 + p3) * f ** 3)
+        return c, X, Z, max(float(cr(3)), 0.5 * min(A[3], B[3])), max(float(cr(4)), 0.5 * min(A[4], B[4]))
 
     def tube(self, t0: float, t1: float, ease: float, n: int = 9, scale: float = 1.0, extra=None):
+        n = max(n, int(round(abs(t1 - t0) * 3.2)) + 2)
         ts = np.linspace(t0, t1, n)
         L = [self.at(t) for t in ts]
         if extra:
@@ -208,6 +233,65 @@ class Torso:
         c, X, Z, a, b = self.at(t)
         x = float(np.clip(x, -0.98, 0.98))
         return c + X * a * x + Z * (b * math.sqrt(1 - x * x) + lift)
+
+
+class Limbs:
+    """The drawn arms and legs: one smooth axis and one radius profile per limb (LEG_PROF / ARM_PROF). A limb bent
+    less than MERGE_BEND gets its axis rounded through the knee / elbow and is drawn as one shape; the clothes over
+    it (sleeves, trouser legs, socks) follow the same axis, so cloth and skin stay concentric."""
+
+    KEYS = {"arm": ("top-upperarm", "elbow", "wrist", "arm", "elbow"), "leg": ("top-thigh", "knee", "ankle", "leg", "knee")}
+
+    def __init__(self, J, F, h: float, k: float, male: bool = False):
+        from scipy.ndimage import gaussian_filter1d
+        self.geo = {}
+        self.h, self.k = h, k
+        us = np.linspace(0.0, 2.0, 81)
+        for limb, prof in (("arm", ARM_PROF), ("leg", LEG_PROF)):
+            pu = np.array([q[0] for q in prof])
+            pr = np.array([q[1] for q in prof]) * h * k * (1.08 if male and limb == "arm" else 1.0)
+            if male and limb == "leg":
+                pr = pr * np.where(pu < 1.0, 0.95, 1.0)          # a boy's thigh is straighter, less full
+            pf = np.array([q[2] for q in prof]) * h * k
+            po = np.array([q[3] for q in prof]) * h * k
+            for s in "rl":
+                sg = 1.0 if s == "r" else -1.0
+                a, m, b, fa, fb = self.KEYS[limb]
+                A = np.asarray(J.get(f"{a}-{s}", J[f"{'shoulder' if limb == 'arm' else 'hip'}-{s}"]), float)
+                M, B = np.asarray(J[f"{m}-{s}"], float), np.asarray(J[f"{b}-{s}"], float)
+                u1, u2 = unit(M - A), unit(B - M)
+                bend = math.degrees(math.acos(float(np.clip(u1 @ u2, -1, 1))))
+                merged = bend < MERGE_BEND
+                w = us[:, None]
+                P = np.where(w <= 1.0, A + w * (M - A), M + (w - 1.0) * (B - M))
+                if merged and bend > 2.0:
+                    # round the corner at the joint over about a joint's width, the ends held in place
+                    L = float(np.linalg.norm(M - A) + np.linalg.norm(B - M))
+                    sig = max(1.0, (2.2 * float(np.interp(1.0, pu, pr)) / max(L, 1e-6)) * 40.0)
+                    Q = gaussian_filter1d(P, sig, axis=0, mode="nearest")
+                    Q = Q + (A - Q[0]) * (1 - w / 2.0) + (B - Q[-1]) * (w / 2.0)
+                    P = Q
+                # the frames: the upper segment's below u = 1, the lower one's above it, blended over the joint
+                bl = np.clip((us - 0.88) / 0.24, 0.0, 1.0)[:, None]
+                fw = unit((1 - bl) * F[f"{fa}-{s}"][:, 2] + bl * F[f"{fb}-{s}"][:, 2])
+                ow = unit((1 - bl) * F[f"{fa}-{s}"][:, 0] + bl * F[f"{fb}-{s}"][:, 0]) * sg
+                P = P + fw * np.interp(us, pu, pf)[:, None] + ow * np.interp(us, pu, po)[:, None]
+                self.geo[(limb, s)] = (us, P, np.interp(us, pu, pr), merged)
+
+    def merged(self, limb: str, s: str) -> bool:
+        return bool(self.geo[(limb, s)][3])
+
+    def span(self, limb: str, s: str, u0: float, u1: float, n: int = 0, ease: float = 0.0, scale: float = 1.0):
+        """(axis points, radii) from u0 to u1."""
+        us, P, r, _ = self.geo[(limb, s)]
+        n = n or max(3, int(round(abs(u1 - u0) * 9)) + 2)
+        uu = np.linspace(u0, u1, n)
+        ax = np.stack([np.interp(uu, us, P[:, j]) for j in range(3)], 1)
+        return ax, np.interp(uu, us, r) * scale + ease
+
+    def radius(self, limb: str, s: str, u: float) -> float:
+        us, _, r, _ = self.geo[(limb, s)]
+        return float(np.interp(u, us, r))
 
 
 def _fold_lines(A, M, B, r: float, n: int, side_len: float) -> List[np.ndarray]:
@@ -287,7 +371,7 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     J = fit_joints(J, F, tpl, h, k)
     rig = F3.Rig(body, J, F)
     garments = (look or {}).get("garments") or {}
-    tor = Torso(body, J, F, h, k, tpl)
+    tor = Torso(body, J, F, h, k, tpl, female=not is_male(subj, el))
     _limb_tops(J, F, tpl, h, k)
     parts: List[dict] = []
     rig_spec = el.get("rig") or {}
@@ -340,19 +424,21 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
                        frames=fr, depth_ratio=dr, round_start=False, n_rings=18, n_pts=24))
 
     # ---- limbs
+    limbs = Limbs(J, F, h, k, is_male(subj, el))
+    tor.limbs = limbs
     for s in "rl":
-        for kind, prof, A_, B_ in (("upperarm", UPPER, f"shoulder-{s}", f"elbow-{s}"),
-                                   ("forearm", FORE, f"elbow-{s}", f"wrist-{s}"),
-                                   ("thigh", THIGH, f"hip-{s}", f"knee-{s}"),
-                                   ("shin", SHIN, f"knee-{s}", f"ankle-{s}")):
-            t, r = _prof(prof, h, k)
-            A0 = J[f"top-{kind}-{s}"] if kind in ("upperarm", "thigh") else J[A_]
-            parts.append(_tube(f"{kind}-{s}", "skin", subj, ("arm-" if kind in ("upperarm", "forearm") else "leg-") + s,
-                               _limb_axis(A0, J[B_], t), r, {A_: J[A_], B_: J[B_]}))
-            if kind == "shin":
-                kh = _knee_hint(J, s, float(r[0]), eye)
-                if kh:
-                    parts[-1]["details"].append(kh)
+        for limb, (kA, kM, kB), (nA, nB) in (("arm", ("shoulder", "elbow", "wrist"), ("upperarm", "forearm")),
+                                             ("leg", ("hip", "knee", "ankle"), ("thigh", "shin"))):
+            jA, jM, jB = (f"{q}-{s}" for q in (kA, kM, kB))
+            if limbs.merged(limb, s):
+                # one shape from the shoulder (hip) to the wrist (ankle): one silhouette, no seam at the joint
+                ax, r = limbs.span(limb, s, 0.0, 2.0, 19)
+                parts.append(_tube(f"{limb}-{s}", "skin", subj, f"{limb}-{s}", ax, r,
+                                   {jA: J[jA], jM: J[jM], jB: J[jB]}, n_rings=30, n_pts=18))
+                continue
+            for nm, u0, u1, ja, jb in ((nA, 0.0, 1.0, jA, jM), (nB, 1.0, 2.0, jM, jB)):
+                ax, r = limbs.span(limb, s, u0, u1, 10)
+                parts.append(_tube(f"{nm}-{s}", "skin", subj, f"{limb}-{s}", ax, r, {ja: J[ja], jb: J[jb]}))
         # hands: an anime hand silhouette for the hand shape, turned to the viewer, foreshortened with the hand
         W = J[f"wrist-{s}"]
         hmat = "gloves" if "gloves" in garments else "skin"
@@ -374,39 +460,8 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
             rr = [c["ra"] * HAND_SCALE * 0.88 for c in chain] + [chain[-1]["rb"] * HAND_SCALE * 0.8]
             parts.append(_tube(fn, hmat, subj, f"hand-{s}", pts, rr, {f"palm-{s}": None, fn: pts[0]},
                                n_rings=8, n_pts=12, bias=-0.002 * h))
-        # feet: a small wedge from the ankle to a pointed toe
-        heel, toe, _, _ = rig.foot(s)
-        ank = J[f"ankle-{s}"]
-        ball = heel + (toe - heel) * 0.55
-        shoe = garments.get("shoes") is not None or garments.get("boots") is not None
-        sock = any(g in garments for g in ("socks", "thigh-highs"))
-        fmat = "shoes" if "shoes" in garments else "boots" if "boots" in garments else \
-            ("socks" if "socks" in garments else "thigh-highs" if "thigh-highs" in garments else "skin")
-        fr_ = 1.15 if shoe else 1.0
-        tip = toe - (toe - heel) * (0.2 if shoe else 0.22)
-        if shoe:
-            # a shoe: the instep from the ankle down to the ball and a sole from behind the heel to a round toe, one
-            # closed outline (the union of the solids), a sole line along its bottom
-            from .render3d import rcone
-            fw = unit(toe - heel)
-            upf = rig.F[f"foot-{s}"][:, 1]
-            r_sole = 0.05 * h * k
-            back = heel - fw * 0.02 * h
-            tipc = toe - fw * 0.04 * h
-            prims = [rcone(ank, ball, 0.07 * h * k, 0.064 * h * k),
-                     rcone(back + upf * 0.01 * h, ball, r_sole, 0.064 * h * k),
-                     rcone(ball, tipc, 0.064 * h * k, 0.048 * h * k)]
-            parts.append(_solid(f"foot-{s}", fmat, subj, f"foot-{s}", prims, {f"ankle-{s}": ank},
-                                rad=0.07 * h, bias=-0.012 * h))
-            low = -upf * 0.62 * r_sole
-            sole = np.array([back + low, heel + fw * 0.3 * float(np.linalg.norm(toe - heel)) + low * 1.05,
-                             ball + low * 1.2, tipc + fw * 0.5 * 0.048 * h * k - upf * 0.35 * 0.048 * h * k])
-            parts[-1]["details"].append({"pts": sole, "w": 0.5})
-        else:
-            parts.append(_tube(f"foot-{s}", fmat, subj, f"foot-{s}", [ank, ball, tip],
-                               [0.068 * h * k, 0.062 * h * k, 0.03 * h * k],
-                               {f"ankle-{s}": ank}, point_end=True, round_end=False, n_rings=10, bias=0.0))
-        _ = sock
+        # feet: a heel and a toe box on a flat sole that rests on the ground under the foot, an instep up to the ankle
+        parts += _foot2d(rig, J, s, garments, subj, h, k)
 
     # ---- clothes
     parts += _clothes(el, body, J, F, h, k, tor, garments, motion, hands, grips, rig, subj, eye=eye)
@@ -431,6 +486,56 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     for pt in parts:
         pt.setdefault("subj", subj)
     return parts
+
+
+def _foot2d(rig, J, s: str, garments: dict, subj: str, h: float, k: float) -> List[dict]:
+    """A foot or a shoe as one solid (one outline): a rounded heel and a longer, flatter toe box, both cut flat
+    underneath so the sole lies on the ground plane, and the instep rising to the ankle. A shoe is fuller and
+    rounder at the toe; a bare or stockinged foot is slimmer and tapers to the toes."""
+    from .render3d import ell_prim, rcone
+    Ft = rig.F[f"foot-{s}"]
+    up, side = unit(Ft[:, 1]), unit(Ft[:, 0])
+    Gh, Gt = np.asarray(J[f"heel-{s}"], float), np.asarray(J[f"foot-{s}"], float)
+    fw = unit(Gt - Gh)
+    fwd = unit(np.cross(side, up))
+    if float(fwd @ fw) < 0:
+        fwd = -fwd
+    shoe = garments.get("shoes") is not None or garments.get("boots") is not None
+    fmat = "shoes" if "shoes" in garments else "boots" if "boots" in garments else         ("socks" if "socks" in garments else "thigh-highs" if "thigh-highs" in garments else "skin")
+    hk = h * k
+    L = float(np.linalg.norm(Gt - Gh)) * (0.9 if shoe else 0.84)
+    ank = np.asarray(J[f"ankle-{s}"], float)
+    # (width, height) half sizes of the heel and toe box
+    hw, hh, tw, th = (0.11, 0.1, 0.136, 0.088) if shoe else (0.08, 0.085, 0.09, 0.052)
+    hw, hh, tw, th = hw * hk, hh * hk, tw * hk, th * hk
+    cut = -0.55
+    R = np.stack([side, up, fwd], 1)
+    heel_c = Gh + fw * 0.2 * L + up * (-cut) * hh
+    toe_c = Gh + fw * (0.64 if shoe else 0.62) * L + up * (-cut) * th
+    prims = [ell_prim(heel_c, R, (hw, hh, 0.22 * L), clip={"below": cut}),
+             ell_prim(toe_c, R, (tw, th, (0.38 if shoe else 0.36) * L), clip={"below": cut}),
+             rcone(ank, Gh + fw * 0.42 * L + up * (0.13 if shoe else 0.1) * hk, (0.072 if shoe else 0.062) * hk,
+                   (0.085 if shoe else 0.066) * hk)]
+    part = _solid(f"foot-{s}", fmat, subj, f"foot-{s}", prims, {f"ankle-{s}": ank}, rad=0.08 * h,
+                  bias=-0.012 * h if shoe else 0.0)
+    if shoe:
+        # the sole: a line a little above the ground round the shoe (drawn on the sides that face the viewer)
+        lo = 0.03 * hk
+        ang = np.linspace(-math.pi, math.pi, 49)
+        pts, nrm = [], []
+        for a_ in ang:
+            # round the heel and toe ellipses' footprint at sole height: a stadium from the heel to the toe
+            ca, sa = math.cos(a_), math.sin(a_)
+            if ca >= 0:
+                c0, ax_, wx = toe_c, (0.38 * L), tw
+            else:
+                c0, ax_, wx = heel_c, 0.22 * L, hw
+            f = math.sqrt(max(0.0, 1 - cut * cut)) * 0.98
+            P = c0 - up * (-cut) * (th if ca >= 0 else hh) + up * lo + fw * ca * ax_ * f + side * sa * wx * f
+            pts.append(P)
+            nrm.append(unit(fw * ca * wx / max(ax_, 1e-9) + side * sa))
+        part["details"].append({"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.45})
+    return [part]
 
 
 # ============================================================================================ clothes
@@ -476,20 +581,24 @@ def _limb_tops(J, F, tpl: Dict[str, float], h: float, k: float) -> None:
         J[f"top-thigh-{s}"] = H + P[:, 0] * (want - cur) - P[:, 1] * 0.03 * h
 
 
-def _limb_cover(J, s, kind, t0, t1, ease, h, k, scale=1.08):
-    prof = {"upperarm": UPPER, "forearm": FORE, "thigh": THIGH, "shin": SHIN}[kind]
-    A_, B_ = {"upperarm": ("shoulder", "elbow"), "forearm": ("elbow", "wrist"), "thigh": ("hip", "knee"),
-              "shin": ("knee", "ankle")}[kind]
-    tt, rr = _prof(prof, h, k)
-    ts = np.linspace(t0, t1, 6)
-    r = np.interp(ts, tt, rr) * scale + ease
-    A0 = J.get(f"top-{kind}-{s}", J[f"{A_}-{s}"])
-    return _limb_axis(A0, J[f"{B_}-{s}"], ts), r, {f"{A_}-{s}": J[f"{A_}-{s}"], f"{B_}-{s}": J[f"{B_}-{s}"]}
+def _limb_cover(limbs: Limbs, J, s, kind, t0, t1, ease, scale=1.08):
+    """A garment piece over a limb: t0..t1 along ``kind`` (upperarm / forearm / thigh / shin), or along the whole
+    limb with kind "arm" / "leg" (t from 0 at the top to 2 at the wrist / ankle). Its joints: the limb's joints at
+    or inside its span (the top joint for a piece that starts above the knee / elbow)."""
+    limb = {"upperarm": "arm", "forearm": "arm", "thigh": "leg", "shin": "leg", "arm": "arm", "leg": "leg"}[kind]
+    off = 1.0 if kind in ("forearm", "shin") else 0.0
+    u0, u1 = off + t0, off + t1
+    keys = ("shoulder", "elbow", "wrist") if limb == "arm" else ("hip", "knee", "ankle")
+    js = {f"{q}-{s}": J[f"{q}-{s}"] for i, q in enumerate(keys)
+          if (i == 0 and u0 < 1.0) or (i > 0 and u0 - 1e-6 <= i <= u1 + 0.05)}
+    ax, r = limbs.span(limb, s, u0, u1, 0, ease, scale)
+    return ax, r, js
 
 
 def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, grips, rig, subj,
              eye=None) -> List[dict]:
     out: List[dict] = []
+    L = tor.limbs
     order = sorted(garments, key=lambda g: F3.LAYER.get(g, 3))
     inner_top = next((g for g in ("blouse", "shirt", "dress") if g in garments), None)
     for g in order:
@@ -503,7 +612,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
         if g in TOPS:
             outer = g in OUTER
             # a blazer or jacket ends at the hip bone, a hoodie at the hips, a coat below the crotch
-            t1 = {"blazer": 4.15, "jacket": 4.05, "hoodie": 4.1, "coat": 5.3}.get(g, 3.0 if g == "dress" else 4.6)
+            t1 = {"blazer": 4.15, "jacket": 3.8, "hoodie": 4.1, "coat": 5.3}.get(g, 3.0 if g == "dress" else 4.6)
             extra = []
             if g == "coat":
                 c, X, Z, a, b = tor.at(5.0)
@@ -536,15 +645,23 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                     continue
                 sc = 1.05 if outer else 1.03
                 if sleeve == "short":
-                    axs, rs, js = _limb_cover(J, s, "upperarm", 0.0, 0.5, ease, h, k, sc)
+                    axs, rs, js = _limb_cover(L, J, s, "upperarm", 0.0, 0.5, ease, sc)
                     out.append(_tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, round_end=False,
                                      open_end=True, bias=bias - 0.002 * h))
                     continue
-                axs, rs, js = _limb_cover(J, s, "upperarm", 0.0, 1.0, ease, h, k, sc)
-                up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, bias=bias - 0.002 * h)
-                axf, rf, jf = _limb_cover(J, s, "forearm", 0.0, 0.97, ease * 1.15, h, k, sc * 1.05)
-                lo = _tube(f"{g}-cuff-{s}" if False else f"{g}-forearm-{s}", g, subj, f"arm-{s}", axf, rf, jf,
-                           round_end=False, open_end=True, bias=bias - 0.003 * h)
+                axs, rs, js = _limb_cover(L, J, s, "upperarm", 0.0, 1.0, ease, sc)
+                axf, rf, jf = _limb_cover(L, J, s, "forearm", 0.0, 0.97, ease * 1.15, sc * 1.05)
+                if L.merged("arm", s):
+                    # a straight-ish arm: one sleeve from the shoulder to the cuff, a little looser toward the wrist
+                    axm, rm, jm = _limb_cover(L, J, s, "arm", 0.0, 1.97, ease, sc)
+                    rm = rm * np.linspace(1.0, 1.05, len(rm)) + np.linspace(0.0, 0.15 * ease, len(rm))
+                    up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axm, rm, jm, round_end=False, open_end=True,
+                               bias=bias - 0.002 * h, n_rings=26)
+                    lo = up
+                else:
+                    up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, bias=bias - 0.002 * h)
+                    lo = _tube(f"{g}-forearm-{s}", g, subj, f"arm-{s}", axf, rf, jf,
+                               round_end=False, open_end=True, bias=bias - 0.003 * h)
                 # compression folds inside the bent elbow
                 for fl in _fold_lines(J[f"shoulder-{s}"], J[f"elbow-{s}"], J[f"wrist-{s}"], float(rs[-1]), 3,
                                       0.18 * h):
@@ -557,9 +674,9 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 fa = unit(axf[-1] - axf[0])
                 cuff = _band(axf[0] + (axf[-1] - axf[0]) * 0.8, fa, float(rf[-2]) * 1.03, eye)
                 lo["details"].append(dict(cuff, w=0.55))
-                out += [up, lo]
+                out += [up] if lo is up else [up, lo]
                 if trim:
-                    axc, rc, jc = _limb_cover(J, s, "forearm", 0.88, 0.96, ease * 1.15 + 0.003 * h, h, k, sc * 1.05)
+                    axc, rc, jc = _limb_cover(L, J, s, "forearm", 0.88, 0.96, ease * 1.15 + 0.003 * h, sc * 1.05)
                     out.append(_tube(f"{g}-trim-{s}", "trim", subj, f"arm-{s}", axc, rc, jc, round_start=False,
                                      round_end=False, open_end=True, open_start=True, bias=bias - 0.006 * h,
                                      n_rings=5))
@@ -646,12 +763,31 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                                                       0.42))
             for s in "rl":
                 t1 = 0.55 if g == "shorts" else 1.0
-                axs, rs, js = _limb_cover(J, s, "thigh", 0.0, t1, ease * (0.7 if g == "shorts" else 1.0), h, k, 1.06)
-                th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=g == "shorts",
-                           bias=bias - 0.002 * h)
+                whole = g == "pants" and L.merged("leg", s)
+                if whole:
+                    # a straight-ish leg: one trouser leg from the hip to the hem, its line falling straight from
+                    # the front of the thigh over the knee (cloth does not follow the calf)
+                    axs, rs, js = _limb_cover(L, J, s, "leg", 0.0, 1.98, ease, 1.06)
+                    u = np.linspace(0.0, 1.98, len(rs))
+                    rs = np.maximum(rs, np.interp(u, [0.0, 0.9, 1.3, 1.98], [0.0, 1.0, 0.98, 0.82]) *
+                                    L.radius("leg", s, 0.9) * 1.1 + ease)
+                    rs[-1] *= 1.12
+                    th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=True,
+                               bias=bias - 0.002 * h, n_rings=26)
+                else:
+                    axs, rs, js = _limb_cover(L, J, s, "thigh", 0.0, t1, ease * (0.7 if g == "shorts" else 1.0), 1.06)
+                    th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=g == "shorts",
+                               bias=bias - 0.002 * h)
                 out.append(th)
-                if g == "pants":
-                    axl, rl, jl = _limb_cover(J, s, "shin", 0.0, 0.98, ease * 1.2, h, k, 1.12)
+                if whole:
+                    sa = unit(axs[-1] - axs[-4])
+                    brk = _band(axs[-3], sa, float(rs[-3]) * 1.02, eye, n=9)
+                    if eye is not None:
+                        q = brk["pts"][2:7].copy()
+                        q[1:4] -= sa * float(rs[-3]) * np.array([0.25, 0.45, 0.25])[:, None]
+                        th["details"].append({"pts": q, "w": 0.42})
+                elif g == "pants":
+                    axl, rl, jl = _limb_cover(L, J, s, "shin", 0.0, 0.98, ease * 1.2, 1.12)
                     # the hem widens a little and breaks over the shoe
                     rl = rl.copy()
                     rl[-1] *= 1.18
@@ -666,28 +802,29 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                         q = brk["pts"][2:7].copy()
                         q[1:4] -= sa * float(rl[-2]) * np.array([0.25, 0.45, 0.25])[:, None]
                         lo["details"].append({"pts": q, "w": 0.42})
-                    kh = _knee_hint(J, s, float(rl[0]), eye)
-                    if kh:
-                        lo["details"].append(kh)
                     out.append(lo)
         elif g in ("socks", "thigh-highs"):
             for s in "rl":
                 if g == "thigh-highs":
-                    axs, rs, js = _limb_cover(J, s, "thigh", 0.45, 1.0, ease, h, k, 1.0)
+                    axs, rs, js = _limb_cover(L, J, s, "thigh", 0.45, 1.0, ease, 1.0)
                     out.append(_tube(f"{g}-thigh-{s}", g, subj, f"leg-{s}", axs, rs, js, round_start=False,
                                      open_start=True, bias=bias))
                     t0 = 0.0
                 else:
                     t0 = 0.42
-                axs, rs, js = _limb_cover(J, s, "shin", t0, 1.0, ease, h, k, 1.0)
-                kh = _knee_hint(J, s, float(rs[0]), eye) if g == "thigh-highs" else None
+                if g == "thigh-highs" and L.merged("leg", s):
+                    # one stocking from mid-thigh to the ankle: no seam at the knee
+                    out.pop()
+                    axs, rs, js = _limb_cover(L, J, s, "leg", 0.45, 2.0, ease, 1.0)
+                    out.append(_tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_start=False,
+                                     open_start=True, bias=bias, n_rings=24))
+                    continue
+                axs, rs, js = _limb_cover(L, J, s, "shin", t0, 1.0, ease, 1.0)
                 out.append(_tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_start=g == "thigh-highs",
                                  open_start=g == "socks", bias=bias))
-                if kh:
-                    out[-1]["details"].append(kh)
         elif g == "boots":
             for s in "rl":
-                axs, rs, js = _limb_cover(J, s, "shin", 0.5, 1.0, 0.03 * h, h, k, 1.1)
+                axs, rs, js = _limb_cover(L, J, s, "shin", 0.5, 1.0, 0.03 * h, 1.1)
                 out.append(_tube(f"{g}-{s}", g, subj, f"foot-{s}", axs, rs, js, round_start=False, open_start=True,
                                  bias=bias))
         elif g in ("tie", "ribbon", "scarf"):
@@ -740,8 +877,8 @@ def _legs_of(J, h: float, k: float) -> List[tuple]:
     out = []
     for s in "rl":
         A = J.get(f"top-thigh-{s}", J[f"hip-{s}"])
-        out.append((np.asarray(A, float), np.asarray(J[f"knee-{s}"], float), THIGH[0][1] * h * k,
-                    THIGH[-1][1] * h * k))
+        out.append((np.asarray(A, float), np.asarray(J[f"knee-{s}"], float), LEG_PROF[0][1] * h * k,
+                    float(np.interp(1.0, [q[0] for q in LEG_PROF], [q[1] for q in LEG_PROF])) * h * k))
     return out
 
 

@@ -55,7 +55,7 @@ KNUCKLES = [(0.47, 0.13), (0.5, 0.045), (0.49, -0.045), (0.45, -0.125)]
 FINGER_LEN = (0.43, 0.47, 0.44, 0.35)
 FINGER_R = (0.044, 0.045, 0.043, 0.037)
 PHALANX = (0.45, 0.3, 0.25)
-MITTEN_PX = 0.035          # a hand shorter than this share of the canvas is drawn as a mitten (one inner line)
+MITTEN_PX = 0.022          # a hand shorter than this share of the canvas is drawn as a mitten (one inner line)
 GRID = 300                 # depth-buffer size across the hand (px)
 
 

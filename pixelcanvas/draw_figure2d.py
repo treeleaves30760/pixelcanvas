@@ -255,11 +255,13 @@ def _clean_hands(parts: list, outs: list, R) -> None:
             continue
         if (full & ~own & ~vis).sum() < 0.02 * nfull:
             continue                                            # not covered: nothing to clean
-        r = max(2, int(round(0.06 * math.sqrt(nfull))))
+        # smoothing no wider than a finger (an opening as wide as the hand would erase the fingers): close the
+        # stair steps, keep every finger that shows
+        r = max(1, min(2, int(round(0.03 * math.sqrt(nfull)))))
         ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-        sm = cv2.morphologyEx(vis.astype(np.uint8), cv2.MORPH_OPEN, ker)
-        sm = cv2.morphologyEx(sm, cv2.MORPH_CLOSE, ker)
-        sm = (cv2.GaussianBlur(sm.astype(np.float32), (2 * r + 1, 2 * r + 1), r / 2.0) > 0.5) & full
+        sm = cv2.morphologyEx(vis.astype(np.uint8), cv2.MORPH_CLOSE, ker)
+        sm = ((cv2.GaussianBlur(sm.astype(np.float32), (2 * r + 1, 2 * r + 1), r / 2.0) > 0.5) | (vis & (sm > 0))) \
+            & full
         n, cc = cv2.connectedComponents(sm.astype(np.uint8))
         if n > 2:                                               # keep the largest piece: no specks
             sizes = np.bincount(cc.ravel())[1:]
@@ -456,8 +458,15 @@ def _keep_fn(sc: dict, k: int, R):
                 # end is drawn (the knee over the shin)
                 if near and not hair and _bend(pk, pq, shared) > 70.0 and z_in < z_out:
                     return 2
-                # where two parts of one material meet at their joint and lie at one depth: one continuous shape
-                if near and abs(z_out - z_in) < 0.7 * min(pk["rad"], pq["rad"]):
+                # where two parts of one material meet at their joint and lie at one depth: one continuous shape.
+                # At the shoulder the arm grows out of the trunk: the deltoid's round top is no seam across the
+                # chest, so the depth step allowed there is larger
+                tol = 0.7
+                if any(n.startswith("shoulder-") for n in shared):
+                    tol = 1.4
+                    r2 = min(ok["rpx"], oq["rpx"])
+                    near = any(float(np.hypot(*(np.asarray(P) - q2))) < 2.0 * r2 for q2 in pos) if pos else near
+                if near and abs(z_out - z_in) < tol * min(pk["rad"], pq["rad"]):
                     return 0
         if hair and abs(z_out - z_in) < 1.2 * max(pk["rad"], pq["rad"]):
             return 0            # locks side by side in one bundle: one mass (strand lines come from the details)
@@ -519,19 +528,21 @@ def strokes(p, sc: dict, subj_keep, groups: Optional[set]) -> List[dict]:
                 out.append({"pts": run, "closed": False, "w": W_DET, "part": pt, "k": k, "detail": True,
                             "rgb": _inner_rgb(p, pt, rgb_cache)})
         for det in pt.get("details", []):
-            P3 = np.asarray(det["pts"], float)
+            P3all = np.asarray(det["pts"], float)
+            pieces = [P3all]
             if det.get("nrm") is not None:
-                ok_ = (np.asarray(det["nrm"]) * S2.unit(cam.C - P3)).sum(1) > 0.05
-                if ok_.sum() < 2:
+                ok_ = (np.asarray(det["nrm"]) * S2.unit(cam.C - P3all)).sum(1) > 0.05
+                # each stretch that faces the viewer is its own line (never joined across the hidden part)
+                closed_loop = len(P3all) > 3 and float(np.linalg.norm(P3all[0] - P3all[-1])) < 1e-6
+                pieces = [P3all[r] for r in S2.runs(ok_, closed_loop) if len(r) >= 2]
+            for P3 in pieces:
+                q, z = cam.project(P3)
+                if (z <= 0.05).any():
                     continue
-                P3 = P3[ok_]
-            q, z = cam.project(P3)
-            if (z <= 0.05).any():
-                continue
-            dense = S2._catmull(q, max(8, len(q) * 6))
-            for run in S2.detail_strokes(dense, k, R, step, min_len * 0.7):
-                out.append({"pts": run, "closed": False, "w": det.get("w", W_DET), "part": pt, "k": k,
-                            "detail": True, "rgb": _inner_rgb(p, pt, rgb_cache)})
+                dense = S2._catmull(q, max(8, len(q) * 6))
+                for run in S2.detail_strokes(dense, k, R, step, min_len * 0.7):
+                    out.append({"pts": run, "closed": False, "w": det.get("w", W_DET), "part": pt, "k": k,
+                                "detail": True, "rgb": _inner_rgb(p, pt, rgb_cache)})
     return out
 
 
