@@ -1347,7 +1347,10 @@ def _figure_light(p, la: np.ndarray) -> np.ndarray:
     nrm = np.stack([cv2.GaussianBlur((nrm[..., c] * figl).astype(np.float32), (0, 0), sig) for c in range(3)], -1)
     nrm = nrm / np.maximum(w[..., None], 1e-4)
     nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-4)
-    warm = np.clip(_mix(soft, warm, 0.5), 0, 1).astype(np.float32)
+    # the lamp-lit side keeps nearly the full warm light (a multiply layer can only darken: the lit side is the
+    # lamp's colour at full strength, so it reads as warm light against the night's cool tint)
+    warm = warm / max(float(warm.max()), 1e-3)
+    warm = np.clip(1.0 - (1.0 - warm) * 0.5, 0, 1).astype(np.float32)   # warm, not orange: blue cloth stays blue
     subjects = sorted({t["subj"] for t in tb if not str(t["subj"]).startswith("@")})
     for subj in subjects:
         fm = np.isin(lab, [k for k, t in enumerate(tb) if t["subj"] == subj])
@@ -1367,8 +1370,8 @@ def _figure_light(p, la: np.ndarray) -> np.ndarray:
             # the planes facing the lamp (the top of the head and shoulders under a lamp overhead), fading
             # away from the lamp's side of the figure: never a straight cut across it
             proj = ((xs - cx) * u[0] + (ys - cy) * u[1]) / ext
-            lam = nrm[ys, xs, 0] * u[0] - nrm[ys, xs, 1] * u[1]       # the maps' normals point up for +y
-            on = (lam > 0.3) & (proj > -0.15)
+            lam = nrm[ys, xs, 0] * u[0] + nrm[ys, xs, 1] * u[1]       # screen normals: y down, as u
+            on = (lam > 0.22) & (proj > -0.15)
             lit[ys[on], xs[on]] = True
     if lit.any():
         k = max(1, int(0.008 * S))

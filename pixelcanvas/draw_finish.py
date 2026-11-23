@@ -177,6 +177,9 @@ def haze_colour(p, img: np.ndarray) -> Tuple[int, int, int]:
 def light_colour(p, img_u8: np.ndarray) -> Tuple[int, int, int]:
     """The light's colour: a sun, lamp or light swatch (or the sky low by the sun), else a warm white."""
     d = dc.dstate(p)
+    kl = d.get("key_light") or {}
+    if kl.get("key"):
+        return tuple(int(v) for v in kl["key"])     # the scene's key light (shade all set it from the kit)
     sw = d["palette"]["swatches"]
     for n in ("light", "sun", "lamp", "glow", "sky-low"):
         if n in sw:
@@ -652,10 +655,14 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
     if keep is not None:
         wmap[keep] = 0.0
     scr = 1.0 - (1.0 - img) * (1.0 - col[None, None, :] * 0.8)
-    # on black hair and dark cloth: a thin cool blue-grey edge, not a grey halo
     lum = img[..., 0] * 0.2126 + img[..., 1] * 0.7152 + img[..., 2] * 0.0722
-    cool = img + (np.array([0.42, 0.5, 0.66], np.float32) - img) * 0.45
     dk = np.clip((0.3 - lum) / 0.2, 0, 1)[..., None]
+    if str((dc.dstate(p).get("key_light") or {}).get("time", "day")) == "day":
+        # on black hair and dark cloth by day: a thin cool blue-grey edge, not a grey halo
+        cool = img + (np.array([0.42, 0.5, 0.66], np.float32) - img) * 0.45
+    else:
+        # a sunset or a lamp: the warm light catches dark cloth and hair too (a clear warm edge)
+        cool = img + (col[None, None, :] * 0.85 - img) * 0.5
     scr = scr * (1 - dk) + cool * dk
     return img * (1 - wmap[..., None]) + scr * wmap[..., None], float(tot.mean())
 
@@ -724,7 +731,10 @@ def cmd_polish(ctx, args: List[str]):
         la_ = p.layer("line", create=False)
         fm["line_a"] = la_[..., 3] if la_ is not None else None
     fig_default = 1.0 if fm is not None else 0.0
-    amt_rim = cli._num(a, "rim", 0.35 * fig_default, 0.0, 1.0, ctx.notes, u)
+    # the rim by the scene's light: strong against a low sun or a lamp at night, light by day
+    t_key = str((dc.dstate(p).get("key_light") or {}).get("time", "day"))
+    amt_rim = cli._num(a, "rim", {"sunset": 0.75, "night": 0.6}.get(t_key, 0.35) * fig_default, 0.0, 1.0,
+                       ctx.notes, u)
     # shallow focus when asked for (--focus <figure> or --dof): a picture is sharp throughout by default
     amt_dof = cli._num(a, "dof", 0.6 * fig_default if a.get("focus") else 0.0, 0.0, 1.0, ctx.notes, u)
     amt_glow = cli._num(a, "glow", 0.5, 0.0, 1.0, ctx.notes, u)
@@ -776,7 +786,14 @@ def cmd_polish(ctx, args: List[str]):
     elif on["strays"]:
         lines_out.append("strays: no line art, nothing to clean")
     if on["clean"] and amt_clean > 0:
-        img, nr = clean(p, img, protect, amt_clean)
+        prot_c = protect
+        if fm is not None and fm.get("figs"):
+            # figures drawn over the guide are flat cel shapes already: their hard shadow edges, the hair's ring
+            # and the occlusion tones stay crisp (a blur here turned them into soft grey gradients)
+            prot_c = protect.copy()
+            for m_ in fm["figs"].values():
+                prot_c |= m_
+        img, nr = clean(p, img, prot_c, amt_clean)
         lines_out.append(f"clean: streaks and patches smoothed inside {nr} colour areas (amount {amt_clean:g}; "
                          "edges, lines and lettering kept)")
     if on["lines"] and line_a is not None and amt_lines > 0:
