@@ -1131,7 +1131,12 @@ def _shape_lock(rig, P: np.ndarray, r_root: float, ci: int, h: float, *, bang: b
     ph = 2 * math.pi * _hash01(ci, 3)
     sgn = 1.0 if ci % 2 == 0 else -1.0
     # an S across the lock: zero at the root, the swing grows toward the tip
-    s = sgn * s_amp * (float(np.mean(rr)) + 0.06 * L) * np.sin(2 * math.pi * t * 0.9 + ph) * t
+    # waves of about a head and a half whatever the lock's length (a long lock is two or three S's, visible in a
+    # close-up too), growing from the root over its first half head
+    arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    lam = max(0.6 * L, 1.6 * h) if L > 1.6 * h else L / 0.9
+    amp = s_amp * (float(np.mean(rr)) + 0.06 * min(L, 1.6 * h))
+    s = sgn * amp * np.sin(2 * math.pi * arc / max(lam, 1e-6) + ph) * np.clip(arc / (0.5 * h), 0, 1)
     # the swing is across the lock and out from the head (a lock beside the face waves in the picture, not
     # toward the viewer)
     out_ = np.array([_outward(rig, q) for q in P])
@@ -1183,7 +1188,8 @@ def _clumps(rig, locks: Dict[str, list], style: str, h: float, wind=None) -> Lis
         if i in tail:
             continue
         q = Hd.T @ (P[0] - rig.J["head"])
-        (front if (q[2] > 0.12 * h and (Hd.T @ (P[-1] - P[0]))[1] < 0) else rest).append(i)
+        # bangs: roots on the front of the crown (a braid's tail end down on the chest is not a bang)
+        (front if (q[2] > 0.12 * h and q[1] > 0.0 and (Hd.T @ (P[-1] - P[0]))[1] < 0) else rest).append(i)
     out = []
     # ---- bangs: clumps of different widths in a fixed rhythm (narrow, wide, narrow at the centre, wide, narrow);
     # the clumps over the eyes end higher, the centre and the temples reach lower, so the eyes stay in the gaps
@@ -1223,10 +1229,12 @@ def _clumps(rig, locks: Dict[str, list], style: str, h: float, wind=None) -> Lis
             # rhythm: big and small clumps, long and shorter ones, never two alike
             wf = 0.78 + 0.42 * _hash01(c, 1)
             lf = (0.72 + 0.28 * _hash01(c, 2)) if longish else (0.85 + 0.15 * _hash01(c, 2))
-            flick = (0.05 + 0.06 * _hash01(c, 4)) if longish else 0.03
+            flick = (0.03 + 0.04 * _hash01(c, 4)) if longish else 0.02
             if wv is not None:
-                flick *= 1.6
-            P2, rr = _shape_lock(rig, Pm, r_root * wf, c, h, lf=lf, s_amp=0.55 if longish else 0.35, flick=flick,
+                flick *= 2.2
+            # calm straight hair: gentle S's; hair in the wind: stronger waves
+            sa = (0.55 if wv is not None else 0.32) if longish else 0.22
+            P2, rr = _shape_lock(rig, Pm, r_root * wf, c, h, lf=lf, s_amp=sa, flick=flick,
                                  wind=wv)
             out.append((P2, rr, False, "clump"))
             if longish:
@@ -1234,7 +1242,7 @@ def _clumps(rig, locks: Dict[str, list], style: str, h: float, wind=None) -> Lis
                 # clumps in front show hair (the darker under-layer), not the sky through a curtain of slats
                 Pu = np.asarray(Pm, float) - Hd[:, 2][None] * 0.9 * r_root
                 Pu, ru = _shape_lock(rig, Pu, r_root * 1.25, c, h, lf=min(1.0, lf * 0.88),
-                                     s_amp=0.55 if longish else 0.35, flick=flick, wind=wv)
+                                     s_amp=sa, flick=flick, wind=wv)
                 out.append((Pu, ru, False, "under"))
             L = float(np.sum(np.linalg.norm(np.diff(P2, axis=0), axis=1)))
             if longish and c % 3 == 0 and L > 6 * r_root:

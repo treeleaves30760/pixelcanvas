@@ -810,7 +810,8 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
     if style not in ("spiky",):
         for sg in (1.0, -1.0):
             root, nrm = _cap_point(rig, sg * 1.25, 0.25, 1.08)
-            ln = {"short": 0.42, "bob": 0.9}.get(style, 1.25) * h
+            ln = {"short": 0.42, "bob": 0.9, "braid": 0.8, "braids": 0.8, "bun": 0.8, "buns": 0.8, "ponytail": 0.9,
+                  "twintails": 0.9}.get(style, 1.25) * h          # tied hair: face-framing locks to the jaw
             out += _lock(rig, owner, k, root, unit(-Hd[:, 1] + 0.3 * nrm), ln, r0 * 0.9, gvec, col, nseg=6, tip=0.1)
             k += 1
     # the back and the crown
