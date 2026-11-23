@@ -1762,8 +1762,14 @@ def _shift_upper(body: Body, J, F, d) -> None:
     for k in J:
         if k not in legs:
             J[k] = J[k] + d
-    for s in "rl":
-        ik_limb(body, J, F, f"leg-{s}", keep[s] - [0, body.ah, 0])
+    gaps = [ik_limb(body, J, F, f"leg-{s}", keep[s] - [0, body.ah, 0]) for s in "rl"]
+    drop = min(max(gaps), 0.05)
+    if drop > 0.002:                       # a leg cannot reach its foot: the hips sink, the knees stay soft
+        for k in J:
+            if k not in legs:
+                J[k] = J[k] - [0, drop + 0.01, 0]
+        for s in "rl":
+            ik_limb(body, J, F, f"leg-{s}", keep[s] - [0, body.ah, 0])
 
 
 def rebalance(body: Body, J, F, blocks) -> float:
