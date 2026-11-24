@@ -701,13 +701,18 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
                 col = np.nonzero(fmask[:, xx])[0]
                 if len(col) == 0:
                     continue
-                st = np.array([xx, col.max() if back[1] > 0 else col.min()], float) + back * gap
+                yy_ = col.max() if back[1] > 0 else col.min()
+                if (yy_ - y0 if back[1] > 0 else y1 - yy_) < 0.6 * (y1 - y0):
+                    continue                 # that column ends at a lock of hair or a hand: a line there dangles
+                st = np.array([xx, yy_], float) + back * gap
             else:
                 yy = int(np.clip(t_, 0, H - 1))
                 row = np.nonzero(fmask[yy])[0]
                 if len(row) == 0:
                     continue
                 x_edge = row.min() if back[0] < 0 else row.max()
+                if (x1 - x_edge if back[0] < 0 else x_edge - x0) < 0.6 * (x1 - x0):
+                    continue                 # that row ends inside the figure's width: a line there dangles
                 st = np.array([x_edge, yy], float) + back * gap
             ln = rng.uniform(0.2, 0.32) * S * (0.5 + amount)
             one = np.zeros((H, W), np.float32)

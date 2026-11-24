@@ -505,6 +505,12 @@ def outline_strokes(poly: np.ndarray, k: int, R: Raster, keep_fn, step: float, m
     zin, zout = R.depth_at(Pin), R.depth_at(Pout)
     cls = np.array([keep_fn(int(q), P[i], float(zin[i]), float(zout[i])) if inside[i] == k else 0
                     for i, q in enumerate(outside)], np.int8)
+    # where the shape runs out of the picture its outline hugs the frame: no line there (the shape is cut by the
+    # frame, a contour along it reads as a box with notched corners)
+    edge = 6.0 / R.s
+    Wc, Hc = R.W / R.s, R.H / R.s
+    at_frame = (Pout[:, 0] < edge) | (Pout[:, 1] < edge) | (Pout[:, 0] > Wc - 1 - edge) | (Pout[:, 1] > Hc - 1 - edge)
+    cls[at_frame] = 0
     cls = _bridge(cls, bridge)
     out = []
     n = len(P)

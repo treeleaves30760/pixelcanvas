@@ -2616,9 +2616,14 @@ def _desliver(lab: np.ndarray, tb: List[dict]) -> np.ndarray:
         # hem and trousers): a hole in the uniform, not a garment; where it meets the skin (a collar's V) it stays
         if t["mat"] in ("shirt", "blouse", "sailor") or t.get("name") == "torso":
             for i in range(1, nc):
-                if st[i, cv2.CC_STAT_AREA] >= 0.25 * small:
-                    continue
                 pc = cl == i
+                if st[i, cv2.CC_STAT_AREA] >= 0.25 * small:
+                    # a long thin strip of it (a shirt line between the blazer hem and the trousers) reads as a
+                    # white scratch on the uniform whatever its length
+                    x_, y_, w_, h_ = st[i, :4]
+                    sub_ = pc[y_:y_ + h_, x_:x_ + w_].astype(np.uint8)
+                    if float(cv2.distanceTransform(np.pad(sub_, 1), cv2.DIST_L2, 3).max()) > 2.5:
+                        continue
                 ring = (cv2.dilate(pc.astype(np.uint8), ker, iterations=2) > 0) & ~pc
                 nb = lab[ring]
                 if not len(nb):
