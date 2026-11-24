@@ -1026,6 +1026,10 @@ def tone(p, img: np.ndarray, fm: Optional[dict], amount: float) -> Tuple[np.ndar
         # a day picture's skin and sky are left as they are
         lift = (white - p995) * amount
         w = _smooth(L, min(max(p90, p995 - 22.0), p995 - 2.0), p995)
+        if anyfig.any():
+            # the place's lights (lamps, windows, wet reflections) rise fully; on a figure only a touch (its
+            # skin is often among the brightest tones of a night picture and must not bleach)
+            w = w * (1.0 - 0.8 * cv2.GaussianBlur(anyfig.astype(np.float32), (0, 0), max(1.0, 0.002 * S)))
         lab[..., 0] = L + lift * w
         lab[..., 1:] *= (1 - 0.35 * w * min(1.0, lift / 20.0))[..., None]      # the hot core whitens
         out.append(f"tone: lights lifted to white (top 0.5% L* {p995:.0f} -> {p995 + lift:.0f})")
