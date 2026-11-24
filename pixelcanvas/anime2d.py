@@ -450,11 +450,11 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
     # the neck: a cylinder that goes up behind the jaw into the skull (its top set back under the ears, so the chin
     # and jaw stand in front of it) and widens at its base into the slope of the trapezius
     Nn = F["neck"]
-    n_top = J["neck-top"] + rig.Hd[:, 1] * 0.1 * h - rig.Hd[:, 2] * 0.035 * h
+    n_top = J["neck-top"] + rig.Hd[:, 1] * 0.06 * h - rig.Hd[:, 2] * 0.03 * h
     n_base = J["neck"] - Nn[:, 1] * 0.02 * h
     parts.append(_tube("neck", "skin", subj, "head", [n_base, n_base + (n_top - n_base) * 0.3, n_top],
                        # an anime neck: about 0.35-0.4 of the head's width, a little slimmer for a girl
-                       [tpl["neck"] * 1.62 * h * k, tpl["neck"] * 1.34 * h * k, tpl["neck"] * 1.28 * h * k],
+                       [tpl["neck"] * 1.5 * h * k, tpl["neck"] * 1.3 * h * k, tpl["neck"] * 1.2 * h * k],
                        {"neck": J["neck"], "neck-top": J["neck-top"]},
                        round_start=False, round_end=False, n_rings=6, bias=0.1 * h))
 
