@@ -28,10 +28,10 @@ from .coords import UsageError
 WARM_WHITE = (255, 242, 222)
 PARTS = ("strays", "clean", "lines", "depth", "grade", "soften")
 # the picture-level finish of figures drawn over the 3D guide (on by default there; elsewhere when asked)
-FX_PARTS = ("rim", "dof", "motion", "glow", "vignette", "grain")
+FX_PARTS = ("rim", "dof", "motion", "glow", "vignette", "tone", "grain")
 USAGE = {"polish": "pixelcanvas polish   [--no-strays --no-clean --no-lines --no-depth --no-grade --no-soften "
-                   "--no-rim --no-dof --no-glow --no-vignette]   [--clean 0-1 --grade 0-1 --depth 0-1 --soften 0-1 "
-                   "--rim 0-1 --dof 0-1 --glow 0-1 --vignette 0-1 --grain 0-1]   [--focus <figure>] "
+                   "--no-rim --no-dof --no-glow --no-vignette --no-tone]   [--clean 0-1 --grade 0-1 --depth 0-1 "
+                   "--soften 0-1 --rim 0-1 --dof 0-1 --glow 0-1 --vignette 0-1 --tone 0-1 --grain 0-1]   [--focus <figure>] "
                    "[--motion <figure>[:left|right|up|down|<deg>|toward|away] --motion-amount 0-1]"}
 
 
@@ -915,6 +915,156 @@ def _night_halos(p, img: np.ndarray, amount: float) -> Tuple[np.ndarray, List[st
     return img, [f"halo: a soft halo round the lamps{' in the wet air' if wet else ''}"]
 
 
+# ============================================================================================ the final tone
+
+INDOOR_KITS = ("corridor", "room", "classroom", "bedroom", "stairs", "kitchen", "studio")
+# per time of day: the black floor (L*: the darkest ink and cloth never go below it), the white the lights reach
+# (L* of the brightest 0.5%), the saturation knee and ceiling (HSV) and how far planes recede
+TONE = {"day": {"floor": 9.5, "white": 97.0, "knee": 0.50, "cap": 0.78},
+        "sunset": {"floor": 9.0, "white": 95.0, "knee": 0.50, "cap": 0.78},
+        "night": {"floor": 7.0, "white": 94.0, "knee": 0.46, "cap": 0.74}}
+
+
+def _scene_kit(p) -> Tuple[str, str]:
+    """The scene kit's name and its time of day ('' and the key light's time without a kit)."""
+    try:
+        from .scene3d import scene_rec
+        rec = scene_rec(p) or {}
+    except Exception:  # noqa: BLE001
+        rec = {}
+    t = str((rec.get("opts") or {}).get("time") or (dc.dstate(p).get("key_light") or {}).get("time") or "day")
+    return str(rec.get("kit") or ""), (t if t in TONE else "day")
+
+
+def _ab_of(rgb255) -> np.ndarray:
+    return np.array(_lab(np.array([[np.asarray(rgb255, np.float32) / 255.0]]))[0, 0])
+
+
+def tone(p, img: np.ndarray, fm: Optional[dict], amount: float) -> Tuple[np.ndarray, List[str]]:
+    """The last grade, as an illustrator sets the values of a finished picture by its light:
+
+    - depth: far planes recede (indoors and at night darker and duller, outdoors by day toward the air);
+    - one dark: the darkest tones (ink, black cloth, deep shade) of the figures and the place take one shared dark
+      colour, the place's own colour deepened (warm in a warm room, blue-violet at night), never pure black: the
+      black floor is lifted to a soft toe;
+    - colour: saturation peaks are compressed softly (large areas most; small accents keep their punch);
+    - lights: the brightest tones (lamps, lit windows, rims, highlights) reach near white, so even a night picture
+      has its full value range."""
+    out: List[str] = []
+    kit, t = _scene_kit(p)
+    cfg = TONE[t]
+    H, W = img.shape[:2]
+    S = float(max(H, W))
+    anyfig = np.zeros((H, W), bool)
+    if fm is not None:
+        for m_ in fm["figs"].values():
+            anyfig |= m_
+    lab = _lab(np.clip(img, 0, 1))
+    L = lab[..., 0]
+    # ---- depth falloff of the place
+    indoor = kit in INDOOR_KITS
+    if kit:
+        try:
+            zb = background_depth(p, (H, W))
+        except Exception:  # noqa: BLE001
+            zb = None
+        if zb is not None:
+            bg = ~cv2.dilate(anyfig.astype(np.uint8), dc.disk(max(1.5, 0.003 * S))).astype(bool)
+            zf = float(np.median(fm["z"][anyfig])) if (fm is not None and anyfig.any()) else float(np.median(zb))
+            zf = float(np.clip(zf, 1.0, 30.0))
+            far = np.clip(np.log(np.maximum(zb, 0.1) / (1.4 * zf)) / np.log(5.0), 0, 1)
+            far = cv2.GaussianBlur((far * bg).astype(np.float32), (0, 0), max(1.0, 0.004 * S))
+            k = amount * far
+            if indoor or t == "night":
+                # less light reaches the far end: darker, duller (lamps and bright windows keep their light)
+                keep = _smooth(L, 80.0, 95.0) if t == "night" else 0.0
+                dk = (0.24 if t == "night" else 0.28) * k * (1 - keep)
+                lab[..., 0] = L * (1 - dk)
+                lab[..., 1:] *= (1 - 0.3 * k)[..., None]
+                how = "darker and duller"
+            else:
+                hz = _lab(np.asarray(haze_colour(p, img), np.float32)[None, None] / 255.0)[0, 0]
+                w = 0.12 * k
+                lab = lab * (1 - w[..., None]) + hz[None, None, :] * w[..., None]
+                how = "lighter and hazier"
+            out.append(f"tone: far planes recede {how} ({float((far > 0.3).mean()) * 100:.0f}% of the canvas far)")
+            L = lab[..., 0]
+    # ---- one shared dark: the place's colour deepened
+    mid = (L > 25) & (L < 80) & ~anyfig
+    if mid.sum() < 0.05 * L.size:
+        mid = (L > 20) & (L < 85)
+    env = lab[mid].mean(0) if mid.any() else np.array([50.0, 0.0, 0.0])
+    eab = env[1:].copy()
+    ec = float(np.hypot(*eab))
+    if t == "night":
+        kl = dc.dstate(p).get("key_light") or {}
+        amb = float(kl.get("amb", 266.0))
+        # the night's dark: blue-violet, never a saturated navy
+        drgb = dc.lch_to_rgb(18.0, 9.0, amb)
+        dab = _ab_of(drgb)[1:]
+        dab = 0.6 * dab + 0.4 * (eab / max(ec, 1e-3)) * min(ec, 12.0)
+    else:
+        dab = (eab / max(ec, 1e-3)) * float(np.clip(0.6 * ec, 5.0, 14.0))
+        if t == "sunset":
+            dab = 0.7 * dab + 0.3 * _ab_of(dc.lch_to_rgb(20.0, 10.0, 330.0))[1:]
+    wd = 1.0 - _smooth(L, 4.0, 38.0)
+    kd = 0.4 * amount * wd
+    if anyfig.any():
+        # the figures' shade (not only their darkest tones) leans toward the place's light: one temperature for
+        # figure and room, no cold cut-out on a warm floor
+        kd = kd + 0.18 * amount * anyfig * (1.0 - _smooth(L, 45.0, 75.0)) * (1.0 - wd)
+    lab[..., 1] = lab[..., 1] * (1 - kd) + dab[0] * kd
+    lab[..., 2] = lab[..., 2] * (1 - kd) + dab[1] * kd
+    floor = cfg["floor"] * amount
+    # a washed-out picture (no dark below the floor's band): its darks are set down first, mids kept
+    p1, p50 = (float(v) for v in np.percentile(L, (1.0, 50.0)))
+    deep = 0.0
+    if p1 > 2.2 * cfg["floor"] and p50 > p1 + 10.0:
+        deep = (p1 - 1.6 * cfg["floor"]) * amount
+        L = L - deep * (1.0 - _smooth(L, p1, p50))
+    if t == "night":
+        # the night's middle tones a little lifted: the figures read in the lamp light, the black stays black
+        L = L + 5.0 * amount * np.exp(-((L - 34.0) / 16.0) ** 2)
+    knee = 3.2 * max(floor, 1e-3)
+    u = np.clip(1.0 - L / knee, 0, 1)
+    lab[..., 0] = L + floor * u * u
+    out.append(f"tone: one dark for figures and place, Lab a/b {dab[0]:+.0f}/{dab[1]:+.0f} ({t}), black floor "
+               f"L* {floor:.1f}" + (f", darks set down {deep:.0f} L*" if deep > 0 else ""))
+    L = lab[..., 0]
+    # ---- lights reach near white
+    p90, p995 = (float(v) for v in np.percentile(L, (90.0, 99.5)))
+    white = cfg["white"]
+    if p995 < white - 5.0 and amount > 0:
+        # only a picture with no near-white at all (a night, a dim room): its lights, rims and highlights rise;
+        # a day picture's skin and sky are left as they are
+        lift = (white - p995) * amount
+        w = _smooth(L, min(max(p90, p995 - 22.0), p995 - 2.0), p995)
+        if anyfig.any():
+            # the place's lights (lamps, windows, wet reflections) rise fully; on a figure only a touch (its
+            # skin is often among the brightest tones of a night picture and must not bleach)
+            w = w * (1.0 - 0.8 * cv2.GaussianBlur(anyfig.astype(np.float32), (0, 0), max(1.0, 0.002 * S)))
+        lab[..., 0] = L + lift * w
+        lab[..., 1:] *= (1 - 0.35 * w * min(1.0, lift / 20.0))[..., None]      # the hot core whitens
+        out.append(f"tone: lights lifted to white (top 0.5% L* {p995:.0f} -> {p995 + lift:.0f})")
+    rgb = _rgb(lab)
+    # ---- saturation peaks compressed softly (large areas fully, small accents half)
+    mx = rgb.max(-1)
+    mn = rgb.min(-1)
+    sat = np.where(mx > 1e-4, (mx - mn) / np.maximum(mx, 1e-4), 0.0)
+    k0, cap = cfg["knee"], cfg["cap"]
+    span = cap - k0
+    s2 = np.where(sat > k0, k0 + span * np.tanh((sat - k0) / span), sat)
+    hi = (sat > k0).astype(np.float32)
+    dens = cv2.GaussianBlur(hi, (0, 0), max(2.0, 0.02 * S))
+    wa = amount * (0.5 + 0.5 * _smooth(dens, 0.1, 0.45))
+    s2 = sat + (s2 - sat) * wa
+    r = np.where(sat > 1e-4, s2 / np.maximum(sat, 1e-4), 1.0)
+    rgb = mx[..., None] - (mx[..., None] - rgb) * r[..., None]
+    out.append(f"tone: saturation peaks compressed (99th percentile {np.percentile(sat, 99) * 100:.0f}% -> "
+               f"{np.percentile(s2, 99) * 100:.0f}%)")
+    return np.clip(rgb, 0, 1), out
+
+
 # ============================================================================================ command
 
 def soft_style(p) -> bool:
@@ -930,7 +1080,8 @@ def cmd_polish(ctx, args: List[str]):
     flags = {f"no-{k}": "flag" for k in PARTS + FX_PARTS}
     a = parse(args, Spec(u, [], dict(flags, grade="value", depth="value", soften="value", lines="value",
                                      clean="value", rim="value", dof="value", glow="value", vignette="value",
-                                     grain="value", focus="value", motion="value", **{"motion-amount": "value"}),
+                                     grain="value", tone="value", focus="value", motion="value",
+                                     **{"motion-amount": "value"}),
                          alias={"no-haze": "no-depth", "no-air": "no-depth", "no-colour": "no-lines",
                                 "no-color": "no-lines", "no-specks": "no-strays", "no-soft": "no-soften",
                                 "no-smooth": "no-clean", "no-bloom": "no-glow", "no-focus": "no-dof",
@@ -988,6 +1139,7 @@ def cmd_polish(ctx, args: List[str]):
     amt_glow = cli._num(a, "glow", 0.5, 0.0, 1.0, ctx.notes, u)
     amt_vig = cli._num(a, "vignette", 0.08 * fig_default, 0.0, 1.0, ctx.notes, u)
     amt_grain = cli._num(a, "grain", 0.0, 0.0, 1.0, ctx.notes, u)
+    amt_tone = cli._num(a, "tone", 1.0 * fig_default, 0.0, 1.0, ctx.notes, u)
     amt_motion = cli._num(a, "motion-amount", 0.45, 0.0, 1.0, ctx.notes, u)
     for k in FX_PARTS:
         on[k] = not a.get(f"no-{k}")
@@ -1132,6 +1284,9 @@ def cmd_polish(ctx, args: List[str]):
     if on["vignette"] and amt_vig > 0:
         img = fx.apply_effect("vignette", img, amt_vig)
         lines_out.append(f"vignette: corners darkened a little (amount {amt_vig:g})")
+    if on["tone"] and amt_tone > 0:
+        img, msg = tone(p, img, fm, amt_tone)
+        lines_out += msg
     if on["grain"] and amt_grain > 0:
         img = fx.apply_effect("grain", img, amt_grain, seed=7)
         lines_out.append(f"grain: fine film grain (amount {amt_grain:g})")
