@@ -1449,6 +1449,8 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
             for i in range(len(P)):
                 draw_seg(P[i], P[(i + 1) % len(P)], f["lw"] * (0.8 if f["emit"] else 1.0), oink)
     _paint_surfaces(kit, img, fidx, drawn, depth, cs, rays)
+    _paint_ambient(img, depth, fidx, drawn, rays, float(cs.C[1]), S, ss,
+                   np.isin(rid, [regions.index(r) for r in ("lamp", "window", "glass") if r in regions]))
     for mb, col, k_g in glows:
         a_ = cv2.GaussianBlur(mb.astype(np.float32), (0, 0), 0.006 * S)[..., None] * k_g
         img[:] = img * (1 - a_) + col[None, None, :] * a_
@@ -1566,6 +1568,72 @@ def _paint_surfaces(kit: Kit, img, fidx, drawn, depth, cs, rays) -> None:
         if wash.any():
             c = c * (1 - wash[:, None]) + 245.0 * wash[:, None]
         imgf[pix] = c
+
+
+AMBIENT = {"ao": 0.24, "ao_wide": 0.12, "stroke": 0.018, "tooth": 0.025, "foot": 0.06}
+
+
+def _paint_ambient(img, depth, fidx, drawn, rays, cam_y: float, S: float, ss: int, emit=None) -> None:
+    """The painter's pass over the background's surfaces (not the sky):
+
+    - ambient occlusion in the corners: where two planes meet in a concave crease (a wall on the floor, the
+      baseboard, the ceiling's corners, a desk on the floor) the paint darkens softly; found as the dip of the
+      inverse depth (flat on every plane, a V in every inside corner), at two widths;
+    - brush mottling: soft strokes laid along each plane (across a floor, up and down a wall), and a fine paper
+      tooth, quieter in the distance;
+    - a darker foot on the walls (the light falls off toward the floor)."""
+    surf = depth < 1e3
+    if surf.sum() < 100:
+        return
+    Hs, Ws = depth.shape
+    solid = surf if emit is None else surf & ~emit       # lamps and window panes cast no occlusion
+    q = np.where(solid, 1.0 / np.maximum(depth, 1e-3), 0.0).astype(np.float32)
+    w = solid.astype(np.float32)
+    f = np.ones((Hs, Ws), np.float32)
+    for sig, k in ((0.008 * S, AMBIENT["ao"]), (0.03 * S, AMBIENT["ao_wide"])):
+        den = cv2.GaussianBlur(w, (0, 0), sig)
+        qb = cv2.GaussianBlur(q, (0, 0), sig) / np.maximum(den, 1e-4)
+        r = (qb - q) / np.maximum(q, 1e-6)
+        # a crease gives a small dip; a far wall beside a near thing a big one: both darken, the big one capped
+        ao = np.clip(r / 0.1, 0, 1)
+        ao = ao * ao * (3 - 2 * ao)
+        # a crease, not a step: beside a much nearer thing (a lamp before the ceiling) no dark halo
+        cut = np.clip((r - 0.2) / 0.3, 0, 1)
+        ao = ao * (1 - cut * cut * (3 - 2 * cut))
+        f -= k * ao * (den > 0.3) * solid
+    # brush strokes along each plane: floors across, walls up and down, at one painted size on the canvas
+    horiz = surf.copy()
+    if drawn:
+        ny = np.array([abs(float(n[1])) for _, n in drawn] + [1.0], np.float32)
+        horiz = np.where(fidx >= 0, ny[np.where(fidx >= 0, fidx, len(drawn))] > 0.7, surf)
+    rng = np.random.default_rng(77)
+    base = cv2.GaussianBlur(rng.standard_normal((Hs, Ws)).astype(np.float32), (0, 0), max(1.0, 0.004 * S))
+    L = max(3, int(0.022 * S)) | 1
+    kh = np.zeros((L, L), np.float32)
+    kh[L // 2, :] = 1.0 / L
+    kv = np.zeros((L, L), np.float32)
+    for i in range(L):                           # a wall's strokes lean a little, as a hand lays them
+        kv[i, int(np.clip(L // 2 + (i - L // 2) * 0.25, 0, L - 1))] = 1.0 / L
+    sh = cv2.filter2D(base, -1, kh)
+    sv = cv2.filter2D(base, -1, kv)
+    strokes = np.where(horiz, sh, sv)
+    strokes /= max(float(strokes[surf].std()), 1e-6)
+    # laid in patches, not as an even pattern: where the brush went over again
+    patch = _noise(Hs, Ws, 0.12 * S, np.random.default_rng(78), 2)
+    strokes *= 0.35 + 1.3 * np.clip((patch - 0.35) / 0.4, 0, 1)
+    # the tooth at about one delivered pixel (a canvas several times the picture would average it away)
+    tooth = cv2.GaussianBlur(rng.standard_normal((Hs, Ws)).astype(np.float32), (0, 0), max(0.6 * ss, 0.0011 * S))
+    tooth /= max(float(tooth.std()), 1e-6)
+    fade = np.clip(1.4 - depth / 25.0, 0.35, 1.0)
+    f += (AMBIENT["stroke"] * np.clip(strokes, -2.5, 2.5) + AMBIENT["tooth"] * np.clip(tooth, -2.5, 2.5)) * fade
+    # the walls' darker foot
+    if drawn:
+        yw = cam_y + rays[..., 1] * depth            # the world height (the floor is y = 0)
+        vert = surf & ~horiz & (fidx >= 0)
+        f -= AMBIENT["foot"] * np.exp(-np.maximum(yw, 0) / 0.45) * vert
+    f = np.where(surf, np.clip(f, 0.55, 1.15), 1.0)
+    img *= f[..., None]
+    np.clip(img, 0, 255, out=img)
 
 
 def _scatter(kit: Kit, img, depth, cs, hz: float, haze, mult, haze_w: float, indoor: bool) -> None:
