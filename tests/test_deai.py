@@ -39,16 +39,16 @@ def test_cel_turns_an_airbrushed_area_into_few_flat_tones():
     before = np.unique(np.round(img[core] * 255).astype(int), axis=0)
     after = np.unique(np.round(out[core] * 255).astype(int), axis=0)
     assert len(before) > 50
-    # two flat tiers (plus the anti-aliased tier edge)
-    hard = np.round(out[core] * 255).astype(int)
-    vals, counts = np.unique(hard, axis=0, return_counts=True)
-    assert counts[np.argsort(counts)[-2:]].sum() > 0.85 * core.sum()
+    # two flat value tiers (plus the anti-aliased tier edge); the hue may keep its small variations
+    Lc = np.round(_lab(out)[..., 0][core]).astype(int)
+    vals, counts = np.unique(Lc, return_counts=True)
+    top = vals[np.argsort(counts)[-2:]]
+    near = np.min(np.abs(Lc[:, None] - top[None, :]), 1) <= 1
+    assert near.mean() > 0.85
+    assert abs(int(top[0]) - int(top[1])) > 5
     assert len(after) < len(before)
-    # the shadow tier is darker than the lit tier and still skin coloured (not grey)
-    top2 = vals[np.argsort(counts)[-2:]] / 255.0
-    lab = _lab(top2[None])[0]
-    assert abs(lab[0, 0] - lab[1, 0]) > 5
-    assert (np.hypot(lab[:, 1], lab[:, 2]) > 8).all()
+    sh = _lab(out)[core][np.abs(Lc - top.min()) <= 1]
+    assert np.hypot(sh[:, 1], sh[:, 2]).mean() > 8          # a coloured shadow, not grey
     # the textured wall keeps its pixels
     wall = ~cv2.dilate(disc.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
     assert np.abs(out[wall] - img[wall]).max() < 1e-4
@@ -128,7 +128,10 @@ def test_recipe_parses_boxes_and_options():
     assert kw == {"amount": 0.4, "focus": (0.3, 0.2)}
     assert deai.parse_op("cel --tiers 3")[2] == {"tiers": 3}
     r = deai.recipe_for((100, 0, 600, 1000), (0.4, 0.2))
-    assert "cel 100,0,600,1000" in r and "--focus 400,200" in r
+    assert "cel 100,0,600,1000" in r and "--focus 400,200" in r and "simplify 100,0,600,1000 --outside" in r
+    img, _ = airbrushed_leg(120, 120)
+    out, _ = deai.run_recipe(img, "simplify 0,0,500,1000 --outside --amount 1")
+    assert np.abs(out[:, :55] - img[:, :55]).max() < 1e-6 and np.abs(out[:, 70:] - img[:, 70:]).max() > 0.01
     img, _ = airbrushed_leg(120, 120)
     out, notes = deai.run_recipe(img, "grade --amount 0.5; matte 0,0,500,1000")
     assert len(notes) == 2 and out.shape == img.shape
@@ -151,13 +154,13 @@ def test_cli_commands_paint_onto_the_canvas_layer_and_undo(tmp_path):
     p = Project.find("pic.pixelcanvas")
     pic = np.asarray(Image.fromarray(u8).convert("RGBA").resize((p.W, p.H)), np.float32) / 255
     p.save_layer("paint", pic)
-    code, out = run("cel", "100,100,900,900", "--tiers", "3")
+    code, out = run("cel", "100,100,900,900", "--tiers", "3", "--force")
     assert code == 0, out
     assert "cel:" in out and "NEXT:" in out, out
     print(out)
     p = Project.find("pic.pixelcanvas")
     assert np.abs(p.layer("paint")[..., :3] - pic[..., :3]).max() > 0.02
-    for cmd in (["grade", "--amount", "0.5"], ["simplify", "--focus", "500,500"], ["reink", "100,100,900,900"],
+    for cmd in (["grade", "--amount", "0.5"], ["simplify", "--focus", "500,500", "--keep", "300,300,700,700"], ["reink", "100,100,900,900"],
                 ["matte"], ["deai", "--figure", "100,100,900,900", "--focus", "500,500"]):
         code, out = run(*cmd)
         assert code == 0, out

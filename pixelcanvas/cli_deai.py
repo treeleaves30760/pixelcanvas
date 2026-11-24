@@ -11,7 +11,7 @@ from . import deai
 
 USAGE = {
     "cel": "pixelcanvas cel 150,300,600,1000 --tiers 2",
-    "simplify": "pixelcanvas simplify --amount 0.6 --focus 380,180",
+    "simplify": "pixelcanvas simplify --keep 150,0,600,1000 --amount 0.45 --focus 380,180",
     "reink": "pixelcanvas reink 150,0,600,1000 --weight 1.2",
     "grade": "pixelcanvas grade --amount 0.6",
     "matte": "pixelcanvas matte 150,300,600,1000",
@@ -20,7 +20,7 @@ USAGE = {
 
 OPTS = {
     "cel": {"tiers": "value", "amount": "value", "hue-shift": "value", "force": "flag"},
-    "simplify": {"amount": "value", "focus": "value"},
+    "simplify": {"amount": "value", "focus": "value", "keep": "value"},
     "reink": {"weight": "value", "amount": "value", "contrast": "value"},
     "grade": {"amount": "value", "knee": "value"},
     "matte": {"amount": "value"},
@@ -32,7 +32,8 @@ NOTES = {
             "(base + hue-shifted shadow) or 3 (+ a soft occlusion band); textured, dark and tiny areas, line art "
             "and areas over 6% of the picture (a sky) keep their pixels unless --force; --amount 0-1"],
     "simplify": ["removes uniform hyper-detail (grime, speckle, cloudlets, window clutter) by edge-preserving "
-                 "abstraction; --amount 0-1; --focus x,y keeps detail near the focal point"],
+                 "abstraction; --amount 0-1; --focus x,y keeps detail near the focal point; --keep <box> leaves the figures "
+                 "(their hair strands and faces) as they are"],
     "reink": ["clean tapered lines in the darker side's own colour over object edges (not shading terminators, "
               "not textures); --weight line width factor; --contrast the edge step to ink (default 20)"],
     "grade": ["calmer palette: big saturated fields lose chroma most, small accents and the key light keep theirs; "
@@ -80,6 +81,11 @@ def _run(ctx, name: str, args: List[str]):
     region = C.resolve_region(p, a.get("region"), ctx.notes, USAGE[name])
     layer = p.layer_entry(a["layer"])["name"] if a.get("layer") else _target_layer(p)
     mask = None if region.name == "all" else region.mask
+    if name == "simplify" and a.get("keep"):
+        kb = C.coords.box_to_px(C.coords.parse_box(str(a["keep"]), ctx.notes, USAGE[name]), p.W, p.H)
+        keep = np.zeros((p.H, p.W), bool)
+        keep[kb[1]:kb[3], kb[0]:kb[2]] = True
+        mask = (np.ones((p.H, p.W), bool) if mask is None else mask) & ~keep
     kw: Dict[str, object] = {}
     num = lambda k, d, lo, hi: C._num(a, k, d, lo, hi, ctx.notes, USAGE[name])  # noqa: E731
     if name == "cel":

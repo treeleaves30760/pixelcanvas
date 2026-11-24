@@ -87,9 +87,14 @@ def line_mask(img: np.ndarray, strength: float = 9.0, min_len: float = 0.0) -> n
 def _masked_blur(x: np.ndarray, m: np.ndarray, sigma: float) -> np.ndarray:
     """Gaussian blur of x inside mask m only (normalised convolution)."""
     mf = m.astype(np.float32)
-    num = cv2.GaussianBlur(x * mf, (0, 0), sigma)
-    den = cv2.GaussianBlur(mf, (0, 0), sigma)
-    return num / np.maximum(den, 1e-4)
+    den = np.maximum(cv2.GaussianBlur(mf, (0, 0), sigma), 1e-4)
+    if x.ndim == 3:
+        mf = mf[..., None]
+        den = den[..., None]
+    num = cv2.GaussianBlur(np.ascontiguousarray(x * mf), (0, 0), sigma)
+    if num.ndim == 2 and x.ndim == 3:
+        num = num[..., None]
+    return num / den
 
 
 def segments(img: np.ndarray, lines: Optional[np.ndarray] = None, detail: float = 1.0) -> np.ndarray:
@@ -119,8 +124,8 @@ def segments(img: np.ndarray, lines: Optional[np.ndarray] = None, detail: float 
     return seg
 
 
-def merge_similar(seg: np.ndarray, lab: np.ndarray, max_ab: float = 7.0, max_dl: float = 30.0,
-                  max_step: float = 2.0) -> np.ndarray:
+def merge_similar(seg: np.ndarray, lab: np.ndarray, max_ab: float = 5.0, max_dl: float = 30.0,
+                  max_step: float = 1.2) -> np.ndarray:
     """Join neighbouring areas of one object colour (same hue and chroma, lit and shaded sides of one form):
     the segmenter splits a shaded form where its L* changes fast."""
     n = int(seg.max()) + 1
@@ -185,8 +190,8 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
 
     An area is "airbrushed" when it is smooth at the finest scale (no texture) yet shaded across: those are
     the plastic-skin, glossy-cloth areas.  Textured areas (concrete, foliage) and tiny areas (eyes, lettering)
-    keep their pixels, as does the line art, and so do areas over max_frac of the picture (a sky, a wall: a
-    painted background keeps its gradients; in a region: larger than the region).  force=True treats every large area in the mask as airbrushed."""
+    keep their pixels, as does the line art, and so do backdrops running out of the frame and areas over max_frac of the picture (a sky, a wall: a
+    painted background keeps its gradients; in a small region: larger than the region).  force=True treats every large area in the mask as airbrushed."""
     img = np.asarray(img, np.float32)
     m = _mask(img, mask)
     H, W = img.shape[:2]
@@ -201,7 +206,7 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
     wmap = np.zeros((H, W), np.float32)
     min_px = max(60, int(min_frac * H * W))
     # a sky-sized area keeps its gradient; inside a region the agent chose, an area may fill it
-    big = max_frac * H * W if mask is None else max(max_frac * H * W, float(m.sum()))
+    big = max_frac * H * W if (mask is None or m.mean() > 0.25) else max(max_frac * H * W, float(m.sum()))
     sig = max(1.5, 0.004 * S)
     done = 0
     px = 0
@@ -218,6 +223,12 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
         tex = float(np.median(fine[sy, sx][sm]))
         tex_m = float(np.mean(medium[sy, sx][sm]))
         spread = float(np.percentile(vals, 90) - np.percentile(vals, 10))
+        # a backdrop running out of the frame (sky, ground, a wall) keeps its painted gradient
+        if not force:
+            on_frame = int(sm[0, :].sum() * (sy.start == 0) + sm[-1, :].sum() * (sy.stop == H)
+                           + sm[:, 0].sum() * (sx.start == 0) + sm[:, -1].sum() * (sx.stop == W))
+            if on_frame > 0.6 * np.sqrt(n):
+                continue
         # dark cloth keeps its folds: its value steps are drawn structure, not airbrush
         if not force and (tex > smooth_max or tex_m > 4.0 * smooth_max or spread < 6.0
                           or float(np.median(vals)) < 28.0):
@@ -235,6 +246,9 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
             t = float(np.min(v)) - 1.0
             lit = sm
             sh = np.zeros_like(sm)
+        if sh.any() and not _clean_shape(sh, n):
+            # the shadow would be a scatter of blotches, not a drawn shape: leave the area as it is
+            continue
         abk = lab[sy, sx]
         base = np.median(abk[lit], axis=0)
         base[0] = float(np.percentile(abk[lit][:, 0], 55))
@@ -260,6 +274,9 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
                     occ_c = np.array([shade_c[0] - min(14.0, 0.6 * dL), oa * 1.05, ob * 1.05], np.float32)
                     oc = np.clip(occ * 1.6, 0, 1)[..., None]
                     tone = tone * (1 - oc) + occ_c * oc
+        # the area's own colour changes (blush, a print, a tint) stay: only the value is flattened
+        ab_det = abk[..., 1:] - _masked_blur(abk[..., 1:].copy(), sm, max(sg, 0.01 * S))
+        tone[..., 1:] += 0.8 * ab_det
         ok = sm & mm
         out[sy, sx][ok] = tone[ok]
         wmap[sy, sx][ok] = 1.0
@@ -272,6 +289,20 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
     notes = [f"cel: {done} airbrushed colour areas ({100.0 * px / (H * W):.0f}% of the picture) -> "
              f"{tiers} flat tiers with a hue-shifted shadow"]
     return res, notes
+
+
+def _clean_shape(sh: np.ndarray, n: int) -> bool:
+    """A shadow is a drawable shape: few pieces, a compact outline (not many blotches)."""
+    k, cc, st, _ = cv2.connectedComponentsWithStats(sh.astype(np.uint8), connectivity=8)
+    if k <= 1:
+        return True
+    big = st[1:, 4] >= 0.02 * n
+    if int(big.sum()) > 4:
+        return False
+    per = float(np.count_nonzero(sh ^ cv2.erode(sh.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)))
+    area = float(sh.sum())
+    # perimeter against a disc of the same area: a blotchy edge is many times longer
+    return per <= 3.5 * 2 * np.sqrt(np.pi * area) * max(1, int(big.sum()))
 
 
 def _otsu(v: np.ndarray) -> float:
@@ -489,10 +520,10 @@ def grade(img: np.ndarray, mask: Optional[np.ndarray] = None, amount: float = 0.
     # the key light (the brightest tones) keeps its colour
     k = k * (1 - 0.7 * _smooth(L, 82.0, 96.0))
     C2 = C - (C - target) * k
-    s = np.where(C > 1e-3, C2 / np.maximum(C, 1e-3), 1.0)
-    out = lab.copy()
-    out[..., 1] = a * s
-    out[..., 2] = b * s
+    s = np.where(C > 1e-3, C2 / np.maximum(C, 1e-3), 1.0).astype(np.float32)
+    # desaturate toward the pixel's own grey in RGB: a hue-true move (in Lab a sky blue would drift to violet)
+    Y = (img @ np.array([0.2126, 0.7152, 0.0722], np.float32))[..., None]
+    out = _lab(np.clip(Y + (img - Y) * s[..., None], 0, 1))
     if dark_tint:
         mid = (L > 25) & (L < 80)
         env = lab[mid].mean(0) if mid.any() else np.array([50.0, 0.0, 0.0], np.float32)
@@ -503,8 +534,7 @@ def grade(img: np.ndarray, mask: Optional[np.ndarray] = None, amount: float = 0.
         out[..., 1] = out[..., 1] * (1 - wd) + dab[0] * wd
         out[..., 2] = out[..., 2] * (1 - wd) + dab[1] * wd
         # a soft toe: the darkest ink is not pure black
-        out[..., 0] = np.where(L < 8, 8 * amount * 0.5 + L * (1 - 0.5 * amount) , L) if False else \
-            L + amount * 3.0 * (1 - _smooth(L, 0.0, 10.0))
+        out[..., 0] = out[..., 0] + amount * 3.0 * (1 - _smooth(L, 0.0, 10.0))
     res = _blend(img, _rgb(out), _feather(m, max(1.0, 0.004 * S)))
     cb = float(np.mean(C[m]))
     ca = float(np.mean(np.hypot(*_lab(res)[..., 1:].transpose(2, 0, 1))[m]))
@@ -542,13 +572,15 @@ OPS = {"cel": cel, "simplify": simplify, "reink": reink, "grade": grade, "matte"
 
 def recipe_for(figure: Optional[Tuple[float, ...]] = None, focus: Optional[Tuple[float, float]] = None,
                amount: float = 1.0) -> str:
-    """The default recipe: a calmer grade over everything, detail simplified away from the focal point, and the
+    """The default recipe: a calmer grade over everything, the background's detail simplified (outside the figures,
+    away from the focal point), and the
     figure's glossy highlights, airbrushed gradients and mushy edges turned into a matte, cel-tiered, inked
     drawing.  figure = box (0-1000) of the figures, focus = 0..1 point (the face)."""
     fb = "" if figure is None else " " + ",".join(f"{v:g}" for v in figure)
     fo = "" if focus is None else f" --focus {focus[0] * 1000:g},{focus[1] * 1000:g}"
     k = float(amount)
-    return (f"grade --amount {0.6 * k:.2f}; simplify --amount {min(1.0, 0.55 * k):.2f}{fo}; "
+    return (f"grade --amount {0.6 * k:.2f}; simplify{fb}{' --outside' if fb else ''} --amount "
+            f"{min(1.0, 0.45 * k):.2f}{fo}; "
             f"matte{fb} --amount {min(1.0, 0.6 * k):.2f}; cel{fb} --tiers 2 --amount {min(1.0, 0.9 * k):.2f}; "
             f"reink{fb} --amount {min(1.0, 0.7 * k):.2f}")
 
@@ -593,11 +625,15 @@ def parse_op(text: str) -> Tuple[str, Optional[Tuple[float, ...]], dict]:
 
 
 def run_recipe(img: np.ndarray, recipe: str, region: Optional[np.ndarray] = None) -> Tuple[np.ndarray, List[str]]:
-    """Ops separated by ';', each '<op> [x0,y0,x1,y1] --opt v'; every op stays inside `region` when given."""
+    """Ops separated by ';', each '<op> [x0,y0,x1,y1] [--outside] --opt v' (--outside: everything but the box);
+    every op stays inside `region` when given."""
     notes: List[str] = []
     for part in [p.strip() for p in recipe.split(";") if p.strip()]:
         name, box, kw = parse_op(part)
+        outside = bool(kw.pop("outside", False))
         mask = None if box is None else box_mask(img.shape, box)
+        if mask is not None and outside:
+            mask = ~mask
         if region is not None:
             mask = np.asarray(region, bool) if mask is None else (mask & np.asarray(region, bool))
         img, n = OPS[name](img, mask, **kw)
