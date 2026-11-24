@@ -32,7 +32,8 @@ pixelcanvas stage done                                   # closes every stage; s
 - Look after a level (the drawing, the finish), not after each command. Commands take up to several minutes; run
   them plainly. A shell call that runs longer is moved to the background and answers with an output file: wait with
   one call, `until grep -q "NEXT:" <output file>; do sleep 5; done; tail -40 <output file>`.
-- A bad step: `pixelcanvas undo`, then a different command. Two tries per fix.
+- A bad step: `pixelcanvas undo`, then a different command. Two tries per fix; `polish` runs at most twice (the
+  second with the one part you change, `--dof 0.3`, `--glow 0.8`).
 
 Issues from the caller come first, each with the command they name, in one `do` call; then `polish`, export and
 `stage done` again.
