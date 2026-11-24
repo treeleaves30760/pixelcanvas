@@ -2699,7 +2699,7 @@ def _wrap_do(orig):
 
 
 EXTENSIONS = ("draw_face", "draw_hair", "draw_wear", "draw_scene", "draw_ref", "draw_text", "draw_canvas",
-              "draw_surface", "draw_finish", "draw_pose", "draw_render", "draw_figure2d")
+              "draw_surface", "draw_finish", "draw_pose", "draw_render", "draw_figure2d", "draw_audit")
 
 
 def _extensions() -> list:

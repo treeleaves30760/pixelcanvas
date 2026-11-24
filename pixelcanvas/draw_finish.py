@@ -602,13 +602,13 @@ def _wedge(canvas: np.ndarray, a, b, w: float) -> None:
 
 
 def _line_ink(img: np.ndarray, lines: np.ndarray, alpha: float) -> np.ndarray:
-    """Speed lines: light on a dark ground, a darker tone of the ground on a light one."""
+    """Speed lines: always lighter than their ground (a streak of light). A darker streak on a light floor or wall
+    reads as a scratch across the picture, not as speed; on a light ground the line is a little stronger instead."""
     lum = img[..., 0] * 0.2126 + img[..., 1] * 0.7152 + img[..., 2] * 0.0722
     light = 1.0 - (1.0 - img) * 0.25
-    dark = img * 0.55
-    col = np.where((lum > 0.55)[..., None], dark, light)
-    w = np.clip(lines, 0, 1)[..., None] * alpha
-    return img * (1 - w) + col * w
+    k = np.clip(1.0 + 0.6 * (lum - 0.5), 1.0, 1.3)[..., None]       # light grounds: a stronger stroke
+    w = np.clip(np.clip(lines, 0, 1)[..., None] * alpha * k, 0, 1)
+    return img * (1 - w) + light * w
 
 
 def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tuple[np.ndarray, float, str]:
@@ -671,6 +671,8 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
                 continue                     # a line never crosses a figure: it frames them
             lines = np.maximum(lines, one)
             n_l += 1
+        if n_l < 3:
+            lines[:] = 0.0                   # one or two lines alone read as strays, not as speed
         mode = "toward the viewer: radial zoom blur of the background, radial speed lines at the edges"
     else:
         d = np.asarray(d, float)
@@ -713,7 +715,11 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
             if others.any() and (one > 0.1)[cv2.dilate(others.astype(np.uint8), dc.disk(0.02 * S)) > 0].any():
                 continue
             lines = np.maximum(lines, one)
-        mode = "sideways: background blurred along the motion, speed lines trailing behind"
+        n_kept = cv2.connectedComponents((lines > 0.1).astype(np.uint8))[0] - 1
+        if n_kept < 3:
+            lines[:] = 0.0                   # one or two lines alone read as strays, not as speed
+        mode = "sideways: background blurred along the motion" + (
+            ", speed lines trailing behind" if n_kept >= 3 else "")
     lines *= ~(cv2.dilate(F.astype(np.uint8), dc.disk(0.01 * S)) > 0)
     out = _line_ink(out, lines, 0.55 + 0.3 * amount)
     out = paste_figure(out, img, fmask, fm.get("line_a"), S)
@@ -1144,6 +1150,14 @@ def cmd_polish(ctx, args: List[str]):
     missing = [ln for ln in lines_out if ln not in rep.lines]
     for k, ln in enumerate(missing):
         rep.lines.insert(1 + k, ln)
+    try:                                    # the clean-up audit of the finished picture
+        from . import draw_audit
+        if draw_audit.applies(p):
+            res = draw_audit.audit(p)
+            rep.lines.insert(1, draw_audit.summary_line(res) + ("   (pixelcanvas check boxes each one)"
+                                                                if draw_audit.total(res) else ""))
+    except Exception:  # noqa: BLE001 - an audit never breaks the polish
+        pass
     rep.lines.append("each part can be left out: " + " ".join(f"--no-{k}" for k in PARTS + FX_PARTS) + ";  undo with  "
                      "pixelcanvas undo")
     return rep

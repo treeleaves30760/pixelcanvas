@@ -210,6 +210,7 @@ def build(p) -> dict:
         R.add_decal(k, outs[k]["poly"], over)
     _clean_hands(parts, outs, R)
     _fill_cloth_holes(parts, R, S)
+    _fill_pinholes(parts, R, S)
     # joints on the canvas, the radius of each part in px
     for pt, o in zip(parts, outs):
         if o is None:
@@ -277,8 +278,23 @@ def _close_hair_masses(parts: list, outs: list, R) -> None:
             continue
         # only whole fills: thin partial slivers along a wide notch would leave a bumpy, ragged edge
         ro = max(1, r // 5)
+        add0 = add
         add = cv2.morphologyEx(add.astype(np.uint8), cv2.MORPH_OPEN,
                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ro + 1, 2 * ro + 1))) > 0
+        # a thin slit of air walled in by the hair (or the hair and the face) all round is a leak of the
+        # background, not a notch of the contour: it is filled too
+        thin = add0 & ~add & (sub < 0)
+        if thin.any():
+            nt, ct, stt, _ = cv2.connectedComponentsWithStats(thin.astype(np.uint8), 8)
+            figure_k = set(k_ for k_, q_ in enumerate(parts) if q_["subj"] == subj)
+            for i in range(1, nt):
+                if stt[i, cv2.CC_STAT_AREA] < 3:
+                    continue
+                m_ = ct == i
+                ring = (cv2.dilate(m_.astype(np.uint8), ker3) > 0) & ~m_ & ~add
+                nb_ = sub[ring]
+                if len(nb_) and np.mean([v in figure_k for v in nb_.tolist()]) >= 0.9:
+                    add |= m_
         n, cl, st, _ = cv2.connectedComponentsWithStats(add.astype(np.uint8), 8)
         _, (iy, ix) = ndi.distance_transform_edt(win == 0, return_indices=True)
         zs, ns = R.z[y0:y1, x0:x1], R.nrm[y0:y1, x0:x1]
@@ -339,6 +355,43 @@ def _fill_cloth_holes(parts: list, R, S: float) -> None:
         sub[m] = k
         # depth and normal from the cloth beside it
         if hasattr(R, "z") and R.z is not None:
+            zs, ns = R.z[y0:y1, x0:x1], R.nrm[y0:y1, x0:x1]
+            ok = ring & (sub == k)
+            if ok.any():
+                zs[m] = float(np.median(zs[ok]))
+                ns[m] = np.median(ns[ok], axis=0)
+
+
+def _fill_pinholes(parts: list, R, S: float) -> None:
+    """A pinhole of air walled in by one figure (a speck of sky between the hair, the collar and the neck; a crumb
+    of floor between a sleeve and the trunk), too small to read as a gap, shows as a spot of background inside the
+    figure: it takes the part that walls in most of it."""
+    lab = R.lab
+    n, cl, st, _ = cv2.connectedComponentsWithStats((lab < 0).astype(np.uint8), 4)
+    if n <= 2:
+        return
+    border = set(np.unique(np.concatenate([cl[0], cl[-1], cl[:, 0], cl[:, -1]])).tolist())
+    tiny = (0.006 * S * R.s) ** 2
+    ker = np.ones((3, 3), np.uint8)
+    for i in range(1, n):
+        if i in border or st[i, cv2.CC_STAT_AREA] > tiny:
+            continue
+        x, y, w, h = (int(st[i, j]) for j in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH,
+                                              cv2.CC_STAT_HEIGHT))
+        y0, y1, x0, x1 = max(0, y - 2), min(lab.shape[0], y + h + 2), max(0, x - 2), min(lab.shape[1], x + w + 2)
+        sub = lab[y0:y1, x0:x1]
+        m = cl[y0:y1, x0:x1] == i
+        ring = (cv2.dilate(m.astype(np.uint8), ker) > 0) & ~m
+        nb = sub[ring]
+        if not len(nb) or (nb < 0).any():
+            continue
+        if len({parts[int(v)]["subj"] for v in np.unique(nb)}) != 1 or any(parts[int(v)].get("block") for v in
+                                                                         np.unique(nb)):
+            continue
+        vals, cnt = np.unique(nb, return_counts=True)
+        k = int(vals[np.argmax(cnt)])
+        sub[m] = k
+        if getattr(R, "z", None) is not None:
             zs, ns = R.z[y0:y1, x0:x1], R.nrm[y0:y1, x0:x1]
             ok = ring & (sub == k)
             if ok.any():
@@ -793,6 +846,92 @@ def lit_breaks(st: dict, light_deg: float, S: float, step: float) -> List[dict]:
         out.append(dict(st, pts=P[r], nrm=np.asarray(N)[r], closed=False, ends=(e0, e1),
                         i0=st.get("i0") if e0 != "free" else -999, i1=st.get("i1") if e1 != "free" else -999))
     return out
+
+
+DOUBLE_GAP = 0.0045        # (of the picture) two lines running side by side closer than this read as one doubled line
+
+
+def drop_doubles(sts: List[dict], W: int, H: int, S: float, step: float) -> List[dict]:
+    """Cut the stretches of a stroke that run alongside a stronger line a hair away (a strand or fold line hugging
+    the outline, a lock edge on the silhouette, two parts' edges on one boundary): one contour, not two parallel
+    ones. Strokes are taken strongest first (silhouette, inner contours, lock edges, then detail lines); a stretch
+    is cut where it lies within ``DOUBLE_GAP`` of a line already kept and runs along it (not across it), for at least
+    a few line widths. A line meeting another at an angle, or ending on it, is kept."""
+    fig = [st for st in sts if not st.get("block")]
+    if len(fig) < 2:
+        return sts
+    sc_ = min(1.0, 1200.0 / max(W, H))
+    w, h = max(1, int(W * sc_)), max(1, int(H * sc_))
+    gap = DOUBLE_GAP * S * sc_
+    min_cut = max(3, int(round(0.008 * S / step)))
+
+    def level(st):
+        if st.get("detail"):
+            return 3
+        return {1: 0, 2: 1, 3: 2}.get(int(st.get("cls", 2)), 1)
+    order = sorted(range(len(sts)), key=lambda i: (level(sts[i]), int(sts[i].get("k", 0))))
+    canvas = np.zeros((h, w), np.uint8)
+    dt = gx = gy = None
+    dirty = False
+    out_of: Dict[int, List[dict]] = {}
+    cur = None
+    pending: List[int] = []
+    for i in order:
+        st = sts[i]
+        if st.get("block"):
+            out_of[i] = [st]
+            continue
+        key = (level(st), int(st.get("k", 0)))
+        if key != cur:
+            cur = key
+            # strokes of one part are drawn after the part's own check (its own lines never cut each other)
+            for j in pending:
+                for pc in out_of[j]:
+                    q = np.round(np.asarray(pc["pts"], float) * sc_).astype(np.int32)
+                    cv2.polylines(canvas, [q.reshape(-1, 1, 2)], bool(pc["closed"]), 255, 1)
+                dirty = True
+            pending = []
+            if dirty and canvas.any():
+                dt = cv2.distanceTransform((canvas == 0).astype(np.uint8), cv2.DIST_L2, 3)
+                gy, gx = np.gradient(cv2.GaussianBlur(dt, (0, 0), 1.0))
+                dirty = False
+        pending.append(i)
+        P = np.asarray(st["pts"], float)
+        n = len(P)
+        if dt is None or n < 4 or str(st["part"].get("group", "")).startswith("hand-"):
+            out_of[i] = [st]
+            continue
+        q = np.clip(np.round(P * sc_).astype(int), 0, [w - 1, h - 1])
+        d_ = dt[q[:, 1], q[:, 0]]
+        tg = np.gradient(P, axis=0)
+        tg /= np.maximum(np.linalg.norm(tg, axis=1, keepdims=True), 1e-6)
+        g = np.stack([gx[q[:, 1], q[:, 0]], gy[q[:, 1], q[:, 0]]], 1)
+        g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-6)
+        along = np.abs((tg * g).sum(1)) < 0.5
+        bad = ndi.binary_closing((d_ < gap) & (d_ > 0.5) & along, np.ones(5, bool))
+        cut = np.zeros(n, bool)
+        for r in S2.runs(bad, st["closed"]):
+            if len(r) >= min_cut:
+                cut[r] = True
+        if not cut.any():
+            out_of[i] = [st]
+            continue
+        keep = ~cut
+        pieces = []
+        N = st.get("nrm")
+        for r in S2.runs(keep, st["closed"]):
+            if len(r) * step < 0.006 * S:
+                continue
+            e0 = st["ends"][0] if (st.get("ends") and not st["closed"] and r[0] == 0) else "free"
+            e1 = st["ends"][1] if (st.get("ends") and not st["closed"] and r[-1] == n - 1) else "free"
+            pc = dict(st, pts=P[r], closed=False, ends=(e0, e1),
+                      i0=st.get("i0") if e0 != "free" else -999, i1=st.get("i1") if e1 != "free" else -999)
+            if N is not None and len(N) == n:
+                pc["nrm"] = np.asarray(N)[r]
+            pc.pop("join_w", None)
+            pieces.append(pc)
+        out_of[i] = pieces
+    return [pc for i in range(len(sts)) for pc in out_of.get(i, [sts[i]])]
 
 
 def end_taper(ends, closed: bool) -> str:
@@ -1418,6 +1557,7 @@ def do_draw(ctx, who: str = "all", groups: Optional[set] = None, label: Optional
     t1 = time.time()
     keep = set(subjects) | ({"@" + b["name"] for b in DP.blocks_rec(p)} if with_blocks else set())
     sts = strokes(p, sc, keep, groups)
+    sts = drop_doubles(sts, p.W, p.H, float(max(p.W, p.H)), max(1.0, 0.75 / sc["R"].s))
     want_face = groups is None or "face" in groups
     face_fills: list = []
     face_lines: List[Tuple[str, dict]] = []

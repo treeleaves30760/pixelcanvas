@@ -1136,6 +1136,13 @@ def cmd_stage(ctx: Ctx, args: List[str]) -> Report:
             rep.add(f"your todo tool: mark line {k} ({stage}) completed"
                     + (f" and line {k + 1} ({new}) in progress" if new else ""))
         rep.next = "pixelcanvas todo --all" if stage == "plan" and not guide_route(st) else _finish_next(ctx)
+        if new is None or "finish" in str(stage):
+            try:                            # the clean-up audit of a drawn picture, so the last look sees it
+                from . import draw_audit
+                if draw_audit.applies(p):
+                    rep.add(draw_audit.summary_line(draw_audit.audit(p)) + "   (pixelcanvas check boxes each one)")
+            except Exception:  # noqa: BLE001 - an audit never breaks closing a stage
+                pass
         return rep
     if action in ("back", "reopen"):
         name = a.get("name")

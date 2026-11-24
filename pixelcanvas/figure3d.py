@@ -757,7 +757,7 @@ HAIR_ACCESSORIES = ("hairband", "hairpin", "bow", "ribbon")
 
 
 def _hair_accessories(rig: Rig, owner: str, hair: dict) -> List[dict]:
-    """Hairband over the crown from ear to ear, a crossed hairpin above the temple, a bow (or ribbon) on the side of
+    """Hairband over the crown from ear to ear, a hair clip above the temple, a bow (or ribbon) on the side of
     the head; all in the ``bow`` material (``--bows`` colours them)."""
     acc = hair.get("accessories") or []
     h, Hd = rig.h, rig.Hd
@@ -770,11 +770,11 @@ def _hair_accessories(rig: Rig, owner: str, hair: dict) -> List[dict]:
             for p0, p1 in zip(P[:-1], P[1:]):
                 out.append(_P(rcone(p0, p1, 0.045 * h, 0.045 * h), owner, "hairband", "bow", group="hair"))
         elif a == "hairpin":
+            # one slanted clip lying on the hair: a crossed pair read as an X mark in the drawing
             root, nrm = _cap_point(rig, 0.8, 0.55, 1.22)
-            for sg in (1.0, -1.0):
-                d = unit(Hd[:, 1] * 0.6 + Hd[:, 2] * 0.6 * sg)
-                out.append(_P(rcone(root - d * 0.1 * h, root + d * 0.1 * h, 0.014 * h, 0.014 * h), owner,
-                              "hairpin", "bow", group="hair"))
+            d = unit(Hd[:, 1] * 0.45 + Hd[:, 2] * 0.75)
+            out.append(_P(rcone(root - d * 0.09 * h, root + d * 0.09 * h, 0.02 * h, 0.017 * h), owner,
+                          "hairpin", "bow", group="hair"))
         elif a in ("bow", "ribbon"):
             root, nrm = _cap_point(rig, 0.95, 0.7, 1.3)
             up = unit(Hd[:, 1] - nrm * float(Hd[:, 1] @ nrm))
