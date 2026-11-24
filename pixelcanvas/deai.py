@@ -216,7 +216,7 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amou
         if n < min_px or (not force and n > big):
             continue
         mm = m[sy, sx]
-        if (sm & mm).sum() < 0.5 * n:
+        if (sm & mm).sum() < 0.9 * n:          # an area cut by the region edge would show a straight seam
             continue
         Lk = L[sy, sx]
         vals = Lk[sm]
