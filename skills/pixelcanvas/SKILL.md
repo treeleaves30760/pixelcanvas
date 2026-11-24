@@ -250,13 +250,21 @@ pixelcanvas polish --focus girl   # look
 pixelcanvas export final.png --stages stages
 pixelcanvas stage done             # closes every stage: status FINISHED
 ```
-`pixelcanvas scene corridor|room|classroom|bedroom|street|platform|outdoor|field|beach|rooftop|stairs|park|track|studio|sky --time day|sunset|night`
+`pixelcanvas scene corridor|room|classroom|bedroom|kitchen|street|platform|outdoor|field|beach|rooftop|stairs|park|track|cliff|studio|sky|underwater --time day|sunset|night --weather clear|rain|snow`
 draws the place from the camera under the figures, lit by one key light: by day the sun falls through the windows in
 patches on the floor and the furniture; `shade all` casts each figure's shadow along that light (from the nearest lamp at
 night) onto the floor, walls and furniture, darkest where the shoes touch; `polish` adds the ground's and the sky's
 bounce light in the figures' shadows, a rim at sunset and night, lamp halos, and in rain the wet street mirroring the
 lamps and the figures. `pixelcanvas figure <who>` poses, dresses, gives hair and a face in one line: `new-picture.md`
-has its syntax.
+has its syntax, the props and supports, and what makes the picture score. The steps of a close-up portrait:
+```bash
+camera --horizon 520 --eye-height 1.4 --fov 40 --frame boy:closeup
+scene classroom --time sunset
+figure boy --pose think --at 500,900 --yaw -20 --look camera --wear "blazer:#232c58,shirt:white,tie:#a03040,pants:#232c58" --hair "short,side,#3a2a20" --face "smug,#6a4a30"
+```
+`--frame <who>:full|knee|cowboy|medium|bust|closeup` fills the picture with the figures; `--prop` puts a sword, bow,
+book, cup, bag, box, umbrella or phone in the hand (`aim`, `read`, `carry`, `sword-ready` bring their own);
+`sit-*` and `lean-*` presets sit or lean on the kit's bench, bed, steps, ledge or railing (`--on ledge`).
 
 Free mode draws from a text request. You say what the picture is, the tool builds it stage by stage, on a working canvas 3x the
 picture you export (coordinates stay 0-1000; `--scale 1|2|3` on `pixelcanvas new` sets it). Follow `NEXT:`. When
