@@ -20,9 +20,11 @@ pixelcanvas stage done                                   # closes every stage; s
 - The background is the blocker's `scene` kit (and blocks), already drawn under the figures. A shape no kit covers
   (a far mountain, a moon) is one `band`: `pixelcanvas band moon "x,y x,y ..." --closed --color "#f4ecd0"`; it stays
   behind the figures.
+- `shade all` already casts the figures' shadows along the scene's key light and `polish` adds the kit's rim,
+  bounce and lamp light: no hand-painted light is needed.
 - `polish` is the whole finish in one call: strays, clean, coloured lines, depth, grade, soften, rim light, depth
   of field, motion trail, lamp glow, vignette, grain. `--focus <figure>` keeps that figure sharp, `--motion
-  <figure>[:left|right|up|down|<deg>]` trails a moving figure, `--dof 0-1 --rim 0-1 --glow 0-1 --vignette 0-1
+  <figure>[:left|right|up|down|toward|away|<deg>]` trails a moving figure (`toward` for one running at the viewer), `--dof 0-1 --rim 0-1 --glow 0-1 --vignette 0-1
   --grain 0-1` set a part's amount, `--no-<part>` leaves it out. Take the focus from the brief; `--motion` only for a figure that runs, jumps or falls.
 - A part that reads wrong after the first look: `draw <who> --part hair|face|head|torso|arm-r|arm-l|leg-r|leg-l|
   hand-r|hand-l` draws it again, then `flat auto; shade all` in the same `do`. A face: `face <who> --expression

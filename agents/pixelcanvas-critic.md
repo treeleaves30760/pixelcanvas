@@ -21,14 +21,18 @@ Checklist (the judge scores each 0-10):
 - **colour / light**: one light direction, clean cel shadow shapes, no muddy or patchy areas.
 - **detail** (final): readable face, hands with fingers and a wrist, uniform details, hair in locks.
 - **finish** (final): no stray lines, no unresolved edges, nothing left white, the focus has the most detail.
+- **framing**: the figures fill the picture at the brief's shot (a portrait shows a big face); fix with `camera
+  --frame <who>:<shot>`.
+- **action and face**: the action reads at a glance, with its prop in the hand; the expression is the request's
+  and readable at this size (a too-small face in a close-up request is a framing issue).
 - **adherence**: every figure does the brief's action from the brief's camera; the place, clothes and hair are the
   brief's.
 
 Answer with at most five issues, worst first, one line each:
 `<level 2|3|4> | <owner blocker|painter> | <where: part or x0,y0,x1,y1> | <what is wrong, what it should be> | <command>`
 
-Owners: pose, camera, scene, clothes and hair are the blocker's (`figure <id> ...` with other values, `pose`,
-`camera`, `scene`, `block`); the drawing, faces, shading and finish are the painter's (`draw <who> --part <part>`,
+Owners: pose, camera, scene, clothes and hair are the blocker's (`figure <id> ...` with other values, `--prop`, `--on`,
+`pose`, `camera --frame`, `scene --time`, `block`); the drawing, faces, shading and finish are the painter's (`draw <who> --part <part>`,
 `face <who> --expression <e> --gaze <g>`, `shade all`, `polish ...`).
 
 List an issue only when fixing it would raise a judge score by a point. When nothing would, answer one line: `ok`.
