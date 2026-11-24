@@ -166,3 +166,17 @@ def test_drawing_tools_land_on_the_over_canvas(run, tmp_path):
 def test_over_needs_a_picture(run):
     code, text = cli.run(["new", "pic", "--mode", "over"])
     assert code != 0 and "--ref" in text
+
+
+def test_paintout_next_to_another_object_takes_no_tint_from_it():
+    """A hole on plain sky beside skin: the colour match ignores the skin in the band, the fill stays sky."""
+    a = np.zeros((100, 140, 3), np.uint8)
+    a[:] = (60, 120, 220)
+    a[:, :50] = (240, 180, 160)
+    a[40:60, 52:66] = (20, 20, 60)                 # a dark curl on the sky, touching the skin edge
+    hole = np.zeros((100, 140), bool)
+    hole[38:62, 50:68] = True
+    rgb, al, info = over_ops.paintout(a, hole, "patch", 2.0, (70, 20, 130, 90), 1)
+    out = (a * (1 - al[..., None]) + rgb * al[..., None])
+    sky = out[40:60, 54:66]
+    assert np.abs(sky - np.array([60, 120, 220])).max() < 12

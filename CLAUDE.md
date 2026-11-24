@@ -42,6 +42,9 @@ pixelcanvas/
   draw_figure2d.py, anime2d.py, shape2d.py, hand2d.py   `pixelcanvas draw`: 2D anime line art over the guide (body
                                template, clothes, hair locks, hands)
   detail_measure.py, detail_profiles.json   measures by scale and kind against professional pictures
+  over.py, over_ops.py         over mode (`new pic --ref gen.png --mode over`): the picture on the paper layer, repairs
+                               on paint (paintout, clone, nudge, straighten), the draw tools on their layers; over_ops
+                               holds the pure repair operations
   export.py                    PNG, layered PSD / ORA, time-lapse GIF / MP4, stage pictures
   fx.py, text.py, fonts.py     finishing effects; lettering; font lookup with CJK fallback
 skills/pixelcanvas/SKILL.md    the skill agents read (shipped in the wheel as pixelcanvas/skill/); new-picture.md: the

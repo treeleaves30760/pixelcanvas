@@ -85,6 +85,9 @@ def blend_in(img: np.ndarray, patch: np.ndarray, mask: np.ndarray, feather: floa
         if not band.any():
             band = m & ~cv2.erode(m.astype(np.uint8), _disk(1)).astype(bool)
         diff = img[y0:y1, x0:x1] - patch[y0:y1, x0:x1]
+        # only where the two agree in kind (a colour shift, not another object): an edge of skin or hair in the
+        # band must not tint the patch
+        band = band & (np.abs(diff).max(-1) < 36.0)
         s = max(1.0, feather)
         bw = band.astype(np.float32)
         num = cv2.GaussianBlur(diff * bw[..., None], (0, 0), s)
