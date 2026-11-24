@@ -3329,6 +3329,18 @@ def _install_deai() -> None:
 _install_deai()
 
 
+def _install_overpaint() -> None:
+    """Over-mode repaint commands (cli_overpaint): flatten, unshadow, castshadow, hairmass, folds, hand2d, finger."""
+    try:
+        from . import cli_overpaint as _co
+        _co.install(COMMANDS)
+    except Exception as _e:  # noqa: BLE001
+        sys.stderr.write(f"pixelcanvas: the repaint commands failed to load ({type(_e).__name__}: {_e})\n")
+
+
+_install_overpaint()
+
+
 def _log_seconds(ctx, seconds: float, code: int) -> None:
     """Seconds per command, kept beside the project (outside the undo history), for the session record."""
     p = getattr(ctx, "_project", None)
