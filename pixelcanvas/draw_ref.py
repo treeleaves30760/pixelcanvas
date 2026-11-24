@@ -51,6 +51,13 @@ def _hand(ctx: Ctx) -> bool:
         return False
 
 
+def _over(ctx: Ctx) -> bool:
+    try:
+        return ctx.project.state.get("mode") == "over"
+    except UsageError:
+        return False
+
+
 def _hs(p) -> dict:
     return dc.dstate(p).setdefault("hand", {"ref_swatches": [], "cands": {}})
 
@@ -1580,7 +1587,7 @@ def wrap_look(orig):
 def wrap_pick(orig):
     """Shell commands that parse colours themselves (text, stroke, fill, shape, gradient): pick@x,y -> hex."""
     def run(ctx, args):
-        if _hand(ctx) and any(t.lower().startswith("pick@") for t in args):
+        if (_hand(ctx) or _over(ctx)) and any(t.lower().startswith("pick@") for t in args):
             args = [coords.hex_colour(pick_colour(ctx.project, t[5:], 'pixelcanvas text "Hi" --box 100,50,900,150 '
                                                                          '--color pick@420,300'))
                     if t.lower().startswith("pick@") else t for t in args]

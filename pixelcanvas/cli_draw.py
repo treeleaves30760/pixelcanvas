@@ -2613,7 +2613,7 @@ def _noref(ctx: Ctx) -> bool:
         p = ctx.project
     except UsageError:
         return False
-    return p.ref is None or p.state.get("mode") == "hand"
+    return p.ref is None or p.state.get("mode") in ("hand", "over")
 
 
 def _route(orig, fn):
@@ -2699,7 +2699,7 @@ def _wrap_do(orig):
 
 
 EXTENSIONS = ("draw_face", "draw_hair", "draw_wear", "draw_scene", "draw_ref", "draw_text", "draw_canvas",
-              "draw_surface", "draw_finish", "draw_pose", "draw_render", "draw_figure2d", "draw_audit")
+              "draw_surface", "draw_finish", "draw_pose", "draw_render", "draw_figure2d", "draw_audit", "over")
 
 
 def _extensions() -> list:
@@ -2727,6 +2727,9 @@ def _patch_workflow() -> None:
     # every wrapper passes its arguments through untouched, so a change of signature on the workflow side
     # (a new optional parameter) never breaks a project with a reference
     def next_action(project, *args, **kw):
+        if project.state.get("mode") == "over":
+            from . import over
+            return over.next_action(project)
         _LAST["draw"] = workflow_draw.is_draw(project)
         if _LAST["draw"] and project.state.get("mode") == "hand":
             from . import draw_ref

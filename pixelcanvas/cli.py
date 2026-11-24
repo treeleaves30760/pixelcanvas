@@ -418,11 +418,14 @@ def paint_step(ctx: Ctx, *, label: str, layer: str, build: Callable[[], list], c
     """Apply ops (or a pixel filter) to a layer as one undoable step and report the measured effect."""
     p = ctx.project
     rep = Report(mutated=True)
+    over_mode = p.state.get("mode") == "over"
+    if over_mode:
+        key_metric = None
     entry_layer = p.layer_entry(layer)
     if not entry_layer.get("visible", True):
         ctx.notes.append(f"layer {layer} is hidden; show it with  pixelcanvas layer {layer} --show")
     before_score = p.composite_u8("score")
-    cmp_b = _comparison(p, before_score)
+    cmp_b = None if over_mode else _comparison(p, before_score)
     mask = region.mask if region is not None else None
     s_b = cmp_b.scores(mask) if cmp_b else {}
     t0 = time.time()
@@ -457,7 +460,7 @@ def paint_step(ctx: Ctx, *, label: str, layer: str, build: Callable[[], list], c
             workflow.save_tries(p, key, p.state["attempts"][key])
         after_view = p.composite_u8("view")
         after_score = p.composite_u8("score")
-        cmp_a = _comparison(p, after_score)
+        cmp_a = None if over_mode else _comparison(p, after_score)
         s_a = cmp_a.scores(mask) if cmp_a else {}
         spots = _focus_spots(cmp_a.worst(mask, n=5, emphasis=key_metric), key_metric)[:3] if cmp_a else []
         changed = bbox if bbox else None
@@ -476,6 +479,12 @@ def paint_step(ctx: Ctx, *, label: str, layer: str, build: Callable[[], list], c
             + (f"  [{t_build:.1f}s]" if t_build > 3 else ""))
     if not changed and pixel_fn is None:
         rep.add("nothing changed on the layer (empty area, alpha lock, or clip outside the region)")
+    if over_mode and touched:
+        x0, y0, x1, y1 = (int(v) for v in touched)
+        d = np.abs(after_score[y0:y1, x0:x1].astype(np.int16) - before_score[y0:y1, x0:x1].astype(np.int16)).max(-1)
+        moved = d > 6
+        rep.add(f"changed {int(moved.sum())} px ({100.0 * moved.mean() if moved.size else 0:.0f}% of the box), "
+                f"mean change {float(d[moved].mean()) if moved.any() else 0:.0f}/255 where changed")
     if s_a:
         name = region.label if region else "area"
         if sketch_view:
@@ -708,7 +717,7 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
         return rep
     rep.add("pixelcanvas: a paint program. Coordinates are 0-1000 on each axis (x right, y down).")
     rep.add("after each command: read the report, open VIEW (the canvas) and, to compare, VIEW-REF (the reference)")
-    rep.add("setup:   new  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo")
+    rep.add("setup:   new [--mode hand|trace|over|free]  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo")
     rep.add("look:    look [region|box] [--show both|canvas|ref|diff|marks|layers] [--grid]   marks   pick   "
             "palette   score")
     rep.add("regions: region add <name> --marks 3,4 | --box x0,y0,x1,y1 | --poly \"x,y ...\" | --wand x,y  "
@@ -724,6 +733,10 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
             "graphic disc|rect|ring|frame <box> --color \"#hex\"")
     rep.add("         cutout <subject> --regions a,b,c   background --from <pixelcanvas project|picture> | --gradient "
             "\"#a,#b\" | --color \"#hex\"   light [--tint \"#hex\"] [--rim left|right]   shadow <subject>")
+    rep.add("over:    new pic --ref gen.png --mode over (retouch the picture itself; the draw tools below work on it "
+            "at 0-1000 coordinates, colours pick@x,y)   paintout <box|region|\"x,y x,y x,y ...\"> [--from <box>] "
+            "[--method patch|smooth]   clone <src box> --to <x,y|box|\"4 corners\"> [--flip h] [--keep all|dark|light|"
+            "detail]   nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten \"x0,y0 x1,y1\" [--width units]")
     rep.add("free:    no reference: plan  palette make|pick|set  sketch figure|head|ellipse|box|curve  line  band  "
             "face  eye  hair  locks  blush  hand  wear  fold  crease  tufts  mark  pattern  scatter  surface  "
             "highlight  rim  shadow --from <part> --onto <part>  reflect  wet  haze  atmosphere  glow  cloud  "
@@ -764,10 +777,11 @@ def cmd_new(ctx: Ctx, args: List[str]) -> Report:
               alias={"reference": "ref"}, min_pos=1)
     a = parse(args, sp)
     mode = str(a.get("mode") or "").lower()
-    if mode and mode not in ("hand", "trace", "free"):
+    if mode and mode not in ("hand", "trace", "free", "over"):
         raise UsageError(f"unknown --mode {mode!r}: hand (you draw every mark over the reference), trace (stage "
-                         "commands follow the reference) or free (no reference)", "pixelcanvas new pic --ref ref.jpg --mode hand")
-    if mode in ("hand", "trace") and not a.get("ref"):
+                         "commands follow the reference), over (retouch the picture itself) or free (no reference)",
+                         "pixelcanvas new pic --ref ref.jpg --mode hand")
+    if mode in ("hand", "trace", "over") and not a.get("ref"):
         raise UsageError(f"--mode {mode} draws over a reference: add --ref", f"pixelcanvas new pic --ref ref.jpg --mode {mode}")
     if mode == "free" and a.get("ref"):
         raise UsageError("--mode free is for a picture without a reference: drop --ref or use --mode hand",
@@ -797,9 +811,12 @@ def cmd_new(ctx: Ctx, args: List[str]) -> Report:
     elif p.ref is None and style != "poster":
         from .draw_canvas import wanted_scale
         scale = wanted_scale(p.W, p.H)
-    elif p.ref is not None and mode != "hand" and _streaks_available():
+    elif p.ref is not None and mode not in ("hand", "over") and _streaks_available():
         scale = _auto_scale(p.W, p.H)   # trace: 4x up to a 400 px long side, 3x up to 700, else 2x
     else:
+        scale = 1
+    if mode == "over" and scale != 1:
+        ctx.notes.append("--scale ignored: over mode works on the picture at its own size")
         scale = 1
     fine = str(a.get("fine") or ("streaks" if (p.ref is not None and scale > 1 and mode != "hand"
                                                and _streaks_available()) else "plan")).lower()
@@ -830,6 +847,19 @@ def cmd_new(ctx: Ctx, args: List[str]) -> Report:
             p.state["local_map"] = {k: round(float(sh.get(k, 0)), 3) for k in ("flat", "ramp", "texture")}
         except Exception:  # noqa: BLE001
             local_line = None
+    if mode == "over":
+        from . import over
+        over.setup(p)
+        rep = Report(mutated=True)
+        rep.add(f"project {p.rel(p.root)}  canvas {p.W}x{p.H}  mode over: the canvas is the picture (layer paper); "
+                "repairs go on layer paint, drawing on detail (or --layer), export writes the retouched picture")
+        rep.add("repair: paintout <box|region|polygon>   clone <src box> --to <dst box|x,y> [--flip h] [--keep dark]   "
+                "nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten \"x0,y0 x1,y1\"")
+        rep.add("draw:   stroke, fill, shape, gradient, erase, line, eye, highlight, rim, shadow, blush, crease, fold, "
+                "locks, mark, hand ... at 0-1000 coordinates; colours pick@x,y from the picture")
+        rep.add("compare: look <box> --show both|canvas|ref|diff (diff: what changed)")
+        rep.next = _finish_next(ctx)
+        return rep
     if mode == "hand":
         from . import draw_core, draw_ref, workflow_draw
         p.state["mode"] = "hand"
@@ -1228,10 +1258,11 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
     region = resolve_region(p, where, ctx.notes, "pixelcanvas look hair")
     area = (0, 0, p.W, p.H) if region.name == "all" else _panel_box(p, region.box_px)
     canvas = p.composite_u8("view")
+    over_mode = p.state.get("mode") == "over"
     cmp = _comparison(p, p.composite_u8("score")) if p.ref is not None else None
     emph = KEY_METRIC.get(p.state["stage"])
     spots = _focus_spots(cmp.worst(region.mask if region.name != "all" else None, n=5, emphasis=emph),
-                         emph)[:3] if cmp else []
+                         emph)[:3] if cmp and not over_mode else []
     panels: List[view.Panel] = []
     if show == "layers":
         names = [a["layer"]] if a.get("layer") else [e["name"] for e in p.state["layers"]]
@@ -1266,9 +1297,11 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
         rep.view = _ref_view(ctx, area)
         rep.view_note = f"the reference, area {_area_note(p, area)}"
     elif show == "diff" and cmp is not None:
-        dp = view.Panel(view.heat_panel(canvas, cmp.error_map()), "DIFF (bright = wrong)")
+        dp = view.Panel(view.heat_panel(canvas, cmp.error_map()),
+                        "CHANGED (bright = changed)" if over_mode else "DIFF (bright = wrong)")
         dp.spots = spot_list
-        _show(ctx, rep, dp, area, tag, "where the canvas differs from the reference, bright = wrong")
+        _show(ctx, rep, dp, area, tag, "what the retouch changed, bright = more" if over_mode else
+              "where the canvas differs from the reference, bright = wrong")
     else:
         cp = view.Panel(canvas, f"CANVAS AT STEP {p.state['step']}")
         cp.spots = spot_list
@@ -1287,7 +1320,12 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
         if workflow.tick(p.state, p.state["stage"], region.name, key="closeup"):
             p.save_state()
     rep.add(f"look {region.label}  show {show}  area {_area_note(p, area)}  stage {p.state['stage']}")
-    if cmp is not None and show not in ("layers", "marks"):
+    if over_mode and show not in ("layers", "marks"):
+        x0, y0, x1, y1 = area
+        d = np.abs(p.composite_u8("score")[y0:y1, x0:x1].astype(np.int16)
+                   - p.ref[y0:y1, x0:x1].astype(np.int16)).max(-1) > 6
+        rep.add(f"retouched {100.0 * d.mean():.1f}% of this area (VIEW-REF: the original)")
+    elif cmp is not None and show not in ("layers", "marks"):
         s = cmp.scores(region.mask if region.name != "all" else None)
         rep.add(f"{region.label}:  " + metrics.fmt_scores(s))
         rep.lines.extend(_spots_lines(spots, emphasis=emph))

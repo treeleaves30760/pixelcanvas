@@ -869,9 +869,12 @@ def cmd_export(ctx, args: List[str]):
     rep.add(f"step {step}  " + rep_lines[0])
     for ln in rep_lines[1:]:
         rep.add(ln)
-    if p.ref is not None:
+    if p.ref is not None and p.state.get("mode") == "over":
+        d = np.abs(np.asarray(img, np.int16) - np.asarray(p.ref_deliver, np.int16)).max(-1) > 6
+        rep.add(f"retouched {100.0 * d.mean():.1f}% of the picture (pixels that differ from the original)")
+    elif p.ref is not None:
         s = cli._comparison(p, img).scores()
         rep.add("whole picture:  " + metrics.fmt_scores(s))
-    rep.add(cli.fingerprint_line(p))
+        rep.add(cli.fingerprint_line(p))
     rep.next = cli._finish_next(ctx)
     return rep

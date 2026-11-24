@@ -808,6 +808,8 @@ def subject_marks(p) -> Dict[str, np.ndarray]:
 def fill_holes(p) -> List[dict]:
     """A subject whose marks fill too little of its planned box, sit in one end of it, or sit off its centre."""
     from .workflow_draw import is_ground, is_text
+    if p.state.get("mode") == "over":
+        return []                     # over mode: the subjects are in the picture already
     d = dstate(p)
     out = []
     marks = subject_marks(p)
@@ -1221,6 +1223,8 @@ def question(p, stage: str, subject: Optional[str] = None) -> str:
     if stage == "forms":
         return "Is every mass lighter on the side the light comes from? If not: pixelcanvas paint <name> --dir <angle> " \
                "again with --light <side>."
+    if stage == "finish" and p.state.get("mode") == "over":
+        return ""
     if stage == "finish":
         return "Does the whole picture show what the request asks for, with nothing missing? If not: name the " \
                "missing thing and draw it."
