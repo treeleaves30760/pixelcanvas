@@ -738,7 +738,8 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
             "hair3d <subject> --style long|twintails|... --bangs blunt --color pink   "
             "render (the 3D guide)   draw <subject>|all|scene [--part hair|face|arm-r|...]   "
             "shade <subject>|all (cel shadows)   face <subject> --expression crying")
-    rep.add("finish:  polish (one finishing pass over a drawn picture; --no-<part> leaves a part out)   "
+    rep.add("finish:  polish (one finishing pass over a drawn picture; --no-<part> leaves a part out)   check (the "
+            "clean-up audit: slivers, holes, strays, open ends, doubled contours, boxed on a VIEW)   "
             "sharpen (the finishing sharpen, fitted to the reference)   "
             "fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   "
             "text \"<string>\" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts")
