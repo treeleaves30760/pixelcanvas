@@ -2634,6 +2634,7 @@ def _tone_map(p, mp: dict, lab: np.ndarray, tb: List[dict], subjects: List[str],
         for k in ks:
             by_region.setdefault((tb[k]["region"], str(tb[k]["mat"])), []).append(k)
         hair_m = np.zeros((Hl, Wl), bool)
+        light_m = np.zeros((Hl, Wl), bool)          # white and pale cloth: its lights stay near white
         for (rn, mat), rks in by_region.items():
             m = np.isin(lab, rks)
             if not m.any():
@@ -2657,6 +2658,8 @@ def _tone_map(p, mp: dict, lab: np.ndarray, tb: List[dict], subjects: List[str],
                 t = np.clip((yy - y0) / max(y1 - y0, 1.0), 0, 1)
                 gc = 1.0 - TONE["hem"] * _smooth01(t, 0.15, 1.0)
                 g = np.where(m, g * gc * g_form, g)
+                if dc.rgb_to_lch(tuple(int(v) for v in tb[rks[0]]["rgb"][:3]))[0] > 82.0:
+                    light_m |= m
         # the face: the brow under the hair in a soft shade, the cheeks lit; a soft shade under the chin on the neck
         head = np.isin(lab, [k for k in ks if tb[k]["name"] == "head"])
         if head.any() and hair_m.any():
@@ -2673,6 +2676,7 @@ def _tone_map(p, mp: dict, lab: np.ndarray, tb: List[dict], subjects: List[str],
         face = np.isin(lab, [k for k in ks if tb[k]["group"] == "head" and tb[k]["name"] != "neck"])
         oc = cv2.GaussianBlur(((occl | near) & fm & ~face).astype(np.float32), (0, 0), max(1.0, 0.04 * hpx))
         g = g * (1.0 - TONE["occl"] * np.clip(oc * 1.5, 0, 1))
+        g = np.where(light_m, 1.0 - 0.45 * (1.0 - g), g)
         out *= np.where(fm, g, 1.0)[..., None]
     if not figm.any():
         return None
