@@ -64,7 +64,8 @@ jump-strike` sword, `aim` bow, `stance-wide` staff, `carry` box, `hold-front rea
 bag, `umbrella`, `run-cover` (bag over the head). `lean-*` and `sit-*` presets find the kit's railing, bench, bed,
 steps or ledge near `--at`, else get a block put there; name it with `--on ledge|steps|bed|bench|<block>`
 (`scene rooftop --ledge 0.95 --fence none` then `figure girl --pose sit-ledge --on ledge`). Add a `block` only for
-something else a figure touches or stands behind: `block bench box --size 1.8,0.45,0.45 --at 520,860`.
+something else a figure touches or stands behind: `block seat bench --at 520,860` (kinds box bench chair desk
+door window lamppost tree railing stairs cylinder plane; `--size w,d,h` in metres).
 
 `figure` options: `--pose <preset>` (`pose list` groups them: stand / arms, move, air, sit, low / lying, lean,
 fight); modifiers `--lean --twist --bend <deg>`, `--look camera|left|right|up|down|back|at:x,y`, `--energy 0..1`,
