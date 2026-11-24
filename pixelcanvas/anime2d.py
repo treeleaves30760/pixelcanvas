@@ -72,14 +72,19 @@ def _tube(name, mat, subj, group, axis, radii, joints, **kw) -> dict:
                        point_end=kw.pop("point_end", False), frames=frames,
                        depth_ratio=kw.pop("depth_ratio", None))
     # poly_only: the part is filled from its drawn outline (a hung sleeve, a trouser leg: dense rings whose notches
-    # and sags must show in the fill), not ray-cast as a chain of cones
+    # and sags must show in the fill); its depth comes from a few cones along it (dense cones are slow to ray-cast)
     flat = kw.pop("poly_only", False)
-    if flat:
-        # its depth comes from the centre line (an estimate): a step nearer, so the limb it covers never shows
-        # through where the limb is foreshortened
-        kw["bias"] = float(kw.get("bias", 0.0)) - 0.18 * float(np.max(radii))
     part = _part(name, "tube", mat, subj, group, joints, rad=float(np.max(radii)), rings=rings, **kw)
-    if frames is None and not flat:
+    if flat:
+        part["poly_fill"] = True
+        n_ = len(axis)
+        if n_ > 12:
+            idx = np.unique(np.round(np.linspace(0, n_ - 1, 12)).astype(int))
+            half = max(1, int(math.ceil((n_ - 1) / 22.0)))
+            rr = np.asarray(radii, float)
+            axis = [axis[i] for i in idx]
+            radii = [float(rr[max(0, i - half):i + half + 1].max()) for i in idx]
+    if frames is None:
         # round cross-sections: the exact solid is a chain of round cones (its depth and normals per pixel)
         from .render3d import rcone
         A = [np.asarray(q, float) for q in axis]
@@ -876,7 +881,7 @@ def _hang(ax: np.ndarray, rs: np.ndarray, eye, h: float, name: str, *, sag: floa
     eR = np.zeros(n)
     marks = []
     for i in range(notches):
-        u0 = 0.15 + 0.75 * ((i + 0.35 + 0.5 * _hash01(seed, i)) / max(notches, 1))
+        u0 = 0.15 + 0.62 * ((i + 0.35 + 0.5 * _hash01(seed, i)) / max(notches, 1))    # clear of the hem
         if bend_u is not None and i == 0:
             u0 = bend_u + 0.04
         side = 1.0 if (i + seed) % 2 == 0 else -1.0
@@ -993,7 +998,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             ax, a, dr, fr = tor.tube(0, tb1, ease, n=9 if outer else 8, extra=extra)
             if outer:
                 a, dr = _boxy(g, a, dr, tb1, len(ax) - len(extra), h)
-            elif not any(x in garments for x in OUTER):
+            elif g != "dress" and not any(x in garments for x in OUTER):
                 a, dr = _loose_top(g, a, dr, tb1, len(ax) - len(extra),
                                    any(x in garments for x in ("skirt", "pants", "shorts")), loose)
             body_part = _tube(g, g, subj, "clothes", ax, a, {"neck": J["neck"], "shoulder-r": J["shoulder-r"],
@@ -1032,7 +1037,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 if sleeve == "short":
                     axs, rs, js = _limb_cover(L, J, s, "upperarm", 0.0, 0.5, ease, sc)
                     # a short sleeve stands off the arm: its opening wider than the arm, drooping on the low side
-                    axs, rs, fd = _hang(axs, rs, eye, h, f"{subj}-{g}-{s}", sag=0.075, flare=0.0875, notches=1, lead=0.35,
+                    axs, rs, fd = _hang(axs, rs, eye, h, f"{subj}-{g}-{s}", sag=0.075, flare=0.0875, notches=0, lead=0.35,
                                         motion=motion)
                     out.append(_tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, round_end=False,
                                      open_end=True, bias=bias - 0.002 * h, n_rings=len(axs), poly_only=True))
@@ -1757,7 +1762,9 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
         flare = max(0.0, hem_r / max(r0 * f, 1e-6) - 1)
         if legs and only != "coat-tails":
             # a skirt lies on the thighs (a coat keeps its flare); moving, it swings out from them
-            flare = min(flare, 0.75 + 0.3 * min(float(pr.get("swing", 0.0)), 1.3))
+            # (a flared skirt or dress is cut as a bell: an A-line wider than a pleated skirt's)
+            base_cap = 0.75 if int(pr.get("pleats", 0)) or mat == "skirt" else 1.0
+            flare = min(flare, base_cap + 0.35 * min(float(pr.get("swing", 0.0)), 1.3))
         Ax = A[:, 0] * f
         Az = A[:, 2] * f
         Ay = A[:, 1]

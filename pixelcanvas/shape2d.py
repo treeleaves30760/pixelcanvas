@@ -283,7 +283,7 @@ class Raster:
         self.nrm[y0:y1, x0:x1][win] = nrm[win]
         return int(win.sum())
 
-    def add_tube(self, k: int, out: dict, bias: float = 0.0) -> int:
+    def add_tube(self, k: int, out: dict, bias: float = 0.0, hit: Optional[tuple] = None) -> int:
         mm = self.mask(out["poly"])
         if mm is None:
             return 0
@@ -316,6 +316,16 @@ class Raster:
         z = zc[j] - fr[j] * h
         dn = np.where(dist[..., None] > 1e-6, np.stack([ox, oy], -1) / np.maximum(dist, 1e-6)[..., None], 0.0)
         nrm = np.concatenate([dn * u[..., None], h[..., None]], -1).astype(np.float32)
+        if hit is not None:
+            # the polygon's pixels take the exact depth and normal of the solid where it covers them
+            (X0, Y0, X1, Y1), hm, hz, hn = hit
+            ax0, ay0, ax1, ay1 = max(x0, X0), max(y0, Y0), min(x1, X1), min(y1, Y1)
+            if ax1 > ax0 and ay1 > ay0:
+                sm = hm[ay0 - Y0:ay1 - Y0, ax0 - X0:ax1 - X0]
+                zs = z[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0]
+                zs[sm] = hz[ay0 - Y0:ay1 - Y0, ax0 - X0:ax1 - X0][sm]
+                ns = nrm[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0]
+                ns[sm] = hn[ay0 - Y0:ay1 - Y0, ax0 - X0:ax1 - X0][sm]
         return self._commit(k, box, m, z.astype(np.float32), nrm, bias)
 
     def add_blob(self, k: int, poly_px: np.ndarray, px: np.ndarray, z: np.ndarray, nrm: np.ndarray,

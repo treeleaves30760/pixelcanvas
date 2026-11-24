@@ -196,6 +196,8 @@ def build(p) -> dict:
         b = pt.get("bias", 0.0)
         if pt.get("decal"):
             decals.append(k)
+        elif o.get("hit") is not None and pt.get("poly_fill"):
+            R.add_tube(k, o, b, hit=o["hit"])         # filled by its outline, depth from its solid
         elif o.get("hit") is not None:
             R.add_hits(k, o["hit"], b)
         elif pt["kind"] == "tube":
