@@ -148,7 +148,7 @@ def material_colours(p, el: dict) -> Dict[str, Tuple[int, int, int]]:
     out = {"skin": _col(p, lk.get("skin") or ("skin" if "skin" in pal else None), SKIN)}
     hair = lk.get("hair") or {}
     out["hair"] = _col(p, hair.get("color"), HAIR)
-    out["hair-tie"] = _col(p, hair.get("bows") or "#2a2a30", "#2a2a30")
+    out["hair-tie"] = _col(p, hair.get("bows") or "#c8303c", "#c8303c")    # a tie that reads on any hair
     out["bow"] = _col(p, hair.get("bows") or "#c8303c", "#c8303c")
     out["collar"] = (248, 248, 252)
     out["button"] = _col(p, None, F3.TRIM_COLOUR)

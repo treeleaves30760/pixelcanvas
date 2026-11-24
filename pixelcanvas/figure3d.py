@@ -813,7 +813,7 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
             "twintails": 0.62, "braid": 0.55, "braids": 0.55, "bun": 0.45, "buns": 0.45}
     male = bool(getattr(rig, "male", False))
     if male and style == "medium":
-        lens["medium"] = 1.1                      # a boy's medium cut ends at the nape, not on the shoulders
+        lens["medium"] = 0.62                     # a boy's medium cut ends at the nape, not on the shoulders
     Lb = lens.get(style, 1.5) * h
     # bangs: a row of locks over the forehead
     if bangs != "none":
@@ -848,7 +848,7 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
         for sg in (1.0, -1.0):
             root, nrm = _cap_point(rig, sg * 1.25, 0.25, 1.08)
             ln = {"short": 0.42, "bob": 0.9, "braid": 0.8, "braids": 0.8, "bun": 0.8, "buns": 0.8, "ponytail": 0.9,
-                  "twintails": 0.9}.get(style, 0.75 if male else 1.25) * h  # tied hair: face-framing locks to the jaw
+                  "twintails": 0.9}.get(style, 0.5 if male else 1.25) * h  # tied hair: face-framing locks to the jaw
             out += _lock(rig, owner, k, root, unit(-Hd[:, 1] + 0.3 * nrm), ln, r0 * 0.9, gvec, col, nseg=6, tip=0.1)
             k += 1
     # the back and the crown
@@ -900,7 +900,7 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
             k += 1
         ties = []
         if style == "ponytail":
-            ties = [(math.pi, 0.35, 2.6)]
+            ties = [(math.pi, 0.72, 2.2)]        # a high ponytail: its tie shows over the back of the crown
         elif style == "twintails":
             ties = [(2.05, 0.38, 3.0), (-2.05, 0.38, 3.0)]
         elif style == "braid":
@@ -945,11 +945,22 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
 
                 def wave(i_, ph=a, sd=side):
                     return sd * 0.12 * math.sin(0.9 * i_ + ph) if floating else 0
-                out += _lock(rig, owner, k, root + off, d0, L * h * (0.86 + 0.14 * ((j * 3) % 4) / 3), r0 * 1.3,
-                             gvec, col, nseg=9, stiff=0.42, tip=0.12, curl=wave, piece="tail")
+                out += _lock(rig, owner, k, root + nrm * 0.05 * h + off, d0,
+                             L * h * (0.86 + 0.14 * ((j * 3) % 4) / 3), r0 * 1.3,
+                             gvec + w * 0.6, col, nseg=9, stiff=0.42, tip=0.12, curl=wave, piece=f"tail{ph:+.2f}_")
                 k += 1
-            out.append(_P(ell_prim(root, _frame(Hd[:, 0], nrm), (0.07 * h, 0.05 * h, 0.07 * h)), owner,
-                          f"tie{len(out)}", "hair-tie"))
+            # the tie: a scrunchie ring standing out from the head where the bundle gathers, square to the tail
+            # (in the ``bows`` colour), so the eye reads where the hair is tied
+            out.append(_P(ell_prim(root + nrm * 0.07 * h, _frame(Hd[:, 0], nrm), (0.12 * h, 0.12 * h, 0.07 * h)),
+                          owner, f"tie{len(out)}", "hair-tie"))
+            # the hair pulled taut from the hairline to the tie: a few ridges on the cap converging on it
+            for a_ in (-1.0, -0.45, 0.1, 0.65, 1.2):
+                p0, n0 = _cap_point(rig, ph + a_ * 1.4, y + 0.75 - 0.25 * abs(a_), 1.13)
+                pts_ = [p0 + (root - p0) * u_ for u_ in np.linspace(0.0, 0.85, 7)]
+                pts_ = [rig.cr_c + rig.cr_A @ (unit(np.linalg.solve(rig.cr_A, q_ - rig.cr_c)) * 1.14) for q_ in pts_]
+                for q0, q1 in zip(pts_[:-1], pts_[1:]):
+                    out.append(_P(rcone(q0, q1, 0.004 * h, 0.004 * h), owner, f"hair-pull{a_:+.2f}{ph:+.1f}", "hair",
+                                  group="hair"))
             bows = hair.get("bows")
             if bows:
                 R = _frame(np.cross(nrm, Hd[:, 1]) if np.linalg.norm(np.cross(nrm, Hd[:, 1])) > 1e-3 else Hd[:, 0],
