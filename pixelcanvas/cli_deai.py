@@ -31,13 +31,16 @@ OPTS = {
 
 NOTES = {
     "cel": ["airbrushed colour areas (smooth but shaded: plastic skin, glossy cloth) become flat cel tiers: --tiers 2 "
-            "(base + hue-shifted shadow) or 3 (+ a soft occlusion band); textured, dark and tiny areas, line art "
-            "and areas over 6% of the picture (a sky) keep their pixels unless --force; --amount 0-1"],
+            "(base + hue-shifted shadow) or 3 (+ a soft occlusion band) with anti-aliased edges; soft faces get one "
+            "soft-edged shadow and keep their blush as a soft tint; fold lines and line art stay whole; textured, "
+            "dark and tiny areas and areas over 6% of the picture (a sky) keep their pixels unless --force; "
+            "--amount 0-1"],
     "simplify": ["removes uniform hyper-detail (grime, speckle, cloudlets, window clutter) by edge-preserving "
                  "abstraction; --amount 0-1; --focus x,y keeps detail near the focal point; --keep <box> leaves the figures "
                  "(their hair strands and faces) as they are"],
-    "reink": ["clean tapered lines in the darker side's own colour over object edges (not shading terminators, "
-              "not textures); --weight line width factor; --contrast the edge step to ink (default 20)"],
+    "reink": ["clean tapered lines in the darker side's own colour over object edges and existing line art (not "
+              "highlight or shadow shapes inside one material, not textures); the old light fringe beside a line is "
+              "absorbed; --weight line width factor; --contrast the edge step to ink (default 20)"],
     "grade": ["calmer palette: big saturated fields lose chroma most, small accents and the key light keep theirs; "
               "darks share one coloured dark; --amount 0-1"],
     "matte": ["glossy highlights (specular streaks on skin, lacquered shoes) flattened to a matte sheen"],

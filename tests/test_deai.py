@@ -169,3 +169,174 @@ def test_cli_commands_paint_onto_the_canvas_layer_and_undo(tmp_path):
     ok("undo", "6")
     p = Project.find("pic.pixelcanvas")
     assert np.abs(p.layer("paint")[..., :3] - pic[..., :3]).max() < 2 / 255
+
+
+# ---------------------------------------------------------------------------- cel / reink fixes
+
+
+def _disc(h=220, w=220, slope=0.3, line=0.0, step=0.0):
+    """A light airbrushed disc shaded along a tilted direction, a dark outline, on a flat grey ground; `step` mixes
+    in an aliased (pixel-stepped) shadow edge along the slant; `line` draws a thin faint dark fold line (its
+    darkening share) across the shading."""
+    img = np.full((h, w, 3), (0.55, 0.55, 0.58), np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = np.hypot(xx - w / 2, yy - h / 2)
+    disc = d < 0.42 * w
+    s = np.clip(((xx + slope * yy) - 0.1 * w) / (1.2 * w), 0, 1)            # light on the left
+    s = (1 - step) * s + step * ((xx + slope * yy) > 0.6 * w)
+    skin = np.stack([0.97 - 0.30 * s, 0.82 - 0.32 * s, 0.72 - 0.28 * s], -1)
+    img[disc] = skin[disc]
+    ring = (d >= 0.42 * w) & (d < 0.42 * w + 2.5)
+    img[ring] = (0.25, 0.15, 0.12)
+    if line:
+        lay = np.zeros((h * 4, w * 4), np.uint8)
+        cv2.line(lay, (int(0.25 * w * 4), int(0.2 * h * 4)), (int(0.8 * w * 4), int(0.75 * h * 4)), 255, 4)
+        a = cv2.resize(lay.astype(np.float32) / 255, (w, h), interpolation=cv2.INTER_AREA) * disc
+        img = img * (1 - line * a[..., None])
+    return np.clip(img, 0, 1).astype(np.float32), disc
+
+
+def test_cel_tier_edge_is_antialiased_not_stair_stepped():
+    img, disc = _disc(slope=0.3, step=0.3)
+    out, _ = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.9)
+    L = _lab(out)[..., 0]
+    core = cv2.erode(disc.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    pos = []
+    soft_rows = 0
+    for y in range(img.shape[0]):
+        xs = np.nonzero(core[y])[0]
+        if len(xs) < 60:
+            continue
+        row = L[y, xs]
+        j = int(np.argmax(np.abs(np.diff(row))))                    # the tier edge in this row
+        if j < 5 or j > len(row) - 7 or abs(row[j - 4] - row[j + 5]) < 4:
+            continue
+        a = np.clip((row[j - 4:j + 6] - row[j + 5]) / (row[j - 4] - row[j + 5]), 0, 1)
+        soft_rows += int(((a > 0.1) & (a < 0.9)).any())              # an anti-aliased (in-between) pixel
+        pos.append((y, xs[0] + j - 4 + a.sum()))                     # the sub-pixel edge position
+    pos = np.array(pos)
+    assert len(pos) > 100
+    assert soft_rows > 0.7 * len(pos)
+    fit = np.polyval(np.polyfit(pos[:, 0], pos[:, 1], 1), pos[:, 0])
+    assert np.abs(pos[:, 1] - fit).std() < 0.2                     # a straight slanted edge, not a staircase
+
+
+def test_cel_keeps_a_thin_fold_line_whole():
+    img, disc = _disc(line=0.14)
+    out, _ = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.9)
+    h, w = img.shape[:2]
+    L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
+
+    def depth(L, yi, xi):
+        # the line's darkness against the pixels 3 px off it on both sides (perpendicular to the line)
+        return min(L[yi - 3, xi + 3], L[yi + 3, xi - 3]) - L[yi - 1:yi + 2, xi - 1:xi + 2].min()
+    gaps = 0
+    n = 0
+    for t in np.linspace(0.08, 0.92, 120):
+        xi = int(round(0.25 * w + t * 0.55 * w))
+        yi = int(round(0.2 * h + t * 0.55 * h))
+        if not disc[yi, xi]:
+            continue
+        n += 1
+        if depth(L1, yi, xi) < 0.5 * depth(L0, yi, xi):
+            gaps += 1
+    assert n > 60 and gaps == 0
+    assert np.abs(out - img).max() > 0.02                         # the area was still flattened
+
+
+def _face(h=220, w=220):
+    """A soft face-like disc (light skin, a low-contrast round gradient) with a soft pink blush blob."""
+    img = np.full((h, w, 3), (0.42, 0.45, 0.52), np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = np.hypot(xx - w / 2, yy - h / 2)
+    disc = d < 0.4 * w
+    s = np.clip(d / (0.4 * w), 0, 1) ** 2 * 0.6 + (xx / w) * 0.4
+    skin = np.stack([0.99 - 0.08 * s, 0.90 - 0.10 * s, 0.84 - 0.09 * s], -1)
+    blush = np.exp(-((xx - 0.38 * w) ** 2 + (yy - 0.58 * h) ** 2) / (2 * (0.07 * w) ** 2))[..., None]
+    skin = skin * (1 - 0.5 * blush) + np.array([0.98, 0.70, 0.70], np.float32) * 0.5 * blush
+    img[disc] = skin[disc]
+    ring = (d >= 0.4 * w) & (d < 0.4 * w + 2.5)
+    img[ring] = (0.3, 0.18, 0.15)
+    return np.clip(img, 0, 1).astype(np.float32), disc
+
+
+def test_cel_treats_a_soft_face_gently_without_force():
+    img, disc = _face()
+    out, notes = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.9)
+    core = cv2.erode(disc.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
+    assert np.abs(out - img)[core].max() > 0.01, notes             # changed without --force
+    gy, gx = np.gradient(_lab(out)[..., 0])
+    # no hard tier edge anywhere on the face (the blush stays a soft shape)
+    assert np.hypot(gx, gy)[core].max() < 3.0
+    out_f, _ = deai.cel(img, tiers=2, force=True, amount=0.5, min_frac=0.001, max_frac=0.9)
+    gy, gx = np.gradient(_lab(out_f)[..., 0])
+    assert np.hypot(gx, gy)[core].max() < 3.0
+
+
+def test_cel_leaves_no_small_tier_islands_on_mottled_cloth():
+    h, w = 240, 240
+    rng = np.random.default_rng(3)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    blot = cv2.GaussianBlur(rng.normal(0, 1, (h, w)).astype(np.float32), (0, 0), 6)
+    blot /= blot.std()
+    v = 0.45 - 0.25 * (xx / w) + 0.05 * blot                       # dark cloth: a gradient plus mottling
+    img = np.dstack([v * 0.9, v * 0.85, v]).astype(np.float32)
+    box = np.zeros((h, w), bool)
+    box[20:220, 20:220] = True
+    out, _ = deai.cel(img, box, tiers=3, force=True, min_frac=0.001, max_frac=0.9)
+    L = _lab(out)[..., 0][30:210, 30:210]
+    Lin = _lab(img)[..., 0][30:210, 30:210]
+    assert np.abs(L - Lin).max() > 1.0
+    t = (np.percentile(L, 20) + np.percentile(L, 80)) / 2
+    for b in (L < t, L >= t):
+        n, cc, st, _ = cv2.connectedComponentsWithStats(b.astype(np.uint8), connectivity=4)
+        assert st[1:, 4].min() >= 150, sorted(st[1:, 4])[:5]
+
+
+def _ring(m, r=3):
+    k = np.ones((2 * r + 1, 2 * r + 1), np.uint8)
+    u = m.astype(np.uint8)
+    return cv2.dilate(u, k).astype(bool) & ~cv2.erode(u, k).astype(bool)
+
+
+def test_reink_skips_highlight_shapes_inside_one_material():
+    h, w = 240, 240
+    img = np.full((h, w, 3), (0.35, 0.6, 0.35), np.float32)          # a green ground
+    img[30:210, 30:210] = (0.72, 0.70, 0.90)                         # a lavender blouse
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    hl = ((xx - 100) / 10) ** 2 + ((yy - 110) / 30) ** 2 < 1         # a lighter highlight shape on it
+    img[hl] = (0.95, 0.94, 0.99)
+    sh = ((xx - 160) / 14) ** 2 + ((yy - 150) / 35) ** 2 < 1         # and a darker shadow shape
+    img[sh] = (0.52, 0.49, 0.70)
+    img = cv2.GaussianBlur(img, (0, 0), 0.6)
+    out, _ = deai.reink(img)
+    assert np.abs(out - img)[_ring(hl)].max() < 0.04
+    assert np.abs(out - img)[_ring(sh)].max() < 0.04
+    blouse = np.zeros((h, w), bool)
+    blouse[30:210, 30:210] = True
+    L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
+    assert (L0 - L1)[_ring(blouse)].max() > 10                        # the blouse against the ground is inked
+
+
+def test_reink_leaves_no_light_specks_beside_the_line():
+    h, w = 200, 200
+    sup = 4
+    yy, xx = np.mgrid[0:h * sup, 0:w * sup].astype(np.float32) / sup
+    d = (xx - 0.25 * yy) - 80                                         # a slanted edge, anti-aliased
+    big = np.where((d > 0)[..., None], np.float32([0.82, 0.77, 0.79]), np.float32([0.33, 0.32, 0.34]))
+    big[(d > 0) & (d < 1.5)] = (0.99, 0.97, 0.97)                     # a bright rim-light fringe on the shirt
+    img = cv2.resize(big.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+    out, _ = deai.reink(img)
+    L1 = _lab(out)[..., 0]
+    L0 = _lab(img)[..., 0]
+    inked = 0
+    for y in range(20, 180):
+        x0 = int(80 + 0.25 * y)
+        row = L1[y, x0 - 12:x0 + 12]
+        k = int(np.argmin(row[4:-4])) + 4
+        if row[k] < L0[y, x0 - 12:x0 + 12].min() - 3:
+            inked += 1
+        # no pixel beside the line is lighter than both the line and the colour beyond it
+        assert row[k + 1:k + 5].max() <= max(row[k + 7], row[k]) + 2.0, (y, np.round(row, 1))
+        assert row[k - 4:k].max() <= max(row[k - 7], row[k]) + 2.0, (y, np.round(row, 1))
+    assert inked > 100
