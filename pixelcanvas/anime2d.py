@@ -1000,7 +1000,8 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 a, dr = _boxy(g, a, dr, tb1, len(ax) - len(extra), h)
             elif g != "dress" and not any(x in garments for x in OUTER):
                 a, dr = _loose_top(g, a, dr, tb1, len(ax) - len(extra),
-                                   any(x in garments for x in ("skirt", "pants", "shorts")), loose)
+                                   any(x in garments for x in ("skirt", "pants", "shorts")), loose,
+                                   band=2.8 if "skirt" in garments else 3.0)
             body_part = _tube(g, g, subj, "clothes", ax, a, {"neck": J["neck"], "shoulder-r": J["shoulder-r"],
                                                                "shoulder-l": J["shoulder-l"], "hip-r": J["hip-r"],
                                                                "hip-l": J["hip-l"], "waist": J["spine"]},
@@ -1584,10 +1585,10 @@ def _neckwear(garments: dict, tor: "Torso", J, h: float, subj: str, inner_top: O
 
 
 def _loose_top(g: str, a: np.ndarray, dr: np.ndarray, t1: float, n: int, tucked: bool,
-               loose: bool) -> Tuple[np.ndarray, np.ndarray]:
+               loose: bool, band: float = 3.0) -> Tuple[np.ndarray, np.ndarray]:
     """A shirt, blouse or dress bodice is cloth, not skin: below the chest it does not follow the waist in. Tucked
     into a skirt or trousers it blouses out a little over the waistband; worn out, it falls from the chest to the
-    hem and opens a little there."""
+    hem and opens a little there. ``band``: where the waistband it is tucked into sits (t down the trunk)."""
     a = np.asarray(a, float).copy()
     b = a * np.asarray(dr, float)
     ts = np.linspace(0.0, t1, n)
@@ -1595,13 +1596,13 @@ def _loose_top(g: str, a: np.ndarray, dr: np.ndarray, t1: float, n: int, tucked:
     a_ch, b_ch = a[i_ch], b[i_ch]
     keep = 0.95 if loose else 0.9
     for i, t in enumerate(ts):
-        if t <= 1.9 or (tucked and g != "dress" and t > 3.0):
+        if t <= 1.9 or (tucked and g != "dress" and t > band):
             continue                    # tucked in: under the waistband it stays inside the skirt or trousers
         f = min(1.0, (t - 1.9) / 0.6)
         a[i] = max(a[i], a[i] + (a_ch * keep - a[i]) * f)
         b[i] = max(b[i], b[i] + (b_ch * keep - b[i]) * f)
-        if tucked and g != "dress" and 2.5 <= t <= 3.05:
-            a[i] *= 1.0 + 0.05 * math.sin(math.pi * (t - 2.5) / 0.55)      # the blouson over the waistband
+        if tucked and g != "dress" and band - 0.55 <= t <= band:
+            a[i] *= 1.0 + 0.05 * math.sin(math.pi * (t - band + 0.55) / 0.55)   # the blouson over the waistband
         elif not tucked and g != "dress" and t > 3.4:
             a[i] *= 1.0 + 0.06 * min(1.0, (t - 3.4) / 1.0)                # the open hem
     return a, b / np.maximum(a, 1e-9)
