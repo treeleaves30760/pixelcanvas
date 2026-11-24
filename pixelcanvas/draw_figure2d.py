@@ -2017,11 +2017,13 @@ def do_cel_shade(ctx, who: str = "all"):
                 dm |= m & occl
         if k in fold_sh:
             sm |= m & fold_sh[k]
-    files = ["layers/shade.png", "draw/r3d/shade2d.npz"]
+    files = ["layers/shade.png", "draw/r3d/shade2d.npz", "layers/light.png"]
     from .scene3d import scene_rec
     relit = scene_rec(p) is not None
-    if relit:
-        files.append("layers/light.png")
+    # the painted tone over the cel shapes (soft form gradients, roots, brow, mottle): a multiply map
+    cool = np.asarray(dc.lch_to_rgb(92.0, 9.0, amb), np.float32) / 255.0
+    cool = np.clip(cool / max(float(cool.max()), 1e-3), 0, 1) * 0.985
+    tone = _tone_map(p, mp, lab, tb, subjects, figs, lam, occl, near, tuple(float(v) for v in cool))
     step = p.begin_step(files)
     try:
         cast = None
@@ -2030,7 +2032,16 @@ def do_cel_shade(ctx, who: str = "all"):
             # their outlines), and each figure's shadow cast on its place along the key light
             from .scene3d import relight
             cast = _cast_multiply(p, mp, subjects)
-            relight(p, cast=cast)
+            lit_map = cast
+            if tone is not None:
+                lit_map = tone if cast is None else cast * tone
+            relight(p, cast=lit_map)
+        elif tone is not None:
+            from .scene3d import _light_layer
+            _light_layer(p)
+            la = np.ones((p.H, p.W, 4), np.float32)
+            la[..., :3] = tone
+            p._write_layer_file("light", la)
         r_px = 0.0028 * S         # a thin limb keeps its shadow side (a wider opening erased it)
         min_a = (0.011 * S) ** 2
         for rn, (sm, dm, rgb) in shade_parts.items():
@@ -2048,6 +2059,7 @@ def do_cel_shade(ctx, who: str = "all"):
                 col = _block_shadow(rgb) if rn in {t["region"] for t in tb if t.get("block")} else \
                     _skin_shadow(rgb, depth, amb) if rn in skin_regions else _cel_shadow(rgb, depth, amb)
                 ops.append(Fill(mask_rle=mask_to_rle(big), color=tuple(int(c) for c in col), feather=0.6))
+        ops = _hair_tips(p, lab, tb, subjects, shade_parts) + ops
         ops += _hair_underlayer(p, mp, subjects)
         ops += _hair_bands(p, mp, subjects, lv)
         if cast is None:
@@ -2529,6 +2541,171 @@ def _smooth_up(m_low: np.ndarray, p) -> np.ndarray:
     f = cv2.resize(m_low.astype(np.float32), (p.W, p.H), interpolation=cv2.INTER_LINEAR)
     k = max(1, int(round(0.002 * max(p.W, p.H)))) * 2 + 1
     return cv2.GaussianBlur(f, (k, k), 0) > 0.5
+
+
+# ============================================================================================ painted tone
+
+def _hair_tips(p, lab: np.ndarray, tb: List[dict], subjects: List[str], shade_parts: dict) -> list:
+    """The lit hair lighter toward its tips: a soft gradient (from the hair's own colour halfway down the mass to a
+    lighter, warmer tone at the ends), laid at part opacity under the cel shadow, so the shadow shapes stay crisp
+    and the shade layer stays a shadow layer (its alpha under one half)."""
+    from .ops import Fill, mask_to_rle
+    out = []
+    for rn, (sm, _dm, rgb) in shade_parts.items():
+        ks = [k for k, t in enumerate(tb) if t["region"] == rn and t["mat"] == "hair" and t["subj"] in subjects
+              and t["drawn"]]
+        if not ks:
+            continue
+        m = np.isin(lab, ks)
+        if m.sum() < 200:
+            continue
+        ys, xs = np.nonzero(m)
+        y0, y1 = float(ys.min()), float(ys.max())
+        if y1 - y0 < 8:
+            continue
+        lit = _smooth_up(m & ~sm, p)
+        if lit.sum() < 50:
+            continue
+        s = p.H / float(lab.shape[0])
+        cx = float(xs.mean()) * s
+        L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
+        tip = dc.lch_to_rgb(min(96.0, L + 9.0 + 0.1 * (100 - L)), C * 1.1 + 3.0, _toward(h, 70.0, 0.15))
+        out.append(Fill(mask_rle=mask_to_rle(lit), color=tuple(int(v) for v in rgb), color2=tuple(int(v) for v in tip),
+                        p0=(cx, (y0 + 0.45 * (y1 - y0)) * s), p1=(cx, y1 * s), opacity=0.45, feather=0.6))
+    return out
+
+
+def _smooth01(x, lo, hi):
+    t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _tone_map(p, mp: dict, lab: np.ndarray, tb: List[dict], subjects: List[str], figs: dict, lam: np.ndarray,
+              occl: np.ndarray, near: np.ndarray, skin_cool) -> Optional[np.ndarray]:
+    """The painted tone of the figures over their cel shapes, as a multiply map [H,W,3] for the light layer (under
+    the line art, so the lines stay clean): what a key visual lays over base + cel shadow with soft brushes.
+
+    - a soft form gradient inside each part, darker toward its terminator (the lit side turns, it is not flat);
+    - top-lit: each figure a little darker toward its feet, each cloth area darker toward its hem;
+    - hair darker at the roots (the crown and under the bangs) and clear toward the tips;
+    - skin cooler toward its shadow side (warm in the light, cool in the turn);
+    - the face: a soft shade under the hairline (the brow in shade, the cheeks lit), a soft shade under the chin;
+    - soft occlusion where one form presses on another (a hem on the thighs, an arm on the side);
+    - a very faint painted mottle on large areas, so no area reads as a vector fill.
+    None when nothing is drawn."""
+    # the tone is smooth: worked at about 1000 px (a large label map is read every few pixels)
+    st = max(1, int(np.ceil(max(lab.shape) / 1100.0)))
+    lab, lam, occl, near = lab[::st, ::st], lam[::st, ::st], occl[::st, ::st], near[::st, ::st]
+    s_lab = mp["s"] / st
+    Hl, Wl = lab.shape
+    S = float(max(Hl, Wl))
+    out = np.ones((Hl, Wl, 3), np.float32)
+    figm = np.zeros((Hl, Wl), bool)
+    # the plan light (not the raking one the cel cut uses), smoothed as one form: a front-facing plane is lit
+    lam_soft = cv2.GaussianBlur(lam.astype(np.float32), (0, 0), max(1.0, 0.01 * S))
+    form = _smooth01(lam_soft, -0.12, 0.4)         # 1 on the lit core: the light stays clean, the turn darkens
+    yy = np.arange(Hl, dtype=np.float32)[:, None]
+    for subj in subjects:
+        el = figs.get(subj)
+        if el is None:
+            continue
+        ks = [k for k, t in enumerate(tb) if t["subj"] == subj and t["drawn"] and not t.get("block")]
+        if not ks:
+            continue
+        fm = np.isin(lab, ks)
+        if fm.sum() < 50:
+            continue
+        figm |= fm
+        ys, _ = np.nonzero(fm)
+        fy0, fy1 = float(ys.min()), float(ys.max()) + 1.0
+        hj = dc.u2px(p, [el["j2d"]["head-top"], el["j2d"]["chin"]])
+        hpx = max(4.0, float(np.linalg.norm(hj[0] - hj[1])) * s_lab)
+        # the whole figure: top-lit, a little darker toward the feet (over at least two head heights)
+        tf = np.clip((yy - fy0) / max(fy1 - fy0, 2.0 * hpx), 0, 1)
+        g = np.broadcast_to(1.0 - TONE["figure"] * tf, (Hl, Wl)).astype(np.float32).copy()
+        # the face turns as one egg: its light smoothed over a fifth of the head (no ring round the nose)
+        head_g = np.isin(lab, [k for k in ks if tb[k]["group"] == "head"])
+        form_f = form
+        if head_g.any():
+            lf = cv2.GaussianBlur(lam.astype(np.float32), (0, 0), max(1.0, 0.2 * hpx))
+            form_f = np.where(head_g, _smooth01(lf, -0.12, 0.4), form)
+        g_form = 1.0 - TONE["form"] * (1.0 - form_f)
+        by_region: Dict[Tuple[str, str], List[int]] = {}
+        for k in ks:
+            by_region.setdefault((tb[k]["region"], str(tb[k]["mat"])), []).append(k)
+        hair_m = np.zeros((Hl, Wl), bool)
+        for (rn, mat), rks in by_region.items():
+            m = np.isin(lab, rks)
+            if not m.any():
+                continue
+            ry, _ = np.nonzero(m)
+            y0, y1 = float(ry.min()), float(ry.max()) + 1.0
+            if mat == "hair":
+                hair_m |= m
+                # the roots: the top of the mass in a soft shade, clear by about a head height down
+                tr = np.clip((yy - y0) / max(0.9 * hpx, 1.0), 0, 1)
+                gr = (1.0 - TONE["roots"] * (1.0 - _smooth01(tr, 0.0, 1.0))) * (1.0 - 0.7 * TONE["form"] * (1.0 - form))
+                g = np.where(m, g * gr, g)
+            elif mat == "skin":
+                g = np.where(m, g * g_form, g)
+                # warm in the light, cool in the turn: the skin's far side leans to the ambient
+                u = ((1.0 - np.clip((form_f + 0.25) / 1.0, 0, 1)) * m)[..., None]
+                c = np.asarray(skin_cool, np.float32)[None, None, :]
+                out *= 1.0 - u * (1.0 - c)
+            else:
+                # cloth (and shoes): darker toward the hem, and the form gradient
+                t = np.clip((yy - y0) / max(y1 - y0, 1.0), 0, 1)
+                gc = 1.0 - TONE["hem"] * _smooth01(t, 0.15, 1.0)
+                g = np.where(m, g * gc * g_form, g)
+        # the face: the brow under the hair in a soft shade, the cheeks lit; a soft shade under the chin on the neck
+        head = np.isin(lab, [k for k in ks if tb[k]["name"] == "head"])
+        if head.any() and hair_m.any():
+            hb = cv2.GaussianBlur(hair_m.astype(np.float32), (0, 0), max(1.0, 0.09 * hpx))
+            M = np.float32([[1, 0, 0], [0, 1, 0.05 * hpx]])        # it falls down from the hair (light above)
+            hb = cv2.warpAffine(hb, M, (Wl, Hl), flags=cv2.INTER_LINEAR, borderValue=0)
+            g = np.where(head, g * (1.0 - TONE["brow"] * np.clip(hb * 1.6, 0, 1)), g)
+        neck = np.isin(lab, [k for k in ks if tb[k]["name"] == "neck"])
+        if neck.any() and head.any():
+            hb = cv2.GaussianBlur(head.astype(np.float32), (0, 0), max(1.0, 0.06 * hpx))
+            g = np.where(neck, g * (1.0 - TONE["chin"] * np.clip(hb * 1.8, 0, 1)), g)
+        # soft occlusion round the contact shadows (the hard second tone sits inside it)
+        # (not on the face: its small forms would ring the nose and the eyes)
+        face = np.isin(lab, [k for k in ks if tb[k]["group"] == "head" and tb[k]["name"] != "neck"])
+        oc = cv2.GaussianBlur(((occl | near) & fm & ~face).astype(np.float32), (0, 0), max(1.0, 0.04 * hpx))
+        g = g * (1.0 - TONE["occl"] * np.clip(oc * 1.5, 0, 1))
+        out *= np.where(fm, g, 1.0)[..., None]
+    if not figm.any():
+        return None
+    # a faint painted mottle (brush-sized, then a finer tooth), fixed per picture
+    rng = np.random.default_rng(int(hashlib.md5(",".join(sorted(subjects)).encode()).hexdigest()[:8], 16))
+    n1 = cv2.GaussianBlur(rng.standard_normal((Hl, Wl)).astype(np.float32), (0, 0), max(1.0, 0.003 * S))
+    n1 /= max(float(n1.std()), 1e-6)
+    n2 = cv2.GaussianBlur(rng.standard_normal((Hl, Wl)).astype(np.float32), (0, 0), max(0.7, 0.0012 * S))
+    n2 /= max(float(n2.std()), 1e-6)
+    # (a multiply map cannot lighten: the tooth's light half is cut, so whites lose almost nothing)
+    mott = np.clip(1.0 + TONE["grain"] * np.clip(n2, -2.5, 2.5) - TONE["mottle"] * (n1 + 1.5), 0.9, 1.0)
+    out *= np.where(figm, mott, 1.0)[..., None]
+    out = np.clip(out, 0.0, 1.0)
+    # to the canvas, inside the drawn areas only (the line art covers their edges; a tone laid past them would
+    # bleed into the background under a blur)
+    W, H = p.W, p.H
+    big = cv2.resize(out, (W, H), interpolation=cv2.INTER_LINEAR)
+    inside = cv2.resize(figm.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST) > 0
+    big = np.where(inside[..., None], big, 1.0)
+    ef = p.root / "draw" / "r3d" / "eyes.npz"
+    if ef.exists():
+        # the eye whites and catch-lights stay clean
+        ez = np.load(ef)
+        em = np.unpackbits(ez["m"])[:int(np.prod(ez["shape"]))].reshape(tuple(ez["shape"])).astype(bool)
+        if em.shape == (H, W):
+            big[em] = 1.0
+    return np.clip(big, 0.0, 1.0).astype(np.float32)
+
+
+# the painted tone's strengths (multiply, 0 = none): the figure's top-to-feet falloff, the form gradient on the
+# lit side, a cloth area's hem, the hair's roots, the brow under the hair, under the chin, soft occlusion, mottle
+TONE = {"figure": 0.03, "form": 0.07, "hem": 0.05, "roots": 0.1, "brow": 0.08, "chin": 0.08, "occl": 0.07,
+        "mottle": 0.002, "grain": 0.012}
 
 
 def _hair_underlayer(p, mp: dict, subjects: List[str]) -> list:
