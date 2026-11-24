@@ -251,8 +251,12 @@ pixelcanvas export final.png --stages stages
 pixelcanvas stage done             # closes every stage: status FINISHED
 ```
 `pixelcanvas scene corridor|room|classroom|bedroom|street|platform|outdoor|field|beach|rooftop|stairs|park|track|studio|sky --time day|sunset|night`
-draws the place from the camera under the figures. `pixelcanvas figure <who>` poses, dresses, gives hair and a face
-in one line: `new-picture.md` has its syntax.
+draws the place from the camera under the figures, lit by one key light: by day the sun falls through the windows in
+patches on the floor and the furniture; `shade all` casts each figure's shadow along that light (from the nearest lamp at
+night) onto the floor, walls and furniture, darkest where the shoes touch; `polish` adds the ground's and the sky's
+bounce light in the figures' shadows, a rim at sunset and night, lamp halos, and in rain the wet street mirroring the
+lamps and the figures. `pixelcanvas figure <who>` poses, dresses, gives hair and a face in one line: `new-picture.md`
+has its syntax.
 
 Free mode draws from a text request. You say what the picture is, the tool builds it stage by stage, on a working canvas 3x the
 picture you export (coordinates stay 0-1000; `--scale 1|2|3` on `pixelcanvas new` sets it). Follow `NEXT:`. When

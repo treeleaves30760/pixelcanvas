@@ -1452,6 +1452,11 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
     for mb, col, k_g in glows:
         a_ = cv2.GaussianBlur(mb.astype(np.float32), (0, 0), 0.006 * S)[..., None] * k_g
         img[:] = img * (1 - a_) + col[None, None, :] * a_
+    # the sun on the scene: patches through the windows indoors, the furniture's cast shadows outdoors
+    from . import envlight as EL
+    Ls = EL.sun_world(o, cs) if not kit.underwater else None
+    if Ls is not None and not (indoor and str(o.get("time") or "day") != "day"):
+        EL.sun_on_scene(kit, img, depth, rid, regions, cs, Ls, indoor, S)
     # depth haze and the lamps' light pools, per pixel, on every surface (not the sky)
     surf = depth < 1e3
     if surf.any():
@@ -1493,6 +1498,12 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
     else:
         halo = None
     _weather(kit, img, rid, regions, S, hz)
+    refl = None
+    if night and str(o.get("weather") or "") == "rain" and kit.lamps:
+        # the wet ground mirrors the lamps: broken vertical streaks of their light
+        refl = EL.wet_reflections(kit, rid, regions, cs, S)
+        lamp_rgb_ = np.asarray(_mix(_rgb(o.get("lamp") or DEFAULTS["lamp"]), (255, 160, 70), 0.55), np.float32)
+        img[:] = img * (1 - 0.75 * refl[..., None]) + refl[..., None] * lamp_rgb_[None, None, :] * 0.75
     if split:
         # the sky and far things are drawn in the time's own colours: the paper holds them divided by the tint,
         # so the light layer (the tint everywhere) gives them back and darkens a figure in front of them alike
@@ -1513,6 +1524,9 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
         lt = lt * (1 - a) + warm[None, None, :] * a
     if halo is not None:
         lt = lt * (1 - np.clip(halo, 0, 1)[..., None]) + np.clip(halo, 0, 1)[..., None]
+    if refl is not None:
+        r_ = np.clip(refl * 0.85, 0, 1)[..., None]
+        lt = lt * (1 - r_) + r_
     keep = np.isin(rid, [regions.index(r) for r in ("lamp",) if r in regions])
     lt[keep] = 1.0
     light = cv2.resize(lt, (W, H), interpolation=cv2.INTER_AREA)
@@ -2218,6 +2232,7 @@ def paint(p, rec: dict) -> Dict[str, np.ndarray]:
         np.savez_compressed(p.root / LIGHT_NPZ, light=(res[2] * 255).astype(np.uint8),
                             tint=np.asarray(_opts_time(rec["opts"])[2], np.float32),
                             lamps=np.asarray(lamps2d, np.float32).reshape(-1, 2),
+                            lamps3d=np.asarray([np.asarray(Lp, float) for Lp, _ in kit.lamps], np.float32).reshape(-1, 3),
                             lamp=np.asarray(_rgb(rec["opts"].get("lamp") or DEFAULTS["lamp"]), np.float32))
         la = _figure_light(p, la)
     elif (p.root / LIGHT_NPZ).exists():
@@ -2338,23 +2353,35 @@ def _figure_light(p, la: np.ndarray) -> np.ndarray:
     return la
 
 
-def relight(p) -> None:
+def relight(p, cast: Optional[np.ndarray] = None) -> None:
     """After ``draw``: the light layer again from the kept scene light, with the figures where they are now (and
-    the water line on figures standing in water)."""
+    the water line on figures standing in water); ``cast`` (a multiply map of the figures' cast shadows, from
+    ``shade``) is laid in too."""
     rec = scene_rec(p)
     if rec is not None and rec["opts"].get("water"):
         _weather_front(p, rec["opts"])
+    if rec is None:
+        return
     f = p.root / LIGHT_NPZ
-    if scene_rec(p) is None or not f.exists():
-        return
-    z = np.load(f, allow_pickle=False)
-    L = z["light"].astype(np.float32) / 255.0
-    if L.shape[:2] != (p.H, p.W):
-        return
-    la = np.ones((p.H, p.W, 4), np.float32)
-    la[..., :3] = L
+    la = None
+    if f.exists():
+        z = np.load(f, allow_pickle=False)
+        L = z["light"].astype(np.float32) / 255.0
+        if L.shape[:2] == (p.H, p.W):
+            la = np.ones((p.H, p.W, 4), np.float32)
+            la[..., :3] = L
+            la = _figure_light(p, la)
+    if la is None:
+        if cast is None:
+            if not f.exists():
+                p._write_layer_file("light", None)
+            return
+        la = np.ones((p.H, p.W, 4), np.float32)
+    if cast is not None and cast.shape[:2] == (p.H, p.W):
+        la = la.copy()
+        la[..., :3] = la[..., :3] * cast
     _light_layer(p)
-    p._write_layer_file("light", _figure_light(p, la))
+    p._write_layer_file("light", la)
 
 
 def _weather_front(p, o: dict) -> None:
