@@ -525,9 +525,13 @@ def _skirt(rig: Rig, owner: str, mat: str, o: dict, motion: np.ndarray, pc: str,
                 if k_ > math.hypot(tx, tz):
                     tx, tz = k_ * q[0] / rho, k_ * q[2] / rho
         n_ = math.hypot(tx, tz)
-        if n_ > 0.8:
-            tx, tz = tx * 0.8 / n_, tz * 0.8 / n_
+        # a raised knee lifts the hem on its side, but the dress stays a dress (the rest of the hem swings free)
+        if n_ > 0.55:
+            tx, tz = tx * 0.55 / n_, tz * 0.55 / n_
     speed = float(np.linalg.norm(motion))
+    if style != "pencil" and speed > 0.2:
+        # moving cloth swings out: a leap or a twirl opens the skirt into a bell
+        flare = min(flare + 0.3 * min(speed, 1.3), cap + 0.4)
     if speed > 0.2:
         # the cloth lags the motion: the hem lifts on the side the figure moves away from
         mv = Ai @ motion
@@ -539,6 +543,7 @@ def _skirt(rig: Rig, owner: str, mat: str, o: dict, motion: np.ndarray, pc: str,
     pr = _P(shell(waist, A, flare=flare, pleats=pleats, hem_amp=0.035 if pleats else 0.025, hem_tilt=tilt), owner, pc,
             mat)
     pr["skirt_flare"] = flare
+    pr["swing"] = speed if style != "pencil" else 0.0
     out = [pr]
     # the waistband
     c2, A2 = _ell_from(rig.waist_c, rig.waist_A, 1.0, off + 0.004)

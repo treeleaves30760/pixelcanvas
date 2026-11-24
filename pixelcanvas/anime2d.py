@@ -71,8 +71,15 @@ def _tube(name, mat, subj, group, axis, radii, joints, **kw) -> dict:
                        round_start=kw.pop("round_start", True), round_end=kw.pop("round_end", True),
                        point_end=kw.pop("point_end", False), frames=frames,
                        depth_ratio=kw.pop("depth_ratio", None))
+    # poly_only: the part is filled from its drawn outline (a hung sleeve, a trouser leg: dense rings whose notches
+    # and sags must show in the fill), not ray-cast as a chain of cones
+    flat = kw.pop("poly_only", False)
+    if flat:
+        # its depth comes from the centre line (an estimate): a step nearer, so the limb it covers never shows
+        # through where the limb is foreshortened
+        kw["bias"] = float(kw.get("bias", 0.0)) - 0.18 * float(np.max(radii))
     part = _part(name, "tube", mat, subj, group, joints, rad=float(np.max(radii)), rings=rings, **kw)
-    if frames is None:
+    if frames is None and not flat:
         # round cross-sections: the exact solid is a chain of round cones (its depth and normals per pixel)
         from .render3d import rcone
         A = [np.asarray(q, float) for q in axis]
@@ -770,6 +777,143 @@ def _trouser_folds(axs: np.ndarray, rs: np.ndarray, J, s: str, eye) -> List[dict
     return out
 
 
+DOWN = np.array([0.0, -1.0, 0.0])
+
+
+def _smooth01(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _side_dirs(ax: np.ndarray, eye) -> Tuple[np.ndarray, np.ndarray]:
+    """Per axis point: the unit tangent and the direction across the limb in the picture plane (the direction whose
+    two ends are the limb's two drawn contours)."""
+    T = unit(np.gradient(ax, axis=0))
+    if eye is None:
+        V = np.tile(np.array([0.0, 0.0, 1.0]), (len(ax), 1))
+    else:
+        V = unit(np.asarray(eye, float)[None] - ax)
+    D = np.cross(T, V)
+    bad = np.linalg.norm(D, axis=1) < 1e-4
+    if bad.any():
+        D[bad] = np.array([perp_basis(t)[0] for t in T[bad]])
+    return T, unit(D)
+
+
+def _hang(ax: np.ndarray, rs: np.ndarray, eye, h: float, name: str, *, sag: float = 0.0, flare: float = 0.0,
+          bend_u: Optional[float] = None, bend_dir=None, bunch: float = 0.0, notches: int = 3,
+          notch_depth: float = 0.03, motion=None, drop: Optional[Tuple[float, float]] = None,
+          lead: float = 0.0, n: int = 0) -> Tuple[np.ndarray, np.ndarray, List[dict]]:
+    """Cloth that hangs from a limb instead of wrapping it: the tube (``ax``, ``rs``, u 0..1 along it) resampled
+    densely and moved so its two drawn contours depart from the body.
+
+    - sag: where the limb runs across gravity the cloth rests on its top and droops below it (the axis drops and the
+      radius grows by the same amount, so the top contour stays on the limb and the lower one hangs); the cloth also
+      trails the figure's motion.
+    - flare: the opening widens toward the end (a cuff the wrist sits inside, a trouser hem over the shoe).
+    - bunch: cloth gathers at the bend (``bend_u``): fuller there, most on the inside of the bend (``bend_dir``).
+    - notches: where a fold meets the contour the edge swells and steps back (the fold's edge overlapping the cloth
+      below it), one side at a time, and a short fold line runs from the step into the cloth (returned as details).
+    - lead: the tube starts this many radii before ``ax[0]`` (a sleeve's top caps the shoulder it is sewn to).
+    - drop: (u0, u1) over which the tube's lower contour falls straight (a trouser leg from the seat to the hem)
+      instead of following the calf.
+
+    Returns (axis, radii, fold details)."""
+    ax = np.asarray(ax, float)
+    rs = np.asarray(rs, float)
+    n = n or max(24, int(round(float(np.linalg.norm(np.diff(ax, axis=0), axis=1).sum()) / (0.035 * h))))
+    s0 = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(ax, axis=0), axis=1))])
+    if s0[-1] <= 1e-9:
+        return ax, rs, []
+    if lead > 0:
+        t0 = unit(ax[1] - ax[0])
+        ax = np.vstack([ax[0] - t0 * lead * rs[0], ax])
+        rs = np.concatenate([[rs[0]], rs])
+        s0 = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(ax, axis=0), axis=1))])
+    uu = np.linspace(0.0, 1.0, n)
+    A = np.stack([np.interp(uu, s0 / s0[-1], ax[:, j]) for j in range(3)], 1)
+    r = np.interp(uu, s0 / s0[-1], rs)
+    if drop is not None:
+        # a straight fall: the radius never narrows below a straight line from u0's to u1's width
+        d0, d1 = drop
+        ra, rb = float(np.interp(d0, uu, r)), float(np.interp(d1, uu, r))
+        lin = ra + (rb - ra) * np.clip((uu - d0) / max(d1 - d0, 1e-6), 0.0, 1.0)
+        r = np.where((uu >= d0) & (uu <= d1), np.maximum(r, lin), r)
+    T, D = _side_dirs(A, eye)
+    g = DOWN.copy()
+    if motion is not None and float(np.linalg.norm(motion)) > 0.2:
+        g = g - 0.45 * np.asarray(motion, float) / max(1.0, float(np.linalg.norm(motion)))
+    g = unit(g)
+    gp = g[None] - T * (T @ g)[:, None]              # gravity across the limb: zero along a hanging limb
+    gm = np.linalg.norm(gp, axis=1)
+    gdir = gp / np.maximum(gm, 1e-6)[:, None]
+    off = np.zeros_like(A)
+    dr = np.zeros(n)
+    if sag > 0:
+        # the cloth hangs between where it rests: the shoulder (or the seat) and, when the limb bends, the elbow
+        prof = np.sin(np.pi * np.clip(uu / max(bend_u or 1.0, 1e-3), 0, 1)) ** 1.5 * 0.7
+        if bend_u is not None:
+            prof = np.where(uu > bend_u, np.sin(np.pi * np.clip((uu - bend_u) / max(1.0 - bend_u, 1e-3), 0, 1) *
+                                                0.75) * 1.0, prof)
+        d = sag * h * prof * gm ** 1.2
+        off += gdir * d[:, None]
+        dr += d
+    if flare > 0:
+        dr += flare * h * _smooth01((uu - 0.72) / 0.28) ** 1.4
+    if bunch > 0 and bend_u is not None:
+        b = np.exp(-0.5 * ((uu - bend_u) / 0.07) ** 2)
+        dr += bunch * h * b
+        if bend_dir is not None:
+            # toward the inside of the bend, as much as the joint is bent (|bend_dir| is 0 for a straight one)
+            bd = np.asarray(bend_dir, float)
+            k_ = min(1.0, float(np.linalg.norm(bd)))
+            bd = bd[None] - T * (T @ bd)[:, None]
+            off += unit(bd) * (0.6 * bunch * h * k_ * b)[:, None]
+    # the notches: hashed along the tube, alternating sides, the steeper side toward the limb's end
+    details: List[dict] = []
+    seed = sum(ord(c) * (i + 7) for i, c in enumerate(name))
+    eL = np.zeros(n)
+    eR = np.zeros(n)
+    marks = []
+    for i in range(notches):
+        u0 = 0.15 + 0.75 * ((i + 0.35 + 0.5 * _hash01(seed, i)) / max(notches, 1))
+        if bend_u is not None and i == 0:
+            u0 = bend_u + 0.04
+        side = 1.0 if (i + seed) % 2 == 0 else -1.0
+        dep = notch_depth * h * (0.7 + 0.6 * _hash01(seed, i + 11))
+        # the fold's edge stands out of the contour and ends in a step: it swells gradually down the limb toward
+        # u0, then drops back sharply (outward only, so the body under the cloth never shows through the notch)
+        x = (uu - u0) / 0.045
+        prof = np.where(x < 0, np.exp(-(x / 1.3) ** 2), np.exp(-(x / 0.3) ** 2))
+        (eL if side > 0 else eR)[:] += dep * prof
+        marks.append((u0, side))
+    # (offsets along +D: eL; along -D: eR): shift the axis by the difference, the radius by the mean
+    off += D * (0.5 * (eL - eR))[:, None]
+    dr += 0.5 * (eL + eR)
+    A = A + off
+    r = np.maximum(r + dr, 0.3 * r)
+    if eye is not None:
+        T2, D2 = _side_dirs(A, eye)
+        for u0, side in marks:
+            j = int(round(u0 * (n - 1)))
+            j = min(max(j, 1), n - 2)
+            c, rr = A[j], r[j]
+            V = unit(np.asarray(eye, float) - c)
+            V = unit(V - T2[j] * float(V @ T2[j]))
+            sd = D2[j] * side
+            pts, nrm = [], []
+            ln = 0.45 + 0.3 * _hash01(seed, int(u0 * 100))
+            for t in np.linspace(0.0, 1.0, 6):
+                a = math.radians(12 + 70 * ln * t)
+                dvec = sd * math.cos(a) + V * math.sin(a)
+                # the fold slants down the limb as it leaves the contour
+                along = T2[j] * rr * (0.55 * t)
+                pts.append(c + along + dvec * rr * 1.02)
+                nrm.append(dvec)
+            details.append({"pts": np.array(pts), "nrm": np.array(nrm), "w": 0.7, "fold": "fold"})
+    return A, r, details
+
+
 def _top_folds(g: str, garments: dict, tor: "Torso", lift: float, female: bool) -> List[dict]:
     """The folds of a top at its tension points: pull folds from each armpit toward the chest (longer over a
     girl's bust), and where a blouse or shirt is tucked into a skirt or trousers, the cloth bunching in short
@@ -849,6 +993,9 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             ax, a, dr, fr = tor.tube(0, tb1, ease, n=9 if outer else 8, extra=extra)
             if outer:
                 a, dr = _boxy(g, a, dr, tb1, len(ax) - len(extra), h)
+            elif not any(x in garments for x in OUTER):
+                a, dr = _loose_top(g, a, dr, tb1, len(ax) - len(extra),
+                                   any(x in garments for x in ("skirt", "pants", "shorts")), loose)
             body_part = _tube(g, g, subj, "clothes", ax, a, {"neck": J["neck"], "shoulder-r": J["shoulder-r"],
                                                                "shoulder-l": J["shoulder-l"], "hip-r": J["hip-r"],
                                                                "hip-l": J["hip-l"], "waist": J["spine"]},
@@ -884,8 +1031,12 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 sc = 1.05 if outer else 1.03
                 if sleeve == "short":
                     axs, rs, js = _limb_cover(L, J, s, "upperarm", 0.0, 0.5, ease, sc)
+                    # a short sleeve stands off the arm: its opening wider than the arm, drooping on the low side
+                    axs, rs, fd = _hang(axs, rs, eye, h, f"{subj}-{g}-{s}", sag=0.075, flare=0.0875, notches=1, lead=0.35,
+                                        motion=motion)
                     out.append(_tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, round_end=False,
-                                     open_end=True, bias=bias - 0.002 * h))
+                                     open_end=True, bias=bias - 0.002 * h, n_rings=len(axs), poly_only=True))
+                    out[-1]["details"] += fd
                     continue
                 axs, rs, js = _limb_cover(L, J, s, "upperarm", 0.0, 1.0, ease, sc)
                 axf, rf, jf = _limb_cover(L, J, s, "forearm", 0.0, s_end, ease * 1.15, sc * 1.05)
@@ -893,41 +1044,60 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 # cuff opening the hand comes out of), a jacket's least
                 loose_k = 0.92 if outer else 0.8
                 rf = np.maximum(rf, float(rf[0]) * loose_k)
+                # how the sleeve hangs: a jacket's stiff cloth least, a loose shirt (pajamas) most
+                hang = {"blazer": 0.6, "coat": 0.7, "jacket": 0.8, "hoodie": 1.2}.get(g, 1.0) * (1.15 if loose else 1.0)
+                Ew = J[f"elbow-{s}"]
+                inner = unit(J[f"shoulder-{s}"] - Ew) + unit(J[f"wrist-{s}"] - Ew)
                 if L.merged("arm", s):
                     # a straight-ish arm: one sleeve from the shoulder to the cuff, a little looser toward the wrist
                     axm, rm, jm = _limb_cover(L, J, s, "arm", 0.0, 1.0 + s_end, ease, sc)
                     rm = rm * np.linspace(1.0, 1.05, len(rm)) + np.linspace(0.0, 0.15 * ease, len(rm))
                     u_ = np.linspace(0.0, 1.0 + s_end, len(rm))
                     rm = np.where(u_ > 1.0, np.maximum(rm, float(np.interp(1.0, u_, rm)) * loose_k), rm)
+                    axm, rm, fd = _hang(axm, rm, eye, h, f"{subj}-{g}-{s}", sag=0.075 * hang, flare=0.05 * hang, lead=0.35,
+                                        bend_u=1.0 / (1.0 + s_end), bend_dir=inner, bunch=0.03 * hang,
+                                        notches=3, motion=motion)
                     up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axm, rm, jm, round_end=False, open_end=True,
-                               bias=bias - 0.002 * h, n_rings=26)
+                               bias=bias - 0.002 * h, n_rings=len(axm), poly_only=True)
+                    up["details"] += fd
                     lo = up
                     r_end = float(rm[-1])
                 else:
+                    axs, rs, fd = _hang(axs, rs, eye, h, f"{subj}-{g}-u{s}", sag=0.0625 * hang, notches=1, lead=0.35,
+                                        motion=motion)
+                    rf = rf * np.linspace(1.0, 1.06, len(rf))
+                    axf, rf, fd2 = _hang(axf, rf, eye, h, f"{subj}-{g}-f{s}", sag=0.05 * hang, flare=0.05 * hang,
+                                         bend_u=0.0, bend_dir=inner, bunch=0.035 * hang, notches=2, motion=motion)
                     r_end = float(rf[-1])
-                    up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, bias=bias - 0.002 * h)
+                    up = _tube(f"{g}-sleeve-{s}", g, subj, f"arm-{s}", axs, rs, js, bias=bias - 0.002 * h,
+                               n_rings=len(axs), poly_only=True)
                     lo = _tube(f"{g}-forearm-{s}", g, subj, f"arm-{s}", axf, rf, jf,
-                               round_end=False, open_end=True, bias=bias - 0.003 * h)
-                # compression folds inside the bent elbow
-                for fl in _fold_lines(J[f"shoulder-{s}"], J[f"elbow-{s}"], J[f"wrist-{s}"], float(rs[-1]), 3,
-                                      0.18 * h, min_bend=12.0):
-                    lo["details"].append({"pts": fl, "w": 0.8, "fold": "fold"})
+                               round_end=False, open_end=True, bias=bias - 0.003 * h, n_rings=len(axf), poly_only=True)
+                    up["details"] += fd
+                    lo["details"] += fd2
+                    # compression folds inside a hard-bent elbow
+                    for fl in _fold_lines(J[f"shoulder-{s}"], J[f"elbow-{s}"], J[f"wrist-{s}"], float(rs[-1]), 2,
+                                          0.18 * h, min_bend=60.0):
+                        lo["details"].append({"pts": fl, "w": 0.75, "fold": "fold"})
                 # the armpit: two short folds fanning from the inside of the sleeve's top down the arm
                 up["details"] += _armpit_folds(axs, rs, tor, s)
-                # the shoulder seam (the sleeve sets into the trunk with a clear line) and a cuff band at the wrist
-                ua = unit(axs[-1] - axs[0])
-                seam = _band(axs[0] + ua * 0.16 * float(np.linalg.norm(axs[-1] - axs[0])), ua, float(rs[1]) * 1.02,
-                             eye)
-                up["details"].append(dict(seam, w=0.5))
-                fa = unit(axf[-1] - axf[0])
-                cuff = _band(axf[0] + (axf[-1] - axf[0]) * 0.8, fa, float(rf[-2]) * 1.03, eye)
+                # a cuff band at the wrist (no seam ring round the shoulder: that reads as a mannequin's joint)
+                cax, crr = (axm, rm) if lo is up else (axf, rf)
+                jc_ = int(round(0.94 * (len(cax) - 1)))
+                cuff = _band(cax[jc_], cax[-1] - cax[jc_ - 2], float(crr[jc_]) * 1.03, eye)
                 lo["details"].append(dict(cuff, w=0.55))
                 out += [up] if lo is up else [up, lo]
                 if trim or g == "sailor" or pj:
                     # a trim band (a blazer), the sailor's cuff in the collar colour, a pajama cuff's piping
                     c0 = 0.88 if trim else 0.9 if pj else 0.8
-                    axc, rc, jc = _limb_cover(L, J, s, "forearm", c0, 0.96, ease * 1.15 + 0.003 * h, sc * 1.05)
-                    rc = np.maximum(rc, r_end + 0.004 * h)
+                    _, _, jc = _limb_cover(L, J, s, "forearm", c0, 0.96, ease * 1.15 + 0.003 * h, sc * 1.05)
+                    # on the hung sleeve's own end, so the band sits on its opening
+                    us_ = np.linspace(0.0, 1.0, len(cax))
+                    f0 = 1.0 - (1.0 - c0) * (s_end / (1.0 + s_end) if lo is up else 1.0) * 1.1
+                    sel = us_ >= f0
+                    axc, rc = cax[sel], crr[sel] + 0.004 * h
+                    if len(axc) < 2:
+                        axc, rc = cax[-2:], crr[-2:] + 0.004 * h
                     out.append(_tube(f"{g}-trim-{s}", "trim" if trim else "collar" if pj else "sailor-collar", subj,
                                      f"arm-{s}", axc,
                                      rc, jc, round_start=False, round_end=False, open_end=True, open_start=True, bias=bias - 0.006 * h,
@@ -1051,20 +1221,34 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                     rs = np.maximum(rs, np.interp(u, [0.0, 0.9, 1.3, 1.98], [0.0, 1.0, 0.98, 0.82]) *
                                     L.radius("leg", s, 0.9) * 1.1 + ease)
                     rs[-1] *= 1.12
+                    Kn = J[f"knee-{s}"]
+                    inner = unit(J[f"hip-{s}"] - Kn) + unit(J[f"ankle-{s}"] - Kn)
+                    # the leg falls straight from the seat over the knee to a break over the shoe; zigzag folds
+                    # notch its back behind the knee
+                    axs, rs, fd = _hang(axs, rs, eye, h, f"{subj}-{g}-{s}", sag=0.05, flare=0.045,
+                                        bend_u=1.0 / 1.98, bend_dir=inner, bunch=0.02, notches=3,
+                                        notch_depth=0.025, motion=motion, drop=(0.15, 0.95))
                     th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=True,
-                               bias=bias - 0.002 * h, n_rings=26)
+                               bias=bias - 0.002 * h, n_rings=len(axs), poly_only=True)
+                    th["details"] += fd
                 else:
                     axs, rs, js = _limb_cover(L, J, s, "thigh", 0.0, t1, ease * (0.6 if g == "shorts" else 1.0),
                                               1.02 if g == "shorts" else 1.06)
+                    # a thigh across gravity (sitting, a raised knee): the cloth droops under it; shorts flare
+                    axs, rs, fd = _hang(axs, rs, eye, h, f"{subj}-{g}-{s}", sag=0.05,
+                                        flare=0.075 if g == "shorts" else 0.0, notches=1, notch_depth=0.0225,
+                                        motion=motion)
                     th = _tube(f"{g}-{s}", g, subj, f"leg-{s}", axs, rs, js, round_end=False, open_end=g == "shorts",
-                               bias=bias - 0.002 * h)
+                               bias=bias - 0.002 * h, n_rings=len(axs), poly_only=True)
+                    th["details"] += fd
                 out.append(th)
                 if whole:
-                    sa = unit(axs[-1] - axs[-4])
-                    brk = _band(axs[-3], sa, float(rs[-3]) * 1.02, eye, n=9)
+                    jb = int(round(0.93 * (len(axs) - 1)))
+                    sa = unit(axs[-1] - axs[jb - 3])
+                    brk = _band(axs[jb], sa, float(rs[jb]) * 1.02, eye, n=9)
                     if eye is not None:
                         q = brk["pts"][2:7].copy()
-                        q[1:4] -= sa * float(rs[-3]) * np.array([0.25, 0.45, 0.25])[:, None]
+                        q[1:4] -= sa * float(rs[jb]) * np.array([0.25, 0.45, 0.25])[:, None]
                         th["details"].append({"pts": q, "w": 0.75, "fold": "fold"})
                     th["details"] += _trouser_folds(axs, rs, J, s, eye)
                 elif g == "pants":
@@ -1073,9 +1257,14 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                     rl = np.maximum(rl, float(rl[0]) * 0.93)      # a straight drop from the knee, not the calf
                     rl[-1] *= 1.18
                     rl[-2] *= 1.06
+                    Kn = J[f"knee-{s}"]
+                    inner = unit(J[f"hip-{s}"] - Kn) + unit(J[f"ankle-{s}"] - Kn)
+                    axl, rl, fd = _hang(axl, rl, eye, h, f"{subj}-{g}-sh{s}", sag=0.0375, flare=0.03, bend_u=0.0,
+                                        bend_dir=inner, bunch=0.03, notches=2, notch_depth=0.025, motion=motion)
                     lo = _tube(f"{g}-shin-{s}", g, subj, f"leg-{s}", axl, rl, jl, round_end=False, open_end=True,
-                               bias=bias - 0.003 * h)
-                    for fl in _fold_lines(J[f"hip-{s}"], J[f"knee-{s}"], J[f"ankle-{s}"], float(rl[0]), 3, 0.22 * h):
+                               bias=bias - 0.003 * h, n_rings=len(axl), poly_only=True)
+                    lo["details"] += fd
+                    for fl in _fold_lines(J[f"hip-{s}"], J[f"knee-{s}"], J[f"ankle-{s}"], float(rl[0]), 2, 0.22 * h):
                         lo["details"].append({"pts": fl, "w": 0.8, "fold": "fold"})
                     sa = unit(axl[-1] - axl[0])
                     brk = _band(axl[0] + (axl[-1] - axl[0]) * 0.9, sa, float(rl[-2]) * 1.02, eye, n=9)
@@ -1389,6 +1578,30 @@ def _neckwear(garments: dict, tor: "Torso", J, h: float, subj: str, inner_top: O
     return out
 
 
+def _loose_top(g: str, a: np.ndarray, dr: np.ndarray, t1: float, n: int, tucked: bool,
+               loose: bool) -> Tuple[np.ndarray, np.ndarray]:
+    """A shirt, blouse or dress bodice is cloth, not skin: below the chest it does not follow the waist in. Tucked
+    into a skirt or trousers it blouses out a little over the waistband; worn out, it falls from the chest to the
+    hem and opens a little there."""
+    a = np.asarray(a, float).copy()
+    b = a * np.asarray(dr, float)
+    ts = np.linspace(0.0, t1, n)
+    i_ch = int(np.argmin(np.abs(ts - 1.9)))
+    a_ch, b_ch = a[i_ch], b[i_ch]
+    keep = 0.95 if loose else 0.9
+    for i, t in enumerate(ts):
+        if t <= 1.9 or (tucked and g != "dress" and t > 3.0):
+            continue                    # tucked in: under the waistband it stays inside the skirt or trousers
+        f = min(1.0, (t - 1.9) / 0.6)
+        a[i] = max(a[i], a[i] + (a_ch * keep - a[i]) * f)
+        b[i] = max(b[i], b[i] + (b_ch * keep - b[i]) * f)
+        if tucked and g != "dress" and 2.5 <= t <= 3.05:
+            a[i] *= 1.0 + 0.05 * math.sin(math.pi * (t - 2.5) / 0.55)      # the blouson over the waistband
+        elif not tucked and g != "dress" and t > 3.4:
+            a[i] *= 1.0 + 0.06 * min(1.0, (t - 3.4) / 1.0)                # the open hem
+    return a, b / np.maximum(a, 1e-9)
+
+
 def _boxy(g: str, a: np.ndarray, dr: np.ndarray, t1: float, n: int, h: float) -> Tuple[np.ndarray, np.ndarray]:
     """An outer top is cut, not skin-tight: padded shoulders (a blazer, a coat), and from the chest down it drops
     nearly straight to a boxy hem instead of following the waist in (a hoodie a little blouson)."""
@@ -1543,7 +1756,8 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
         f = waist_a / max(r0, 1e-6)
         flare = max(0.0, hem_r / max(r0 * f, 1e-6) - 1)
         if legs and only != "coat-tails":
-            flare = min(flare, 0.75)          # a skirt lies on the thighs; a coat keeps its flare
+            # a skirt lies on the thighs (a coat keeps its flare); moving, it swings out from them
+            flare = min(flare, 0.75 + 0.3 * min(float(pr.get("swing", 0.0)), 1.3))
         Ax = A[:, 0] * f
         Az = A[:, 2] * f
         Ay = A[:, 1]
@@ -1561,6 +1775,15 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
             u = th * m_ / (2 * math.pi) - 0.5
             tri = 1.0 - 2.0 * np.abs(u - np.round(u))
             y_hem = y_hem - 0.07 * tri
+        # a flared skirt or dress: the hem is a wavy line with depth, not a ring: soft flutes (godets) swing out
+        # and hang a little lower, the cloth folds in between them (the drape fold lines run down those troughs);
+        # the lobes differ in size so the edge does not read as a gear
+        m_w = 7
+        ph = 0.3 + 0.17 * (sum(map(ord, subj)) % 7)
+        wv = np.zeros(n)
+        if not pleated:
+            wv = np.cos(m_w * th + ph) * (1.0 + 0.45 * np.sin(3 * th + 1.3 + ph))
+            y_hem = y_hem - 0.05 * np.maximum(wv, -0.4)
         fl_k = np.ones(n)
         if seated:
             # sitting on it: the back of the skirt is sat on and hugs the seat (short, no flare); only the front
@@ -1574,7 +1797,7 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
         for kk in range(10):
             fy = kk / 9.0
             y = y_hem * fy
-            rr = (1 + flare * fl_k * np.abs(y)) * (1 + 0.1 * fy * fy * tri)
+            rr = (1 + flare * fl_k * np.abs(y)) * (1 + 0.1 * fy * fy * tri) * (1 + 0.085 * fy ** 1.6 * wv)
             P = c[None] + np.outer(rr * cs, Ax) + np.outer(y, Ay) + np.outer(rr * sn, Az)
             if legs and kk:
                 D = (_rest_on(P, legs, 0.012 * h) if seated else _drape(P, legs, 0.012 * h)) - P
@@ -1599,12 +1822,14 @@ def _shell_parts(prims: List[dict], mat: str, subj: str, tor: Torso, h: float, b
         else:
             # a flared skirt, a dress or coat tails: a few soft drape folds falling from the hips to the hem, where
             # the cloth swings out
-            m_f = 7
+            m_f = m_w
             for j in range(m_f):
-                a_ = 2 * math.pi * (j + 0.3 + 0.2 * (j % 3)) / m_f
+                a_ = (math.pi - ph + 2 * math.pi * j) / m_w          # a trough between two flutes
                 yh = -1.0 + max(0.0, tilt[0] * math.cos(a_) + tilt[1] * math.sin(a_))
+                wa = math.cos(m_w * a_ + ph) * (1.0 + 0.45 * math.sin(3 * a_ + 1.3 + ph))
+                yh = yh - 0.05 * max(wa, -0.4)
                 ys = np.linspace(-0.45 - 0.1 * (j % 2), yh * 0.99, 6)
-                rr = 1 + flare * np.abs(ys)
+                rr = (1 + flare * np.abs(ys)) * (1 + 0.085 * np.abs(ys / yh) ** 1.6 * wa)
                 pts = c[None] + np.outer(rr * math.cos(a_), Ax) + np.outer(ys, Ay) + np.outer(rr * math.sin(a_), Az)
                 if legs:
                     pts = _drape(pts, legs, 0.014 * h)
