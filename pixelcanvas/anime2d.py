@@ -41,6 +41,8 @@ MERGE_BEND = 58.0
 # clothes: ease (head heights) over the body
 EASE = {"shirt": 0.012, "blouse": 0.014, "sailor": 0.016, "dress": 0.014, "blazer": 0.03, "jacket": 0.034,
         "hoodie": 0.045, "coat": 0.04, "pants": 0.026, "shorts": 0.03, "socks": 0.01, "thigh-highs": 0.01, "gloves": 0.006}
+PROP_TONES = {"hilt": (52, 40, 44), "guard": (196, 160, 76), "string": (236, 232, 220), "arrow": (150, 110, 70),
+              "leaf": (248, 244, 232)}
 TOPS = ("shirt", "blouse", "sailor", "dress", "blazer", "jacket", "hoodie", "coat")
 OUTER = ("blazer", "jacket", "hoodie", "coat")
 
@@ -553,6 +555,14 @@ def figure_parts(el: dict, body, J, F, look: dict, subj: str, held: Optional[Lis
                     parts += _bag2d(pr, parts[-1], f"prop:{pe['name']}", subj)
         for nm, (ix, *prs) in solids.items():
             parts[ix] = _solid(nm, f"prop:{pe['name']}", subj, "props", prs, rad=0.05)
+        for pt in parts:
+            # the pieces of a prop in their own materials: a dark wrapped hilt, a brass guard, pale pages
+            if pt is not None and pt.get("mat") == f"prop:{pe['name']}" and pt.get("tone") is None:
+                piece = str(pt["name"]).rsplit("-", 1)[-1]
+                tone = PROP_TONES.get(piece)
+                if tone is not None:
+                    pt["tone"] = tone
+                    pt["subregion"] = f"{pe['name']}-{piece}"     # its own flat area in its own colour
     # the joints the folds and seams need
     for pt in parts:
         pt.setdefault("subj", subj)
@@ -866,6 +876,7 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
             # sleeves
             sleeve = str(o.get("sleeve") or ("short" if g == "dress" else "long"))
             trim = g in ("blazer", "coat") and o.get("trim", True) is not False
+            pj = g == "shirt" and loose          # a loose shirt (pajamas): white piping at the cuffs, a placket
             s_end = 0.85 if g == "hoodie" else 0.97          # a hoodie's sleeve ends in its ribbed cuff
             for s in "rl":
                 if sleeve == "none":
@@ -912,12 +923,13 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                 cuff = _band(axf[0] + (axf[-1] - axf[0]) * 0.8, fa, float(rf[-2]) * 1.03, eye)
                 lo["details"].append(dict(cuff, w=0.55))
                 out += [up] if lo is up else [up, lo]
-                if trim or g == "sailor":
-                    # a trim band (a blazer), the sailor's cuff in the collar colour
-                    c0 = 0.88 if trim else 0.8
+                if trim or g == "sailor" or pj:
+                    # a trim band (a blazer), the sailor's cuff in the collar colour, a pajama cuff's piping
+                    c0 = 0.88 if trim else 0.9 if pj else 0.8
                     axc, rc, jc = _limb_cover(L, J, s, "forearm", c0, 0.96, ease * 1.15 + 0.003 * h, sc * 1.05)
                     rc = np.maximum(rc, r_end + 0.004 * h)
-                    out.append(_tube(f"{g}-trim-{s}", "trim" if trim else "sailor-collar", subj, f"arm-{s}", axc,
+                    out.append(_tube(f"{g}-trim-{s}", "trim" if trim else "collar" if pj else "sailor-collar", subj,
+                                     f"arm-{s}", axc,
                                      rc, jc, round_start=False, round_end=False, open_end=True, open_start=True, bias=bias - 0.006 * h,
                                      n_rings=5))
             # the front: an open V shows the shirt; lapels, buttons; a blouse collar
@@ -980,6 +992,17 @@ def _clothes(el, body, J, F, h, k, tor: Torso, garments: dict, motion, hands, gr
                             out.append(_solid(f"{g}-button", "trim" if trim else "button", subj, "clothes",
                                               [ell_prim(c, np.eye(3), (0.028 * h,) * 3)], rad=0.03 * h,
                                               bias=bias - 0.02 * h))
+            if pj and not any(x in garments for x in OUTER) and _faces(tor, 1.2, 0.0, eye):
+                # the pajama top's front: a placket from the collar to the hem and its white buttons
+                lift = ease + 0.006 * h
+                t_end = 3.0 if any(x in garments for x in ("pants", "skirt", "shorts")) else min(t1, 5.0)
+                ts_ = np.linspace(0.55, t_end - 0.08, 7)
+                body_part["details"].append(_front_line(tor, ts_, [0.05] * len(ts_), lift, 0.55))
+                from .render3d import ell_prim
+                for tt in np.linspace(0.9, t_end - 0.35, 4):
+                    out.append(_solid(f"{g}-button", "collar", subj, "clothes",
+                                      [ell_prim(tor.front(tt, 0.05, lift), np.eye(3), (0.026 * h,) * 3)],
+                                      rad=0.03 * h, bias=bias - 0.02 * h))
             if g in ("blouse", "shirt") and _faces(tor, 0.4, 0.0, eye):
                 # the collar points (inside a jacket's V they sit narrower, under its lapels)
                 kx = 0.62 if any(x in garments for x in OUTER if x != "hoodie") else 1.0

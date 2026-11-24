@@ -1082,6 +1082,7 @@ def cmd_prop(ctx, args):
                          alias={"type": "kind", "subject": "of", "in": "hand", "size": "length"}, min_pos=1))
     name = str(a["name"]).lower()
     kind = str(a.get("kind") or name).lower()
+    kind = P3.PROP_ALIAS.get(kind, kind)
     if kind not in P3.PROP_KINDS:
         raise UsageError(f"unknown prop kind {kind!r}; kinds: {', '.join(P3.PROP_KINDS)}",
                          f"pixelcanvas prop {name} --kind stick --hand r")

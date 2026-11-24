@@ -373,9 +373,9 @@ PRESETS: Dict[str, dict] = {
         "arm-l": {"forward": 45, "raise": 50}, "elbow-l": {"bend": 70},
         "arm-r": {"forward": -50, "raise": 32}, "elbow-r": {"bend": 90}}, yaw=35),
     "sprint": _P("flat-out sprint: deep forward lean, high knee, long push-off", {
-        "body": {"lean": 30}, "pelvis": {"twist": 14}, "chest": {"twist": -16}, "head": {"nod": -28},
-        "leg-r": {"forward": 100, "raise": 12}, "knee-r": {"bend": 125}, "foot-r": {"point": 30},
-        "leg-l": {"forward": -16, "raise": 6}, "knee-l": {"bend": 8}, "foot-l": {"point": 55},
+        "body": {"lean": 20}, "pelvis": {"twist": 14}, "chest": {"twist": -16}, "head": {"nod": -20},
+        "leg-r": {"forward": 95, "raise": 10}, "knee-r": {"bend": 120}, "foot-r": {"point": 30},
+        "leg-l": {"forward": -2, "raise": 5}, "knee-l": {"bend": 24}, "foot-l": {"point": 40},
         "arm-l": {"forward": 55, "raise": 52}, "elbow-l": {"bend": 75},
         "arm-r": {"forward": -60, "raise": 34}, "elbow-r": {"bend": 95}}),
     "jump": _P("jumping for joy: in the air, arms up, one knee tucked", {
@@ -494,9 +494,10 @@ PRESETS: Dict[str, dict] = {
         "leg-r": {"forward": -30, "raise": 22}, "knee-r": {"bend": 8}, "foot-r": {"point": 30}}, yaw=-55, plant=True),
     "dance-twirl": _P("twirling on the right toes, left foot at the right knee, arms open", {
         "foot-r": {"point": 35}, "leg-l": {"forward": 75, "raise": 42, "twist": 30}, "knee-l": {"bend": 120},
-        "arm-r": {"raise": 160, "forward": 20}, "elbow-r": {"bend": 25},
-        "arm-l": {"raise": 95, "forward": 25}, "elbow-l": {"bend": 30},
-        "head": {"tilt": 10, "turn": 15}, "chest": {"side": 6}}),
+        "arm-r": {"raise": 150, "forward": 25}, "elbow-r": {"bend": 35},
+        "arm-l": {"raise": 100, "forward": -10}, "elbow-l": {"bend": 40}, "hand-l": {"bend": -20},
+        "pelvis": {"twist": 18, "side": -6}, "spine": {"side": 6, "bend": -6}, "chest": {"twist": -24, "side": 8},
+        "head": {"tilt": 14, "turn": 20}}),
     "look-back": _P("walking away and looking back over the shoulder at the viewer", {
         "pelvis": {"twist": -6, "side": -5}, "spine": {"twist": -6, "side": 6}, "chest": {"twist": -10, "side": 4},
         "neck": {"turn": -46, "tilt": 6}, "head": {"turn": -44, "tilt": 8, "nod": -4},
@@ -515,8 +516,8 @@ PRESETS: Dict[str, dict] = {
         "arm-l": {"forward": 18, "raise": 10, "twist": -30}, "elbow-l": {"bend": 70},
         "leg-l": {"forward": -8}, "knee-l": {"bend": 30}, "foot-l": {"point": 40}}),
     "hug-knees": _P("sitting on the ground hugging the knees to the chest", {
-        "leg-r": {"forward": 118, "raise": 6}, "leg-l": {"forward": 118, "raise": 6},
-        "knee-r": {"bend": 150}, "knee-l": {"bend": 150}, "spine": {"bend": 28}, "head": {"nod": 18},
+        "leg-r": {"forward": 130, "raise": 8}, "leg-l": {"forward": 130, "raise": 8},
+        "knee-r": {"bend": 125}, "knee-l": {"bend": 125}, "spine": {"bend": 28}, "head": {"nod": 18},
         "arm-r": {"forward": 70, "raise": 6, "twist": -40}, "arm-l": {"forward": 70, "raise": 6, "twist": -40},
         "elbow-r": {"bend": 75}, "elbow-l": {"bend": 75}}, rest="floor"),
     "stretch": _P("stretching both arms straight up, on tiptoe, arching back", {
@@ -767,6 +768,31 @@ PRESETS["umbrella"]["prop"] = ("umbrella", "r")
 for _k, _h in (("wave", {"r": "spread", "l": "relaxed"}), ("jump", {"r": "open", "l": "open"}),
                ("kick", {"r": "fist", "l": "fist"}), ("umbrella", {"r": "grip", "l": "relaxed"})):
     PRESETS[_k]["hands"] = _h
+PRESETS["read"] = _X("reading a book held open in both hands at the chest, head bowed over it", {
+    "arm-r": {"forward": 28, "raise": 12, "twist": -40}, "arm-l": {"forward": 28, "raise": 12, "twist": -40},
+    "elbow-r": {"bend": 80}, "elbow-l": {"bend": 80}, "head": {"nod": 24, "tilt": 6}, "neck": {"nod": 6},
+    "pelvis": {"side": -4}, "leg-l": {"forward": 8, "raise": -3}, "knee-l": {"bend": 14}}, plant=True)
+# the things a pose holds by default (prop <who>-<kind> --kind <kind> --hand <hand>); --prop none drops them
+PRESET_PROPS = {"sword-ready": ("sword", "both"), "sword-high": ("sword", "both"), "swing": ("sword", "both"),
+                "jump-strike": ("sword", "both"), "stance-wide": ("stick", "both"), "aim": ("bow", "l"),
+                "carry": ("box", "both"), "carry-shoulder": ("bag", "r"), "hold-side": ("bag", "r"),
+                "hold-front": ("book", "both"), "read": ("book", "both")}
+for _k, _pr in PRESET_PROPS.items():
+    if not PRESETS[_k].get("prop"):
+        PRESETS[_k]["prop"] = _pr
+# what a pose needs under or against it when no --on is given: (block kind, size w,d,h, kit anchor kinds that do)
+PRESET_SUPPORT = {"lean-railing": ("railing", (2.6, 0.06, 1.0), ("railing",)),
+                  "lean-wall": ("box", (3.0, 0.3, 2.2), ("wall", "box")),
+                  "lean-elbow": ("box", (0.7, 0.6, 1.25), ("box",)),
+                  "sit-chair": ("chair", (0.45, 0.45, 0.45), ("chair", "bench")),
+                  "sit-bench": ("bench", (1.5, 0.45, 0.45), ("bench", "chair")),
+                  "sit-look-back": ("bench", (1.5, 0.45, 0.45), ("bench", "chair")),
+                  "sit-desk": ("chair", (0.45, 0.45, 0.45), ("chair",)),
+                  "sit-ledge": ("box", (2.6, 0.5, 0.8), ("box",)),
+                  "sit-stairs": ("stairs", (1.6, 1.8, 1.02), ("stairs",))}
+# coverage fixes: hands wrap the shins (hug-knees), the peace sign beside the face (not on it)
+PRESETS["hug-knees"]["reach"] = {"r": "shin", "l": "shin"}
+PRESETS["peace-sign"]["reach"] = {"r": "face-side"}
 for _v in PRESETS.values():
     for _f, _d in (("reach", {}), ("hands", {}), ("dynamic", False), ("contact", None), ("prop", None)):
         _v.setdefault(_f, _d)
@@ -909,7 +935,7 @@ LEG_WORDS = {
 # hand anchors (IK targets on the figure's own body or the support): word -> (point, elbow pole); both are built in
 # the figure's frames by _anchor
 ANCHORS = ("hip", "waist", "behind", "chest", "cross", "cheek", "cheek-l", "cheek-r", "chin", "ear", "hair", "head",
-           "overhead", "above-head", "thigh", "knee", "floor", "floor-front", "seat", "seat-behind", "front", "front-low", "elbow", "mouth")
+           "overhead", "above-head", "thigh", "knee", "shin", "face-side", "floor", "floor-front", "seat", "seat-behind", "front", "front-low", "elbow", "mouth")
 ANCHOR_ALIAS = {"hips": "hip", "face": "cheek", "back": "behind", "crossed": "cross", "across": "cross",
                 "belly": "waist", "lap": "thigh", "ground": "floor", "top": "overhead", "high": "overhead",
                 "heart": "chest", "lips": "mouth", "over-head": "above-head", "shelter": "above-head"}
@@ -1406,7 +1432,14 @@ class Block:
 
 # ============================================================================================ props
 
-PROP_KINDS = {"stick": 1.2, "sword": 0.95, "umbrella": 0.85, "bag": 0.3, "ball": 0.22, "book": 0.27, "cup": 0.1}
+PROP_KINDS = {"stick": 1.2, "sword": 0.95, "umbrella": 0.85, "bag": 0.3, "ball": 0.22, "book": 0.27, "cup": 0.1,
+              "bow": 1.0, "box": 0.32, "phone": 0.14}
+PROP_ALIAS = {"katana": "sword", "blade": "sword", "staff": "stick", "spear": "stick", "pole": "stick",
+              "rifle": "stick", "gun": "stick", "bat": "stick", "parasol": "umbrella", "schoolbag": "bag",
+              "satchel": "bag", "handbag": "bag", "purse": "bag", "notebook": "book", "letter": "book",
+              "mug": "cup", "drink": "cup", "can": "cup", "smartphone": "phone", "mobile": "phone",
+              "gift": "box", "present": "box", "package": "box", "parcel": "box", "crate": "box", "arrow": "bow",
+              "archery": "bow"}
 
 
 def hand_grip(body: Body, J, F, s: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1449,11 +1482,22 @@ def prop_prims(kind: str, hand: str, length: Optional[float], body: Body, J, F, 
         out.append({"t": "box", "c": np.asarray(c, float), "A": np.stack([ux * half[0], uy * half[1], uz * half[2]], 1),
                     "part": part, "group": owner})
     if kind == "stick":
-        cyl(grip - axis * 0.25 * L, grip + axis * 0.75 * L, 0.016, owner)
+        if hand == "both" and np.linalg.norm(gr - gl) > 0.35:
+            # held in two hands far apart (across the shoulders, a staff in guard): it runs through both hands
+            mid = (gr + gl) / 2
+            cyl(mid - side * L / 2, mid + side * L / 2, 0.016, owner)
+        else:
+            cyl(grip - axis * 0.25 * L, grip + axis * 0.75 * L, 0.016, owner)
     elif kind == "sword":
+        if hand == "both":
+            # two hands on the hilt: the blade carries on from the body through the hands and up (a middle guard
+            # points it ahead and up at the opponent, a high guard straight up)
+            d = unit(grip - (J["neck"] + J["pelvis"]) / 2)
+            axis = unit(d + up * 0.9)
+            side = unit(np.cross(axis, F["pelvis"][:, 2])) if abs(float(axis @ F["pelvis"][:, 2])) < 0.95 else side
         cyl(grip - axis * 0.12, grip + axis * 0.06, 0.018, f"{owner} hilt")
         box(grip + axis * 0.08, side, axis, [0.11, 0.015, 0.02], f"{owner} guard")
-        box(grip + axis * (0.1 + L / 2), axis, side, [0.022, L / 2, 0.005], f"{owner} blade")
+        box(grip + axis * (0.1 + L / 2), axis, side, [0.026, L / 2, 0.005], f"{owner} blade")
     elif kind == "umbrella":
         a2 = unit(axis + 1.5 * up)
         lean = J["head"] - grip
@@ -1489,9 +1533,59 @@ def prop_prims(kind: str, hand: str, length: Optional[float], body: Body, J, F, 
         c = grip if hand == "both" else grip + F[f"hand-{hand}"][:, 0] * (-1 if hand == "r" else 1) * r * 0.9
         out.append({"t": "ell", "c": c, "A": np.eye(3) * r, "part": owner, "group": owner})
     elif kind == "book":
-        box(grip + axis * 0.05, axis, side, [0.1, L / 2, 0.018], owner)
+        if hand == "both":
+            # held open in both hands: two leaves meeting at the spine, opened toward her face
+            gr, _, _ = hand_grip(body, J, F, "r")
+            gl, _, _ = hand_grip(body, J, F, "l")
+            c = (gr + gl) / 2
+            face = unit(J["head"] - c)
+            sd = unit(gr - gl) if np.linalg.norm(gr - gl) > 1e-3 else F["chest"][:, 0]
+            sd = unit(sd - face * float(sd @ face))
+            vt = unit(np.cross(face, sd))
+            if float(vt @ up) < 0:
+                vt = -vt
+            for sg in (1.0, -1.0):
+                n_ = unit(face + sd * sg * 0.35)
+                ax_ = unit(sd * sg - n_ * float((sd * sg) @ n_))
+                box(c + ax_ * 0.1 + face * 0.01, vt, ax_, [0.1, L / 2, 0.006], f"{owner} cover")
+                box(c + ax_ * 0.095 + face * 0.022, vt, ax_, [0.092, L / 2 - 0.008, 0.008], f"{owner} leaf")
+        else:
+            box(grip + axis * 0.05, axis, side, [0.1, L / 2, 0.018], owner)
     elif kind == "cup":
         cyl(grip - up * L * 0.5, grip + up * L * 0.5, 0.04, owner)
+    elif kind == "phone":
+        # held up in front of her face, the screen toward her eyes
+        face = unit(J["head"] - grip)
+        vt = unit(up - face * float(up @ face))
+        box(grip + vt * 0.03, vt, np.cross(vt, face), [0.035, L / 2, 0.006], owner)
+    elif kind == "box":
+        if hand == "both":
+            gr, _, _ = hand_grip(body, J, F, "r")
+            gl, _, _ = hand_grip(body, J, F, "l")
+            w = max(0.18, float(np.linalg.norm(gr - gl)) / 2 - 0.02)
+            sd = unit(gr - gl) if np.linalg.norm(gr - gl) > 1e-3 else side
+            sd = unit(sd - up * float(sd @ up))
+            box((gr + gl) / 2 + up * 0.04, up, sd, [w, min(w, L / 2), min(w, L / 2)], owner)
+        else:
+            box(grip + up * 0.06, up, side, [L / 3, L / 3, L / 3], owner)
+    elif kind == "bow":
+        # the bow in the hand that holds it out, the string drawn back to the other hand, an arrow nocked
+        o = "r" if hand == "l" else "l"
+        go, _, _ = hand_grip(body, J, F, o)
+        d = unit(grip - go) if np.linalg.norm(grip - go) > 0.05 else unit(F["chest"][:, 2])
+        a2 = unit(up - d * float(up @ d))
+        a2 = unit(a2 + 0.25 * unit(np.cross(d, up) if np.linalg.norm(np.cross(d, up)) > 1e-3 else side))
+        from .render3d import rcone as _rcone
+        ts = np.linspace(-1.0, 1.0, 11)
+        arc = [grip + a2 * (t * L / 2) - d * (0.13 * t * t) + d * 0.02 for t in ts]
+        for i, (a_, b_) in enumerate(zip(arc, arc[1:])):
+            r_ = 0.016 if abs(ts[i]) < 0.25 else 0.011
+            out.append(dict(_rcone(a_, b_, r_, r_), part=f"{owner} limb", group=owner))
+        nock = go + d * 0.02
+        for tip in (arc[0], arc[-1]):
+            out.append(dict(_rcone(tip, nock, 0.0035, 0.0035), part=f"{owner} string", group=owner))
+        out.append(dict(_rcone(nock - d * 0.04, grip + d * 0.16, 0.006, 0.006), part=f"{owner} arrow",
+                        group=owner))
     for p in out:
         p["owner"] = owner
     return out
@@ -1755,6 +1849,15 @@ def _anchor(word: str, s: str, body: Body, J, F, blocks: Dict[str, Block], sup_y
         return q, cr * sg - cf * 0.5
     if word == "knee":
         return J[f"knee-{s}"] + up * 0.06 * m, cr * sg * 0.6 - cf * 0.4 + cu * 0.3
+    if word == "shin":
+        # wrapped round the front of the shins below the knees (hugging the knees): the hands meet in front
+        mid = (J["knee-r"] + J["knee-l"]) / 2 + 0.3 * ((J["ankle-r"] + J["ankle-l"]) / 2 - (J["knee-r"] + J["knee-l"]) / 2)
+        sh = J[f"knee-{s}"] + 0.3 * (J[f"ankle-{s}"] - J[f"knee-{s}"])
+        q = 0.5 * (mid + sh) + pf * 0.07 * m + pr * sg * 0.015 * m
+        return q, cr * sg * 0.9 - cu * 0.3
+    if word == "face-side":
+        # beside the face, out from the cheek at eye level (a peace sign, a wave close by): never on the face
+        return J["head"] + hr * sg * 0.95 * h + hf * 0.3 * h + hu * 0.05 * h, cr * sg - cu * 0.6 - cf * 0.2
     if word == "elbow":
         return J[f"elbow-{o}"] + cf * 0.04 * m, cr * sg * 0.4 - cu
     if word in ("floor", "floor-front", "seat", "seat-behind"):
@@ -2015,6 +2118,17 @@ def _frame_points(res: dict, shot: str) -> Tuple[np.ndarray, List[np.ndarray]]:
                     shot not in ("bust", "closeup"):
                 pts.append(v + up * 0.16)          # a hand over the head holds something up there (a bag, a sword)
     prop = (PRESETS.get(res.get("preset") or "", {}) or {}).get("prop")
+    if prop and prop[0] in ("sword", "stick", "bow") and shot not in ("bust", "closeup"):
+        # a held blade or bow stays in the picture (its tip over the head, its end out to the side)
+        try:
+            for pr in prop_prims(prop[0], prop[1], None, res["body"], J, res["F"], "frame"):
+                c = np.asarray(pr["c"], float)
+                A = np.asarray(pr["A"], float)
+                for q in (c, c + A[:, 1], c - A[:, 1]):
+                    if float(q[1]) >= ylim:
+                        pts.append(q)
+        except Exception:  # noqa: BLE001 - framing never fails on a prop
+            pass
     if prop and prop[0] == "umbrella" and shot not in ("bust", "closeup"):
         g = J[f"hand-{prop[1] if prop[1] in ('r', 'l') else 'r'}"]
         top = g + up * (PROP_KINDS["umbrella"] + 0.05)  # the canopy over her head

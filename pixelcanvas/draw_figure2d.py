@@ -1309,7 +1309,8 @@ def colour_of(p, pt: dict, cache: dict) -> Tuple[int, int, int]:
     if str(pt["mat"]).startswith("prop:"):
         nm = pt["mat"].split(":", 1)[1]
         pe = next((x for x in DP.props_rec(p) if x.get("name") == nm), {})
-        return _col(p, pe.get("color"), {"sword": "#c8ccd4", "umbrella": "#5a7ab8"}.get(pe.get("type"), "#8a6a50"))
+        return _col(p, pe.get("color"), {"sword": "#c8ccd4", "umbrella": "#5a7ab8", "bow": "#7a4a2a", "phone": "#2a2c34",
+                                                "box": "#d0a46c", "book": "#a04848", "cup": "#f0ece4"}.get(pe.get("type"), "#8a6a50"))
     subj = pt["subj"]
     if subj not in cache:
         el = next(e for e in DP.figures(p) if e["subject"] == subj)
@@ -2631,6 +2632,19 @@ def _figure_shadows(p, mp: dict, subjects: List[str]) -> list:
         c = fc + off * 0.12 * rx
         ang = np.linspace(0, 2 * math.pi, 48, endpoint=False)
         ring = np.stack([c[0] + rx * np.cos(ang), np.zeros_like(ang), c[2] + rz * np.sin(ang)], 1)
+        low = [J[k_] for k_ in ("head", "neck", "pelvis", "knee-r", "knee-l", "ankle-r", "ankle-l", "elbow-r",
+                                 "elbow-l", "hand-r", "hand-l") if k_ in J and J[k_][1] < 0.4]
+        if lift <= 0.05 and "pelvis" in J and J["pelvis"][1] < 0.4 and len(low) >= 4:
+            # lying or sitting on the ground: the shadow runs under the whole body that rests there, not the feet
+            P2 = np.array([[v[0], v[2]] for v in low])
+            cen = P2.mean(0)
+            _, _, Vt = np.linalg.svd(P2 - cen)
+            a1, a2 = Vt[0], Vt[1]
+            ra = float(np.ptp((P2 - cen) @ a1)) / 2 + 0.14
+            rb = max(0.14, float(np.ptp((P2 - cen) @ a2)) / 2 + 0.08)
+            cen = cen + off[[0, 2]] * 0.04
+            ring = np.stack([cen[0] + ra * np.cos(ang) * a1[0] + rb * np.sin(ang) * a2[0], np.zeros_like(ang),
+                             cen[1] + ra * np.cos(ang) * a1[1] + rb * np.sin(ang) * a2[1]], 1)
         q, z = cam.project(ring)
         if (z <= 0.1).any():
             continue

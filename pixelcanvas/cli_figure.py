@@ -10,6 +10,8 @@ the report and the undo steps are those of the batch.
 import shlex
 from typing import Dict, List
 
+import numpy as np
+
 from .coords import UsageError
 
 EXAMPLE = ('pixelcanvas figure girl --pose run --at 500,900 --yaw 30 --wear "blouse:white,skirt:#2c3460:pleated,'
@@ -35,10 +37,27 @@ def _q(v: str) -> str:
     return shlex.quote(str(v))
 
 
+# outfit words that are several pieces, and loose garments named for what they are
+SETS = {"pajamas": ("shirt:fit=loose", "pants:fit=loose"), "pyjamas": ("shirt:fit=loose", "pants:fit=loose"),
+        "pajama": ("shirt:fit=loose", "pants:fit=loose"), "sleepwear": ("shirt:fit=loose", "pants:fit=loose"),
+        "tracksuit": ("jacket:fit=loose", "pants:fit=loose"), "sweatpants": ("pants:fit=loose",),
+        "joggers": ("pants:fit=loose",), "sweatshirt": ("shirt:fit=loose",), "pajama-top": ("shirt:fit=loose",),
+        "pajama-pants": ("pants:fit=loose",)}
+
+
 def wear_cmds(who: str, spec: str, default_color: str = "") -> List[str]:
     """"blouse:white,skirt:#2c3460:pleated:knee,shoes" -> dress commands (one per piece)."""
     out = []
+    items = []
     for item in [s.strip() for s in str(spec).split(",") if s.strip()]:
+        head, _, rest = item.partition(":")
+        sets = SETS.get(head.strip().lower())
+        if sets:
+            # a two-piece outfit (pajamas): each piece with the outfit's colour and options
+            items += [p + (":" + rest if rest else "") for p in sets]
+        else:
+            items.append(item)
+    for item in items:
         parts = [x.strip() for x in item.split(":") if x.strip()]
         piece, opts, color = parts[0], {}, default_color
         for x in parts[1:]:
@@ -106,24 +125,90 @@ def prop_cmds(who: str, preset: str, spec) -> List[str]:
     """The thing the pose holds: --prop kind[:r|l|both] (or none); without it, the preset's own prop (an umbrella
     for umbrella, a bag over the head for run-cover)."""
     from . import pose3d as P3
+    try:
+        pk = P3.preset_key(preset) if preset else None
+    except UsageError:
+        pk = None
+    pr = P3.PRESETS[pk].get("prop") if pk else None
     if spec is not None:
         s = str(spec).strip().lower()
         if s in ("", "none", "no", "off"):
             return []
         kind, _, hand = s.partition(":")
-        return [f"prop {_q(who + '-' + kind)} --kind {_q(kind)} --hand {_q(hand or 'r')} --of {_q(who)}"]
-    try:
-        pk = P3.preset_key(preset) if preset else None
-    except UsageError:
-        return []
-    pr = P3.PRESETS[pk].get("prop") if pk else None
+        kind = P3.PROP_ALIAS.get(kind, kind)
+        if not hand:
+            # the pose's own grip when it holds this kind of thing (a sword in both hands for sword-ready)
+            hand = pr[1] if pr and pr[0] == kind else ("both" if kind in ("box", "ball") else "r")
+        return [f"prop {_q(who + '-' + kind)} --kind {_q(kind)} --hand {_q(hand)} --of {_q(who)}"]
     if not pr:
         return []
     kind, hand = pr
     return [f"prop {_q(who + '-' + kind)} --kind {kind} --hand {hand} --of {_q(who)}"]
 
 
-def figure_cmds(args: List[str]) -> List[str]:
+def _opt(args: List[str], name: str):
+    for i, t in enumerate(args):
+        if t == f"--{name}" and i + 1 < len(args):
+            return args[i + 1]
+        if t.startswith(f"--{name}="):
+            return t.split("=", 1)[1]
+    return None
+
+
+def support_cmds(p, who: str, preset: str, pose: List[str]) -> List[str]:
+    """What the pose leans on or sits on when no --on is given (lean-railing, lean-wall, sit-*): the scene kit's
+    own railing, wall, bench or steps when one is near the figure, else a block of the right kind set at --at and
+    turned to the figure's facing. Returns block commands and appends --on <name> to the pose arguments."""
+    from . import pose3d as P3
+    if p is None or _opt(pose, "on") is not None or _opt(pose, "fit") is not None:
+        return []
+    try:
+        pk = P3.preset_key(preset) if preset else None
+    except UsageError:
+        return []
+    sup = P3.PRESET_SUPPORT.get(pk or "")
+    if not sup:
+        return []
+    kind, size, kit_kinds = sup
+    pre = P3.PRESETS[pk]
+    yaw = _opt(pose, "yaw")
+    try:
+        yaw = float(yaw) if yaw is not None else float(pre.get("yaw") or 0.0)
+    except ValueError:
+        yaw = 0.0
+    at = _opt(pose, "at")
+    try:
+        ax, ay = [float(v) for v in str(at).replace(" ", "").split(",")[:2]] if at else (500.0, 900.0)
+    except ValueError:
+        ax, ay = 500.0, 900.0
+    # the scene kit's own surfaces first: the nearest one of the right kind within 2.5 m of where she stands
+    try:
+        from . import draw_pose as DP
+        from .scene3d import kit_blocks
+        g = DP.camera_of(p).place_cam().ground_point(ax, ay, 0.0)
+        best, bd = None, 2.5
+        for nm, b in kit_blocks(p).items():
+            if b.kind not in kit_kinds and nm not in kit_kinds:
+                continue
+            if g is None:
+                continue
+            q = b.closest([g[0], 0.0, g[2]])
+            dd = float(np.hypot(q[0] - g[0], q[2] - g[2]))
+            if dd < bd:
+                best, bd = nm, dd
+        if best:
+            pose += ["--on", best]
+            return []
+    except Exception:  # noqa: BLE001 - no camera or scene yet: a block of its own
+        pass
+    word = {"lean-wall": "wall", "sit-ledge": "ledge", "lean-elbow": "counter", "sit-stairs": "steps"}.get(pk, kind)
+    name = f"{who}-{word}"
+    pose += ["--on", name]
+    return [f"block {_q(name)} {kind} --at {ax:g},{ay:g} --size {','.join(f'{v:g}' for v in size)} "
+            f"--rot {-yaw:g}"]
+
+
+def figure_cmds(args: List[str], p=None) -> List[str]:
     """Split the figure's own options (--wear --color --hair --face --expression --eyes --gaze) from the rest; every
     other option goes to ``pose`` as given (--pose is --preset), so new pose options work without a change here."""
     args = list(args)
@@ -154,7 +239,8 @@ def figure_cmds(args: List[str]) -> List[str]:
         else:
             pose.append(t)
         i += 1
-    cmds = [" ".join(["pose", _q(who)] + [_q(x) if not x.startswith("--") else x for x in pose])]
+    cmds = support_cmds(p, who, own.get("preset", ""), pose)
+    cmds += [" ".join(["pose", _q(who)] + [_q(x) if not x.startswith("--") else x for x in pose])]
     cmds += prop_cmds(who, own.get("preset", ""), own.get("prop"))
     if own.get("wear"):
         cmds += wear_cmds(who, own["wear"], own.get("color", ""))
@@ -176,9 +262,9 @@ def cmd_figure(ctx, args: List[str]):
     from . import cli
     if not args:
         raise UsageError("figure needs a name: figure <who> --pose <preset> --at x,y ...", EXAMPLE)
-    cmds = figure_cmds(args)
+    cmds = figure_cmds(args, getattr(ctx, "project", None))
     rep = cli.COMMANDS["do"](ctx, ["; ".join(cmds)])
-    rep.lines.insert(0, f"figure {cmds[0].split()[1]}: {len(cmds)} commands ({', '.join(c.split()[0] for c in cmds)})")
+    rep.lines.insert(0, f"figure {args[0]}: {len(cmds)} commands ({', '.join(c.split()[0] for c in cmds)})")
     if not getattr(ctx, "exit_code", 0):
         try:
             if not ctx.project.state.get("draw", {}).get("render"):
