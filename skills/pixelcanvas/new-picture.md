@@ -1,7 +1,7 @@
 # A new picture, coarse to fine
 
 You direct; subagents draw. The figures are posed, dressed and given hair on a 3D skeleton; `render` turns that into
-a faded guide that is never exported. The picture itself is drawn in 2D over the guide: line art, flat colour, cel
+a faded guide that is never in an exported picture. The picture itself is drawn in 2D over the guide: line art, flat colour, cel
 shadows, faces. A problem is fixed at the level that causes it: a wrong pose is posed again, never painted over.
 
 | level | what is decided | owner | shell calls |
@@ -11,21 +11,30 @@ shadows, faces. A problem is fixed at the level that causes it: a wrong pose is 
 | 3-4 picture | 2D drawing, finish, `final.png` | `pixelcanvas-painter` | 4-8 |
 | checks | the guide, then the final picture, against the brief | `pixelcanvas-critic` | 1 each |
 
-## The run: five subagent calls
+## The run: subagent calls in order
+
+Every step is one `Agent` call; it returns when the subagent is done. Send a fix as a new `Agent` call to the
+owner with the issues word for word: the project folder holds all state, so a fresh subagent picks it up. Never use
+`SendMessage` here: it returns at once, and when your turn ends the session ends with the work unfinished.
 
 1. `pixelcanvas-director`: give it the request, the canvas size and the folder. It writes `brief.md` and
    `steps.txt` (camera, `scene`, blocks, `figure` lines) and answers in five lines.
-2. `pixelcanvas-blocker`: give it the folder. It runs `steps.txt`, renders and exports `guide.png`.
-3. `pixelcanvas-critic`, check `guide`. Issues tagged `blocker` go to the blocker word for word with `SendMessage`
-   (it keeps its context); one round.
+2. `pixelcanvas-blocker`: give it the folder. It runs `steps.txt`, renders, and answers the guide picture's path
+   (the `VIEW:` file of `render`).
+3. `pixelcanvas-critic`, check `guide`, with that path. Issues tagged `blocker` go to a new `pixelcanvas-blocker`
+   call; one round.
 4. `pixelcanvas-painter`: give it the folder and the brief's focus. It draws, runs `polish`, exports `final.png`
    and runs `stage done`.
-5. `pixelcanvas-critic`, check `final`. On issues: one round, each to its owner with `SendMessage` (a blocker fix
-   is followed by the painter's `draw <who>; flat auto; shade all`, `polish` and export). No third check.
+5. `pixelcanvas-critic`, check `final`. On issues: one round, a new call to each owner (a blocker fix is followed
+   by a painter call for `draw <who>; flat auto; shade all`, `polish` and export). No third check.
 
-The critic answers `ok` or at most five issues, each with its level, owner and command. Stop when `final.png` was
-exported after the last change and `pixelcanvas status` says FINISHED. Wait for every subagent's answer before you
-end your turn. You open one picture yourself: `final.png`.
+The critic answers `ok` or at most five issues, each with its level, owner and command. You only pass work on: the
+subagents run every `pixelcanvas` command that changes the picture. Stop when `final.png` was exported after the
+last change and `pixelcanvas status` says FINISHED. You open one picture yourself: `final.png`.
+
+A `pixelcanvas` command can take several minutes. A shell call that runs longer is moved to the background and
+answers with an output file; wait for it with one call, `until grep -q "NEXT:" <output file>; do sleep 5; done;
+tail -40 <output file>`, then go on.
 
 ## Commands a session needs
 

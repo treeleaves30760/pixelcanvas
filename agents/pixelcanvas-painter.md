@@ -29,8 +29,9 @@ pixelcanvas stage done                                   # closes every stage; s
 - A part that reads wrong after the first look: `draw <who> --part hair|face|head|torso|arm-r|arm-l|leg-r|leg-l|
   hand-r|hand-l` draws it again, then `flat auto; shade all` in the same `do`. A face: `face <who> --expression
   <e> --gaze <g>`. A wrong pose is the blocker's: say so in your answer.
-- Look after a level (the drawing, the finish), not after each command. Commands run in the foreground and take
-  up to a minute; run them plainly, without `sleep`, `timeout` or background jobs.
+- Look after a level (the drawing, the finish), not after each command. Commands take up to several minutes; run
+  them plainly. A shell call that runs longer is moved to the background and answers with an output file: wait with
+  one call, `until grep -q "NEXT:" <output file>; do sleep 5; done; tail -40 <output file>`.
 - A bad step: `pixelcanvas undo`, then a different command. Two tries per fix.
 
 Issues from the caller come first, each with the command they name, in one `do` call; then `polish`, export and
