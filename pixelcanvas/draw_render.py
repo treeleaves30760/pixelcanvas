@@ -182,7 +182,24 @@ def material_colours(p, el: dict) -> Dict[str, Tuple[int, int, int]]:
                     up = 12.0 if a[0] < 22.0 else (8.0 if a[0] < 32.0 else 4.5)
                     out[top] = shift_l(out[top], up)
                     out[low] = shift_l(out[low], -4.5)
+    # a black cloth or black hair is painted as a deep coloured dark, never as pure black: its shade and its ink
+    # still have room below it (an illustrator's "black" is a dark blue-grey or brown)
+    for k, v in out.items():
+        out[k] = dark_floor(v)
     return out
+
+
+DARK_FLOOR_L = 22.0
+
+
+def dark_floor(rgb) -> Tuple[int, int, int]:
+    """``rgb`` with its LCh lightness at least ``DARK_FLOOR_L``; a neutral black takes a little cool-violet chroma."""
+    L, C, h = dc.rgb_to_lch(tuple(int(v) for v in rgb))
+    if L >= DARK_FLOOR_L:
+        return tuple(int(v) for v in rgb)
+    if C < 4.0:
+        C, h = 4.0, 285.0
+    return tuple(int(v) for v in dc.lch_to_rgb(DARK_FLOOR_L, C, h))
 
 
 def shift_l(rgb, dl: float) -> Tuple[int, int, int]:

@@ -667,7 +667,7 @@ def _ink_rgb(rgb, kind: str) -> Tuple[int, int, int]:
         C, h = 8.0, 300.0                       # a white or grey: a cool violet-grey ink, the colour of its shadow
     if L < 30.0:
         # a black or very dark fill: a line a step darker than it (near black), keeping its hue
-        return dc.lch_to_rgb(max(4.0, 0.5 * L), min(18.0, C + 4.0), h)
+        return dc.lch_to_rgb(max(9.0, 0.55 * L), min(18.0, C + 4.0), h)
     # lean the hue a little toward red-violet (a warm dark, not a dead grey)
     h2 = h + 0.15 * (((330.0 - h + 180.0) % 360.0) - 180.0)
     if kind == "sil":
