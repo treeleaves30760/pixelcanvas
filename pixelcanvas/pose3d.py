@@ -566,7 +566,7 @@ PRESETS.update({
         "head": {"nod": -8, "tilt": 5},
         "leg-r": {"forward": 68, "raise": 6}, "knee-r": {"bend": 82}, "foot-r": {"point": 15},
         "leg-l": {"forward": -34, "raise": 5}, "knee-l": {"bend": 52}, "foot-l": {"point": 55}},
-        reach={"r": "above-head", "l": "above-head"}, yaw=35, dynamic=True, hands={"r": "grip", "l": "grip"},
+        reach={"r": "above-head", "l": "above-head"}, yaw=35, dynamic=True, hands={"r": "lift", "l": "lift"},
         prop=("bag", "both")),
     "sprint-side": _X("flat-out sprint seen side-on (the sprint preset in profile)",
                       dict(PRESETS["sprint"]["edits"]), yaw=90, dynamic=True, hands={"r": "fist", "l": "fist"}),
@@ -608,7 +608,7 @@ PRESETS.update({
         "spine": {"bend": 8, "side": 6}, "chest": {"side": 3}, "pelvis": {"side": -3}, "head": {"tilt": 10, "nod": -4},
         "leg-r": {"forward": 92, "raise": 1}, "knee-r": {"bend": 58}, "foot-r": {"point": 34},
         "leg-l": {"forward": 84, "raise": 3}, "knee-l": {"bend": 102}, "foot-l": {"point": 40}},
-        reach={"r": "seat", "l": "thigh"}, rest="seat", hands={"r": "flat", "l": "relaxed"}),
+        reach={"r": "seat", "l": "thigh"}, rest="seat", hands={"r": "ledge", "l": "drape"}),
     "sit-bench": _X("sitting on a bench leaning back a little, hands on the seat beside her, one foot forward "
                     "(--on <block>)", {
         "spine": {"bend": 2, "side": 4}, "head": {"tilt": 7, "nod": -4},
@@ -688,7 +688,7 @@ PRESETS.update({
         reach={"r": "hip", "l": "hip"}, plant=True, hands={"r": "fist", "l": "fist"}),
     "arms-crossed": _X("arms crossed over the chest, weight on one leg, head tilted", dict(_STAG, **{
         "pelvis": {"side": -6}, "spine": {"side": 5, "bend": -3}, "head": {"tilt": 7, "turn": 10}}),
-        reach={"r": "cross", "l": "cross"}, plant=True, hands={"r": "relaxed", "l": "fist"}),
+        reach={"r": "cross", "l": "cross"}, plant=True, hands={"r": "wrap", "l": "fist"}),
     "hands-behind": _X("hands clasped behind the back, leaning in a little, head tilted", dict(_STAG, **{
         "body": {"lean": 4}, "pelvis": {"side": -5}, "spine": {"side": 5, "bend": 4}, "head": {"tilt": 12}}),
         reach={"r": "behind", "l": "behind"}, plant=True),
@@ -763,6 +763,10 @@ for _k in ("run", "sprint", "walk", "walk-together", "jump", "leap", "kick", "pu
 PRESETS["lean-wall"]["contact"] = "back"
 PRESETS["lean-railing"]["contact"] = "forearms"
 PRESETS["umbrella"]["prop"] = ("umbrella", "r")
+# hand shapes chosen for a clear silhouette at full-shot size (hand2d turns each toward the viewer)
+for _k, _h in (("wave", {"r": "spread", "l": "relaxed"}), ("jump", {"r": "open", "l": "open"}),
+               ("kick", {"r": "fist", "l": "fist"}), ("umbrella", {"r": "grip", "l": "relaxed"})):
+    PRESETS[_k]["hands"] = _h
 for _v in PRESETS.values():
     for _f, _d in (("reach", {}), ("hands", {}), ("dynamic", False), ("contact", None), ("prop", None)):
         _v.setdefault(_f, _d)

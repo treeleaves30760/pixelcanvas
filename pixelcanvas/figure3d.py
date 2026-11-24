@@ -62,7 +62,7 @@ TRIM_COLOUR = "#d4a83c"
 LAYER = {"socks": 0, "thigh-highs": 0, "gloves": 0, "shirt": 1, "blouse": 1, "sailor": 1, "pants": 1, "shorts": 1, "dress": 1,
          "skirt": 2, "tie": 3, "ribbon": 3, "shoes": 3, "boots": 3, "blazer": 4, "jacket": 4, "hoodie": 4,
          "coat": 5, "scarf": 6}
-HAND_SHAPES = ("relaxed", "fist", "open", "point", "grip", "peace", "cup", "spread", "flat", "reach")
+HAND_SHAPES = ("relaxed", "fist", "open", "point", "grip", "peace", "cup", "spread", "flat", "reach", "ledge", "drape", "wrap", "lift")
 HAIR_STYLES = ("long", "medium", "bob", "short", "spiky", "ponytail", "twintails", "braid", "braids", "bun", "buns")
 BANGS = ("blunt", "side", "parted", "none")
 
@@ -71,11 +71,11 @@ PRESET_HANDS = {"run": ("fist", "fist"), "sprint": ("fist", "fist"), "walk": ("r
                 "jump": ("open", "open"), "leap": ("open", "open"), "land": ("open", "open"),
                 "umbrella": ("grip", "relaxed"), "peace-sign": ("peace", "relaxed"), "point": ("point", "relaxed"),
                 "fight-stance": ("fist", "fist"), "punch": ("fist", "fist"), "kick": ("fist", "fist"),
-                "swing": ("grip", "grip"), "wave": ("open", "relaxed"), "reach-up": ("open", "relaxed"),
+                "swing": ("grip", "grip"), "wave": ("spread", "relaxed"), "reach-up": ("open", "relaxed"),
                 "reach-viewer": ("open", "relaxed"), "stretch": ("open", "open"), "hold-front": ("cup", "cup"),
                 "hold-side": ("grip", "relaxed"), "carry-shoulder": ("grip", "relaxed"),
-                "sit-ledge": ("flat", "relaxed"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed"),
-                "arms-crossed": ("flat", "relaxed"), "run-cover": ("grip", "grip")}
+                "sit-ledge": ("ledge", "drape"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed"),
+                "arms-crossed": ("wrap", "wrap"), "run-cover": ("lift", "lift")}
 
 # how a preset moves (figure frame: x her right, y up, z forward; metres per second-ish)
 MOTION = {"run": (0, 0.1, 1.0), "sprint": (0, 0.1, 1.3), "walk": (0, 0, 0.35), "walk-together": (0, 0, 0.35),
@@ -254,6 +254,10 @@ _CURL = {  # bends (deg) of the three joints, index to pinky
     "spread": [(2, 3, 2)] * 4,
     "flat": [(0, 2, 1)] * 4,
     "reach": [(10, 14, 8), (12, 16, 9), (15, 18, 10), (18, 22, 12)],
+    "ledge": [(62, 22, 10), (66, 24, 10), (66, 24, 10), (62, 22, 10)],     # curled over an edge, palm down
+    "lift": [(22, 16, 8), (26, 18, 8), (26, 18, 8), (24, 16, 8)],          # holding a bag up by its edge
+    "wrap": [(40, 35, 18), (44, 38, 20), (46, 40, 20), (48, 40, 22)],      # over an arm (arms crossed)
+    "drape": [(22, 18, 10), (26, 20, 12), (28, 22, 12), (30, 24, 14)],     # resting on a thigh, palm down
 }
 _SPREAD = {"open": (10, 3, -4, -12), "spread": (18, 4, -9, -24), "reach": (11, 2, -5, -12), "peace": (11, -9, 0, 0), "relaxed": (4, 1, -2, -6)}
 
@@ -313,7 +317,7 @@ def hand_prims(rig: Rig, owner: str, s: str, shape: str, grip_r: Optional[float]
     dirs = {"open": (0.55, 0.85, 0.0), "relaxed": (0.8, 0.45, 0.35), "cup": (0.75, 0.3, 0.55),
             "fist": (0.55, 0.05, 0.85), "point": (0.6, 0.05, 0.8), "peace": (0.55, -0.1, 0.85),
             "grip": (0.45, 0.1, 0.9), "spread": (0.3, 0.95, 0.0), "flat": (0.72, 0.62, 0.0),
-            "reach": (0.5, 0.78, 0.3)}[shape]
+            "reach": (0.5, 0.78, 0.3), "ledge": (0.45, 0.9, 0.1), "wrap": (0.6, 0.75, 0.2), "lift": (0.6, 0.75, 0.2), "drape": (0.8, 0.5, 0.25)}[shape]
     d1 = unit(dirs[0] * u + dirs[1] * t + dirs[2] * n)
     m = tb + d1 * 0.27 * Lh
     d2 = unit(d1 + (u * 0.3 - t * 0.5 if shape in ("fist", "point", "peace", "grip") else u * 0.2))
