@@ -1830,7 +1830,7 @@ def _clumps(rig, locks: Dict[str, list], style: str, h: float, wind=None) -> Lis
             edge = gi in (0, G - 1)
             centre = G >= 3 and gi == G // 2
             lf = 1.06 if edge else (1.04 if centre else 0.88)
-            Pm, rr = _shape_lock(rig, Pm, r_root * (1.1 if (edge or centre) else 1.35), 40 + gi, h, bang=True,
+            Pm, rr = _shape_lock(rig, Pm, r_root * (1.05 if (edge or centre) else 1.3), 40 + gi, h, bang=True,
                                  lf=lf, s_amp=0.3, flick=0.0)
             out.append((Pm, rr, True, "bangs"))
     # one flow for the whole hair: every lock of a mass swings the same way in step (the wind's way, or across the

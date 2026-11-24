@@ -245,7 +245,8 @@ def _close_hair_masses(parts: list, outs: list, R) -> None:
         (X0, Y0, X1, Y1), m, z, nrm = o["hit"]
         sub, zs = lab[Y0:Y1, X0:X1], R.z[Y0:Y1, X0:X1]
         hair_k = [j for j, q in enumerate(parts) if q["subj"] == pt["subj"] and q["mat"] == "hair"]
-        win = m & np.isin(sub, hair_k) & (z - zs < 6.0 * float(pt["rad"]))
+        with np.errstate(invalid="ignore"):
+            win = m & np.isin(sub, hair_k) & (z - zs < 6.0 * float(pt["rad"]))
         sub[win] = k
         zs[win] = np.minimum(zs[win], z[win])
         R.nrm[Y0:Y1, X0:X1][win] = nrm[win]
@@ -274,7 +275,10 @@ def _close_hair_masses(parts: list, outs: list, R) -> None:
         add = closed & ~(win > 0) & open_
         if add.sum() < 4:
             continue
-        add = cv2.morphologyEx(add.astype(np.uint8), cv2.MORPH_OPEN, ker3) > 0
+        # only whole fills: thin partial slivers along a wide notch would leave a bumpy, ragged edge
+        ro = max(1, r // 5)
+        add = cv2.morphologyEx(add.astype(np.uint8), cv2.MORPH_OPEN,
+                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ro + 1, 2 * ro + 1))) > 0
         n, cl, st, _ = cv2.connectedComponentsWithStats(add.astype(np.uint8), 8)
         _, (iy, ix) = ndi.distance_transform_edt(win == 0, return_indices=True)
         zs, ns = R.z[y0:y1, x0:x1], R.nrm[y0:y1, x0:x1]
@@ -283,7 +287,7 @@ def _close_hair_masses(parts: list, outs: list, R) -> None:
                 continue
             m = cl == i
             box = (x0, y0, x1, y1)
-            poly = S2.mask_outline(box, m, R.s, sigma=1.2)
+            poly = S2.mask_outline(box, m, R.s, sigma=2.0)
             if poly is None:
                 continue
             k = len(parts)
