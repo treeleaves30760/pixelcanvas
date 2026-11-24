@@ -3,17 +3,20 @@
 ``pixelcanvas new pic --ref gen.png --mode over`` makes a project whose canvas starts AS the picture:
 
 - ``paper`` (the bottom layer) holds the picture at its delivered size and is never changed by a command;
-- the layers above start empty: ``paint`` takes the structural repairs (paintout, clone, nudge, straighten, as
-  opaque patches), ``flat`` / ``shade`` / ``line`` / ``detail`` / ``fx`` / ``text`` take drawing in the usual way
-  (stroke, fill, shape, line, eye, highlight, rim, shadow, locks ...; ``detail`` by default);
+- ``paint`` is THE edit layer: every command that reads the picture's pixels and changes them (the repairs paintout,
+  clone, nudge, straighten; the style ops grade, simplify, cel, matte, reink, deai; smooth, adjust) reads the whole
+  visible picture and writes the result to ``paint`` as the set of pixels that differ from the original. Drawing in
+  the layers above it (stroke, line, eye, ... on ``detail`` / ``line`` ...) is merged into ``paint`` by the next such
+  command, so the picture stays one coherent result whatever the order of the commands (no stale patches);
 - the reference (``ref.png``) is the untouched picture: ``look <box> --show both|canvas|ref|diff`` compares with it,
   ``pick@x,y`` takes colours from it; ``export`` writes the retouched picture; ``undo`` / ``redo`` work as anywhere.
 
-A tool that edits the picture's pixels reads ``under(p, layer)`` (everything up to and including its layer) and puts
-its result back with ``put(layer_arr, rgb, alpha)``: new pixels over the layer, nothing below it changes.
+A tool that edits the picture's pixels goes through ``bake_step(ctx, label, region, compute)``: ``compute`` gets the
+visible picture (float RGB 0..1) and returns the new one; the change is faded in over ``--feather`` px at the edge of
+the region (no seam where the region edge is not an object edge).
 
 Repair commands (pure operations in ``over_ops``):
-  paintout <box|region|"x,y x,y x,y ...">  [--method patch|smooth] [--from x0,y0,x1,y1] [--feather px]
+  paintout <box|region|"x,y x,y x,y ...">  [--method patch|smooth|texture|telea|ns] [--from x0,y0,x1,y1] [--feather px]
   clone <src box> --to <x,y | dst box | "4 corners"> [--flip h|v|hv] [--scale s] [--keep all|dark|light|detail]
   nudge <box|region> --by dx,dy [--rotate deg] [--scale s] [--falloff units]
   straighten "x0,y0 x1,y1" [--width units]
@@ -87,6 +90,76 @@ def put(arr: np.ndarray, rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     return out
 
 
+EDIT_LAYER = REPAIR_LAYER
+KEEP_LAYERS = ("paper", "sketch", "guide")
+DEFAULT_FEATHER = None     # auto: 8% of the region's short side, 3..24 px
+
+
+def auto_feather(mask: np.ndarray) -> float:
+    """The default soft edge of a region op: 8% of the region's short side, 3..24 px."""
+    bb = coords.mask_bbox_px(np.asarray(mask, bool))
+    if not bb:
+        return 3.0
+    return float(np.clip(0.08 * min(bb[2] - bb[0], bb[3] - bb[1]), 3.0, 24.0))
+
+
+def soft_mask(mask: np.ndarray, feather_px: float) -> np.ndarray:
+    """1 inside the mask, fading to 0 over ``feather_px`` px towards its edge (float32)."""
+    return over_ops.feather_alpha(np.asarray(mask, bool), float(feather_px))
+
+
+def merged_layers(p) -> List[str]:
+    """The visible, non-empty layers a bake merges into the edit layer (everything drawn above the original)."""
+    return [e["name"] for e in p.state["layers"] if e["name"] not in KEEP_LAYERS + (EDIT_LAYER,)
+            and not e.get("empty", True) and e.get("visible", True)]
+
+
+def picture(p) -> np.ndarray:
+    """The visible picture, float32 RGB 0..1 (what every over-mode pixel command reads)."""
+    return np.clip(p.composite("export"), 0, 1).astype(np.float32)
+
+
+def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: List[str] = (),
+              feather: Optional[float] = DEFAULT_FEATHER, area_px=None):
+    """One undoable over-mode step: ``compute(picture float 0..1) -> new picture`` (only inside ``region``; the edge
+    of a region that is not the whole picture is feathered over ``feather`` px). The result goes to the edit layer as
+    every pixel that differs from the original; the drawing layers above it are merged into it."""
+    from .cli import paint_step
+    p = ctx.project
+    pic = picture(p)
+    out = np.clip(np.asarray(compute(pic), np.float32), 0, 1)
+    mask = None if region is None or region.name == "all" else region.mask
+    if mask is not None:
+        if feather is None:
+            feather = auto_feather(mask)
+        w = soft_mask(mask, feather) if feather > 0.5 else mask.astype(np.float32)
+        out = pic + (out - pic) * w[..., None]
+    paper = p.layer("paper")[..., :3]
+    clear = merged_layers(p)
+    changed = np.abs(out - pic).max(-1) > 0.5 / 255
+    box = coords.mask_bbox_px(changed) or (region.box_px if region is not None else (0, 0, p.W, p.H))
+    box = area_px or coords.pad_box_px(box, p.W, p.H, 0.02, min_side=8)
+    reg = region if region is not None else Region("all", np.ones((p.H, p.W), bool), (0, 0, p.W, p.H),
+                                                   "the picture", False)
+    reg = Region(reg.name, reg.mask, box, reg.label, reg.named)
+
+    def pixel_fn(arr):
+        for n in clear:
+            p._write_layer_file(n, None)
+        new = np.zeros((p.H, p.W, 4), np.float32)
+        d = np.abs(out - paper).max(-1) > 0.5 / 255
+        new[d, :3] = out[d]
+        new[d, 3] = 1.0
+        return new
+    lines = list(extra)
+    if clear:
+        lines.append(f"merged the drawing on {', '.join(clear)} into the edit layer {EDIT_LAYER} "
+                     "(one picture, the original stays on paper)")
+    return paint_step(ctx, label=label, layer=EDIT_LAYER, build=lambda: [], clip=None, area_px=box, region=reg,
+                      pixel_fn=pixel_fn, key_metric=None, extra_lines=lines,
+                      extra_files=tuple(f"layers/{n}.png" for n in clear))
+
+
 # ---------------------------------------------------------------------------------------------- arguments
 
 def _area(ctx: Ctx, spec: str, usage: str) -> Region:
@@ -136,9 +209,16 @@ def _require_canvas(ctx: Ctx, usage: str):
 
 
 def _repair_step(ctx: Ctx, label: str, layer: str, region: Region, make, extra: List[str] = ()) -> Report:
-    """One undoable step: ``make(canvas_u8) -> (rgb, alpha)`` computed on the canvas under ``layer`` and put on it."""
+    """One undoable step: ``make(canvas_u8) -> (rgb, alpha)``. On the edit layer (the default) it is computed on the
+    whole visible picture and baked (``bake_step``); on another layer named with --layer, on the canvas under it."""
     from .cli import paint_step
     p = ctx.project
+    if layer == EDIT_LAYER:
+        def compute(pic):
+            rgb, alpha = make(np.clip(pic * 255.0 + 0.5, 0, 255).astype(np.uint8))
+            a = np.clip(alpha, 0, 1)[..., None]
+            return pic * (1 - a) + (np.asarray(rgb, np.float32) / 255.0) * a
+        return bake_step(ctx, label, None, compute, list(extra))
     base = under(p, layer)
     rgb, alpha = make(base)
     box = coords.mask_bbox_px(alpha > 1e-3) or region.box_px
@@ -166,10 +246,12 @@ def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
     p = _require_canvas(ctx, USAGE["paintout"])
     region = _area(ctx, a["area"], USAGE["paintout"])
     method = str(a.get("method") or "patch").lower()
-    if method not in ("patch", "smooth"):
-        raise UsageError(f"unknown --method {method!r}: patch (a copy of the nearby area whose surroundings match "
-                         "best, colour-matched at the seam) or smooth (spreads the surrounding colours in)", "pixelcanvas paintout 400,500,460,560 "
-                         "--method smooth")
+    method = {"inpaint": "telea", "membrane": "smooth", "grain": "texture", "synth": "texture"}.get(method, method)
+    if method not in over_ops.METHODS:
+        raise UsageError(f"unknown --method {method!r}: patch (a copy of the nearby window whose surroundings match "
+                         "best, colour-matched at the seam), smooth (a smooth fill through the border colours), "
+                         "texture (smooth + the grain of the surroundings or of --from: large areas), telea / ns "
+                         "(OpenCV inpainting)", "pixelcanvas paintout 400,500,460,560 --method texture")
     donor = None
     if a.get("from"):
         donor = coords.box_to_px(coords.parse_box(a["from"], ctx.notes, USAGE["paintout"]), p.W, p.H)
@@ -183,12 +265,22 @@ def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
         info.update(inf)
         return rgb, al
     rep = _repair_step(ctx, f"paintout {region.label} ({method})", layer, region, make)
+    if info.get("from_why"):
+        rep.lines.insert(1, f"--from not used: {info['from_why']}; searched around the hole instead")
     if info.get("donor"):
         dx, dy = info["donor"]
-        rep.lines.insert(1, f"filled from the area {1000 * dx / p.W:+.0f},{1000 * dy / p.H:+.0f} units away "
-                            "(the best match of the pixels around it); another source: --from x0,y0,x1,y1")
+        src = coords.fmt_box(coords.px_box_to_units(
+            (region.box_px[0] + dx, region.box_px[1] + dy, region.box_px[2] + dx, region.box_px[3] + dy), p.W, p.H))
+        rep.lines.insert(1, f"copied from {src} ({1000 * dx / p.W:+.0f},{1000 * dy / p.H:+.0f} units away"
+                            + (", inside --from" if donor and not info.get("from_why") else
+                               ", the best match of the pixels around it")
+                            + f"; seam colour error {info.get('err', 0):.0f})"
+                            + ("" if donor else "; another source: --from x0,y0,x1,y1"))
     elif method == "patch":
-        rep.lines.insert(1, "no donor area found around it; filled smooth")
+        rep.lines.insert(1, f"no window copied: {info.get('why', 'no donor')}; filled with --method texture instead "
+                            "(smooth colours + grain" + (" from the --from box)" if donor else " of the surroundings)"))
+    if info.get("method") == "texture" and info.get("grain") is False:
+        rep.lines.insert(1, "no clean area for grain was found (lines or edges everywhere): the fill is smooth")
     rep.next = ("pixelcanvas look " + coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(
         region.box_px, p.W, p.H, 0.5, 48), p.W, p.H)) + " --show both   (compare with the original; undo if it "
                 "reads worse)")
@@ -322,6 +414,69 @@ def cmd_straighten(ctx: Ctx, args: List[str]) -> Report:
                 "(the edge should run straight; undo if it bent something else)")
     return rep
 
+
+def smooth(ctx: Ctx, a: dict, region: Region) -> Report:
+    """``smooth`` in over mode: an edge-preserving smoothing of the visible picture inside the region (grain,
+    speckle and photographic noise melt, outlines and object edges stay)."""
+    p = ctx.project
+    amount = _num(a, "amount", 0.5, 0, 1, ctx, "pixelcanvas smooth 100,600,600,1000 --amount 0.5")
+    feather = _num(a, "feather", DEFAULT_FEATHER, 0, 60, ctx, "pixelcanvas smooth 100,600,600,1000 --feather 6")
+    import cv2
+
+    def compute(pic):
+        x0, y0, x1, y1 = coords.pad_box_px(region.box_px, p.W, p.H, 0.0, min_side=8)
+        pad = 12
+        x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(p.W, x1 + pad), min(p.H, y1 + pad)
+        crop = np.ascontiguousarray(pic[y0:y1, x0:x1])
+        d = int(round(5 + 8 * amount))
+        sc = 0.06 + 0.16 * amount
+        ss = 2.0 + 6.0 * amount
+        f = crop
+        for _ in range(1 + int(amount > 0.5)):
+            f = cv2.bilateralFilter(f, d, sc, ss)
+        # keep the line art: pixels much darker than their neighbourhood stay
+        lines = over_ops.line_pixels(np.clip(crop * 255 + 0.5, 0, 255).astype(np.uint8), 22.0)
+        f = np.where(lines[..., None], crop, f)
+        out = pic.copy()
+        out[y0:y1, x0:x1] = f
+        return out
+    rep = bake_step(ctx, f"smooth {region.label} amount {amount:g}", None if region.name == "all" else region,
+                    compute, feather=feather)
+    rep.next = (f"pixelcanvas look {coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.2, 48), p.W, p.H))}"
+                " --show both   (grain gone, edges kept? --amount up to 1 for more)")
+    return rep
+
+
+def adjust(ctx: Ctx, a: dict, region: Region, vals: dict) -> Report:
+    """``adjust`` in over mode: brightness / contrast / saturation / hue of the visible picture inside the region,
+    faded in over --feather px at the region edge."""
+    from . import manual
+    p = ctx.project
+    feather = _num(a, "feather", DEFAULT_FEATHER, 0, 60, ctx, "pixelcanvas adjust 100,600,600,1000 --brightness -0.1")
+
+    def compute(pic):
+        lay = np.concatenate([pic, np.ones(pic.shape[:2] + (1,), np.float32)], -1)
+        return manual.adjust_layer(lay, region.mask, **vals)[..., :3]
+    desc = " ".join(f"{k} {v:+g}" for k, v in vals.items() if v)
+    rep = bake_step(ctx, f"adjust {region.label} {desc}", None if region.name == "all" else region, compute,
+                    feather=feather)
+    rep.next = (f"pixelcanvas look {coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.2, 48), p.W, p.H))}"
+                " --show both   (a seam at the region edge? undo and raise --feather)")
+    return rep
+
+
+HELP_NOTES = {
+    "paintout": ["--method patch (default: the best matching nearby window, colour-matched at the seam; windows "
+                 "holding edges the surroundings lack are skipped; a poor match falls back to texture and says why) | "
+                 "smooth (a smooth fill through the border colours; outlines next to the hole are not smeared in) | "
+                 "texture (smooth + the grain of the surroundings: large areas, floors, walls, cast shadows) | telea | "
+                 "ns (OpenCV inpainting)",
+                 "--from x0,y0,x1,y1: the source box (patch: the moved hole must fit in it; texture: the grain comes "
+                 "from it); --feather px (default 3); --grow px around the area (default 2, 0 for tight polygons)"],
+}
+for _k, _v in HELP_NOTES.items():
+    from . import cli as _cli
+    _cli.HELP_NOTES.setdefault(_k, _v)
 
 COMMANDS = {"paintout": cmd_paintout, "clone": cmd_clone, "nudge": cmd_nudge, "straighten": cmd_straighten}
 

@@ -1,6 +1,8 @@
 """Commands that retouch the rendering style of a finished picture (deai.py): cel, simplify, reink, grade, matte
 and the recipe command deai.  Each takes a region or box (0-1000), default the whole picture, works on the visible
-picture and paints its result onto the canvas layer as one undoable step."""
+picture and paints its result onto the canvas layer as one undoable step (in over mode: the edit layer, see
+``over.bake_step``; ``--feather px`` fades the change in at the region edge, default 8% of the region's short
+side, 3-24 px)."""
 from __future__ import annotations
 
 from typing import Dict, List
@@ -29,13 +31,16 @@ OPTS = {
 
 NOTES = {
     "cel": ["airbrushed colour areas (smooth but shaded: plastic skin, glossy cloth) become flat cel tiers: --tiers 2 "
-            "(base + hue-shifted shadow) or 3 (+ a soft occlusion band); textured, dark and tiny areas, line art "
-            "and areas over 6% of the picture (a sky) keep their pixels unless --force; --amount 0-1"],
+            "(base + hue-shifted shadow) or 3 (+ a soft occlusion band) with anti-aliased edges; soft faces get one "
+            "soft-edged shadow and keep their blush as a soft tint; fold lines and line art stay whole; textured, "
+            "dark and tiny areas and areas over 6% of the picture (a sky) keep their pixels unless --force; "
+            "--amount 0-1"],
     "simplify": ["removes uniform hyper-detail (grime, speckle, cloudlets, window clutter) by edge-preserving "
                  "abstraction; --amount 0-1; --focus x,y keeps detail near the focal point; --keep <box> leaves the figures "
                  "(their hair strands and faces) as they are"],
-    "reink": ["clean tapered lines in the darker side's own colour over object edges (not shading terminators, "
-              "not textures); --weight line width factor; --contrast the edge step to ink (default 20)"],
+    "reink": ["clean tapered lines in the darker side's own colour over object edges and existing line art (not "
+              "highlight or shadow shapes inside one material, not textures); the old light fringe beside a line is "
+              "absorbed; --weight line width factor; --contrast the edge step to ink (default 20)"],
     "grade": ["calmer palette: big saturated fields lose chroma most, small accents and the key light keep theirs; "
               "darks share one coloured dark; --amount 0-1"],
     "matte": ["glossy highlights (specular streaks on skin, lacquered shoes) flattened to a matte sheen"],
@@ -76,7 +81,7 @@ def _point(C, val, notes, usage):
 
 def _run(ctx, name: str, args: List[str]):
     C = _cli()
-    a = C.parse(args, C.Spec(USAGE[name], ["region*"], dict(OPTS[name], layer="value")))
+    a = C.parse(args, C.Spec(USAGE[name], ["region*"], dict(OPTS[name], layer="value", feather="value")))
     p = ctx.project
     region = C.resolve_region(p, a.get("region"), ctx.notes, USAGE[name])
     layer = p.layer_entry(a["layer"])["name"] if a.get("layer") else _target_layer(p)
@@ -120,8 +125,29 @@ def _run(ctx, name: str, args: List[str]):
         return res
 
     desc = " ".join(f"{k} {v}" for k, v in kw.items() if v is not None and k != "force")
-    rep = C.paint_step(ctx, label=f"{name} {region.label}{' ' + desc if desc else ''}", layer=layer,
-                       build=lambda: [], clip=None, area_px=region.box_px, region=region, pixel_fn=pixel_fn)
+    label = f"{name} {region.label}{' ' + desc if desc else ''}"
+    from . import over
+    if over.is_over(p) and not a.get("layer"):
+        # over mode: read the whole visible picture, write the one edit layer, fade in at the region edge
+        feather = num("feather", over.DEFAULT_FEATHER, 0, 60)
+
+        def compute(pic):
+            if name == "deai":
+                fig = a.get("figure")
+                recipe = a.get("recipe") or deai.recipe_for(
+                    figure=None if fig is None else C.coords.parse_box(str(fig), ctx.notes, USAGE[name]),
+                    focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]), amount=num("amount", 1.0, 0, 1.5))
+                out, n = deai.run_recipe(pic, recipe, mask)
+            else:
+                out, n = deai.OPS[name](pic, mask, **kw)
+            notes.extend(n)
+            return out
+        reg = region if mask is None or mask is region.mask else C.Region(region.name, mask, region.box_px,
+                                                                         region.label, region.named)
+        rep = over.bake_step(ctx, label, None if mask is None else reg, compute, feather=feather)
+    else:
+        rep = C.paint_step(ctx, label=label, layer=layer, build=lambda: [], clip=None, area_px=region.box_px,
+                           region=region, pixel_fn=pixel_fn)
     for n in notes:
         rep.lines.insert(1, n)
     nxt = {"grade": "pixelcanvas simplify --focus <face x,y>   (then cel / reink on the figure)",
@@ -137,7 +163,7 @@ def _run(ctx, name: str, args: List[str]):
 
 HELP_LINE = ("retouch: (a finished picture, e.g. an image model's) grade [--amount]   simplify [region] [--amount] "
              "[--focus x,y]   matte <region>   cel <region> [--tiers 2|3]   reink <region> [--weight]   "
-             "deai --figure <box> --focus <x,y> (all of them)")
+             "deai --figure <box> --focus <x,y> (all of them); each: --feather px (soft region edge, default 8% of its short side)")
 
 
 def install(commands: Dict) -> None:
