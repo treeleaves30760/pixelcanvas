@@ -198,18 +198,13 @@ def ref_L(p) -> np.ndarray:
 # ============================================================================================ colours
 
 def pick_colour(p, spec: str, example: str = "pixelcanvas flat 3 --color pick@420,310"):
-    """``x,y`` (0-1000) -> the reference's median colour in a small disc there."""
+    """``x,y`` | ``x,y,r`` | ``x0,y0,x1,y1`` (0-1000) -> the reference's colour there: the robust median of a small
+    disc (radius r units) or of the box, a dark speck or line-art pixel in it left out (manual.robust_pick)."""
+    from . import manual
     ref = p.ref
     if ref is None:
         raise UsageError("pick@ takes colours from the reference, and this project has none", example)
-    pt = coords.parse_point(spec, None, example)
-    x, y = coords.point_to_px(pt, p.W, p.H)
-    r = max(2.0, 0.006 * max(p.W, p.H))
-    yy, xx = np.ogrid[:p.H, :p.W]
-    m = (xx - x) ** 2 + (yy - y) ** 2 <= r * r
-    if not m.any():
-        raise UsageError(f"{spec} is outside the picture", example)
-    return tuple(int(v) for v in np.median(ref[m], axis=0))
+    return manual.pick_at(ref, spec, None, example)
 
 
 def area_colour(p, mask: np.ndarray) -> str:

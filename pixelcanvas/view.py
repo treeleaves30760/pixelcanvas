@@ -103,13 +103,16 @@ def _nice_step(px_per_unit: float, min_px: float) -> int:
 
 
 def render(panels: Sequence[Panel], box_px, grid: bool = False, max_side: int = VIEW_SIDE,
-           footer: str = "") -> np.ndarray:
-    """Render panels over the canvas area ``box_px`` (x0, y0, x1, y1; x1/y1 exclusive)."""
+           footer: str = "", zoom: Optional[float] = None) -> np.ndarray:
+    """Render panels over the canvas area ``box_px`` (x0, y0, x1, y1; x1/y1 exclusive). ``zoom``: screen px per
+    canvas px (1 = the crop pixel for pixel), at most what fits ``max_side``."""
     H, W = panels[0].img.shape[:2]
     x0, y0, x1, y1 = box_px
     cw, ch = x1 - x0, y1 - y0
     footer_h = 24 if footer else 0
     rows, cols, s = _layout(len(panels), cw, ch, max_side - footer_h)
+    if zoom is not None:
+        s = min(s, float(zoom))
     pw, ph = max(1, int(math.floor(cw * s))), max(1, int(math.floor(ch * s)))
     cell_w, cell_h = RULER_L + pw, TITLE_H + RULER_T + ph
     tot_w = 2 * MARGIN + cols * cell_w + (cols - 1) * GAP
@@ -168,70 +171,85 @@ def render(panels: Sequence[Panel], box_px, grid: bool = False, max_side: int = 
     return np.asarray(canvas)
 
 
+def minor_step(step: float, ppu: float, min_px: float = 7.0) -> Optional[float]:
+    """Minor tick spacing for a major ``step``: whole 1-2-5 units (a 20-unit step splits into 5s, a 50 into 10s),
+    so counting ticks never gives 4- or 2.5-unit guesses; None when the ticks would crowd."""
+    lead = step / 10 ** math.floor(math.log10(step))
+    cands = {1: (5, 2), 2: (4, 2), 2.5: (5,), 5: (5,)}.get(round(lead, 6), (2,))
+    for n in cands:
+        if (step / n) * ppu >= min_px:
+            return step / n
+    return None
+
+
+def ruler_ticks(u0: float, u1: float, length_px: float, min_px: float):
+    """Ticks of a ruler over the units ``u0..u1`` drawn ``length_px`` long: (major step, [(unit, position px from
+    the ruler start, is_major)]). A unit ``u`` is at ``(u - u0) * length_px / (u1 - u0)``: the same mapping as the
+    picture (pixel ``x`` of the canvas is unit ``x * 1000 / side``), so a tick sits exactly over its coordinate."""
+    ppu = length_px / max(1e-6, u1 - u0)
+    step = _nice_step(ppu, min_px)
+    minor = minor_step(step, ppu)
+    out = []
+    every = minor or step
+    k = math.ceil(u0 / every - 1e-9)
+    while k * every <= u1 + 1e-9:
+        uu = round(k * every, 6)
+        major = abs(uu / step - round(uu / step)) < 1e-6
+        out.append((uu, (uu - u0) * ppu, major))
+        k += 1
+    return step, out
+
+
 def _draw_rulers(draw, ox, oy, ix, iy, pw, ph, x0, y0, x1, y1, W, H):
     f = font(14)
     draw.rectangle([ix, oy, ix + pw - 1, iy - 1], fill=RULER_BG)
     draw.rectangle([ox, iy, ix - 1, iy + ph - 1], fill=RULER_BG)
-    # x axis
-    u0, u1 = x0 * 1000.0 / W, x1 * 1000.0 / W
-    ppu = pw / max(1e-6, (u1 - u0))
-    step = _nice_step(ppu, 58)
-    minor = step / 5 if step * ppu / 5 >= 7 else (step / 2 if step * ppu / 2 >= 7 else None)
-    _ticks(draw, u0, u1, step, minor, lambda u: ix + (u - u0) * ppu, axis="x", base=iy, f=f, lim=(ix, ix + pw))
-    v0, v1 = y0 * 1000.0 / H, y1 * 1000.0 / H
-    ppv = ph / max(1e-6, (v1 - v0))
-    step = _nice_step(ppv, 34)
-    minor = step / 5 if step * ppv / 5 >= 7 else (step / 2 if step * ppv / 2 >= 7 else None)
-    _ticks(draw, v0, v1, step, minor, lambda v: iy + (v - v0) * ppv, axis="y", base=ix, f=f, lim=(iy, iy + ph))
+    _, tx = ruler_ticks(x0 * 1000.0 / W, x1 * 1000.0 / W, pw, 58)
+    _ticks(draw, tx, ix, axis="x", base=iy, f=f, lim=(ix, ix + pw))
+    _, ty = ruler_ticks(y0 * 1000.0 / H, y1 * 1000.0 / H, ph, 34)
+    _ticks(draw, ty, iy, axis="y", base=ix, f=f, lim=(iy, iy + ph))
 
 
-def _ticks(draw, a, b, step, minor, pos, axis, base, f, lim):
-    if minor:
-        k = math.ceil(a / minor - 1e-9)
-        while k * minor <= b + 1e-9:
-            p = pos(k * minor)
-            if lim[0] <= p <= lim[1]:
-                if axis == "x":
-                    draw.line([(p, base - 5), (p, base - 1)], fill=(110, 110, 110))
-                else:
-                    draw.line([(base - 5, p), (base - 1, p)], fill=(110, 110, 110))
-            k += 1
-    k = math.ceil(a / step - 1e-9)
-    while k * step <= b + 1e-9:
-        u = k * step
-        p = pos(u)
-        if lim[0] - 0.5 <= p <= lim[1] + 0.5:
-            label = str(int(round(u)))
-            tw, th = text_size(draw, label, f)
-            if axis == "x":
-                draw.line([(p, base - 9), (p, base - 1)], fill=INK, width=1)
-                tx = min(max(p - tw / 2, lim[0] - RULER_L + 2), lim[1] - tw)
-                draw.text((tx, base - RULER_T + 1), label, fill=INK, font=f)
-            else:
-                draw.line([(base - 9, p), (base - 1, p)], fill=INK, width=1)
-                ty = min(max(p - th / 2 - 2, lim[0]), lim[1] - th - 3)
-                draw.text((base - 11 - tw, ty), label, fill=INK, font=f)
-        k += 1
+def _ticks(draw, ticks, start, axis, base, f, lim):
+    """Draw ticks at their exact positions: a tick at continuous position p goes on the screen pixel holding p."""
+    for uu, pos, major in ticks:
+        p = int(math.floor(start + pos))
+        if not (lim[0] - 1 <= p <= lim[1]):
+            continue
+        p = min(max(p, lim[0]), lim[1] - 1)
+        n = 9 if major else 5
+        col = INK if major else (110, 110, 110)
+        if axis == "x":
+            draw.line([(p, base - n), (p, base - 1)], fill=col, width=1)
+        else:
+            draw.line([(base - n, p), (base - 1, p)], fill=col, width=1)
+        if not major:
+            continue
+        label = str(int(round(uu))) if float(uu).is_integer() else f"{uu:g}"
+        b = draw.textbbox((0, 0), label, font=f)
+        tw, th = b[2] - b[0], b[3] - b[1]
+        if axis == "x":
+            tx = p - tw / 2 - b[0]
+            tx = min(max(tx, lim[0] - RULER_L + 2), lim[1] - tw - b[0])
+            draw.text((tx, base - RULER_T + 1), label, fill=INK, font=f)
+        else:
+            ty = p - th / 2 - b[1]                  # the label's middle on the tick
+            ty = min(max(ty, lim[0] - b[1] - 2), lim[1] - th - b[1])
+            draw.text((base - 11 - tw - b[0], ty), label, fill=INK, font=f)
 
 
 def _draw_grid(draw, ix, iy, pw, ph, x0, y0, x1, y1, W, H):
-    u0, u1 = x0 * 1000.0 / W, x1 * 1000.0 / W
-    ppu = pw / max(1e-6, u1 - u0)
-    step = _nice_step(ppu, 58)
     col = (255, 0, 255)
-    k = math.ceil(u0 / step)
-    while k * step <= u1:
-        x = ix + (k * step - u0) * ppu
-        draw.line([(x, iy), (x, iy + ph - 1)], fill=col, width=1)
-        k += 1
-    v0, v1 = y0 * 1000.0 / H, y1 * 1000.0 / H
-    ppv = ph / max(1e-6, v1 - v0)
-    step = _nice_step(ppv, 34)
-    k = math.ceil(v0 / step)
-    while k * step <= v1:
-        y = iy + (k * step - v0) * ppv
-        draw.line([(ix, y), (ix + pw - 1, y)], fill=col, width=1)
-        k += 1
+    _, tx = ruler_ticks(x0 * 1000.0 / W, x1 * 1000.0 / W, pw, 58)
+    for _, pos, major in tx:
+        x = int(math.floor(ix + pos))
+        if major and ix <= x < ix + pw:
+            draw.line([(x, iy), (x, iy + ph - 1)], fill=col, width=1)
+    _, ty = ruler_ticks(y0 * 1000.0 / H, y1 * 1000.0 / H, ph, 34)
+    for _, pos, major in ty:
+        y = int(math.floor(iy + pos))
+        if major and iy <= y < iy + ph:
+            draw.line([(ix, y), (ix + pw - 1, y)], fill=col, width=1)
 
 
 def _tag(draw, cx, cy, text, bg, fg, size: int = 15):

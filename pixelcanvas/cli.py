@@ -265,28 +265,33 @@ def _save_view(ctx: Ctx, img: np.ndarray, tag: str) -> str:
     return p.rel(path)
 
 
-def _ref_view(ctx: Ctx, area) -> Optional[str]:
+def _ref_view(ctx: Ctx, area, zoom: Optional[float] = None) -> Optional[str]:
     """The reference over ``area`` as its own picture; the same area always gives the same file."""
     p = ctx.project
     if p.ref is None:
         return None
     x0, y0, x1, y1 = (int(v) for v in area)
     rev = p.state.get("target_rev")            # a changed target (pixelcanvas recolor ...) gets views of its own
-    path = p.root / "views" / (f"ref-{x0}-{y0}-{x1}-{y1}" + (f"-t{rev}" if rev else "") + ".png")
+    path = p.root / "views" / (f"ref-{x0}-{y0}-{x1}-{y1}" + (f"-t{rev}" if rev else "")
+                               + (f"-z{zoom:g}" if zoom else "") + ".png")
     if not path.exists():
-        save_png(path, view.render([view.Panel(p.ref, "REFERENCE")], (x0, y0, x1, y1)))
+        save_png(path, view.render([view.Panel(p.ref, "REFERENCE")], (x0, y0, x1, y1),
+                                   max_side=view.MAX_SIDE if zoom else view.VIEW_SIDE, zoom=zoom))
     return p.rel(path)
 
 
 def _show(ctx: Ctx, rep: "Report", panel: "view.Panel", area, tag: str, note: str, with_ref: bool = True,
-          max_side: int = view.VIEW_SIDE) -> None:
+          max_side: int = view.VIEW_SIDE, zoom: Optional[float] = None) -> None:
     """Write one panel as ``VIEW:`` and, with a reference, the reference over the same area as ``VIEW-REF:``
-    (two separate pictures compare better than one composite for the test model)."""
+    (two separate pictures compare better than one composite for the test model). ``zoom``: screen px per canvas px
+    (``look --scale 1``)."""
     p = ctx.project
-    rep.view = _save_view(ctx, view.render([panel], area, max_side=max_side), tag)
-    rep.view_note = f"{note}, area {_area_note(p, area)}"
+    if zoom:
+        max_side = view.MAX_SIDE
+    rep.view = _save_view(ctx, view.render([panel], area, max_side=max_side, zoom=zoom), tag)
+    rep.view_note = f"{note}, area {_area_note(p, area)}" + (f", scale {zoom:g}:1" if zoom else "")
     if with_ref:
-        rep.view_ref = _ref_view(ctx, area)
+        rep.view_ref = _ref_view(ctx, area, zoom)
 
 
 def _region_map_panel(p: Project, title: str, highlight: Optional[str] = None) -> "view.Panel":
@@ -433,7 +438,7 @@ def paint_step(ctx: Ctx, *, label: str, layer: str, build: Callable[[], list], c
     if pixel_fn is None:
         eng = manual.engine()
         ops = build()
-        manual.check_marks(eng, ops, stage_tool=stage_tool)
+        manual.check_marks(eng, ops, stage_tool=stage_tool, min_level=0 if over_mode else 1)
     else:
         ops = []
     t_build = time.time() - t0
@@ -571,6 +576,31 @@ USAGE = {
 
 # what `help <cmd>` adds to the options list: the values an option takes, in one or two lines
 HELP_NOTES = {
+    "look": ["look <box|region> [--show both|canvas|ref|diff] [--grid] [--scale 1]: the rulers and grid are in the "
+             "same 0-1000 units as every command (a tick sits exactly over its coordinate, at every zoom); minor "
+             "ticks are whole 1, 2, 5 or 10 units; the area shown is the box plus 5% each side",
+             "--scale 1: the box pixel for pixel (no resampling; 2 = each pixel 2x2); a box too big for one picture "
+             "shows its middle"],
+    "pick": ["pick x,y | x,y,r | x0,y0,x1,y1 | <region>: the colour there as a robust median (a small disc, a disc "
+             "of radius r units, a box or a region; a dark speck or line-art pixel in it is left out)",
+             "it prints the original picture (the reference; in over mode the picture you started from) and the "
+             "canvas (with your retouch); --color pick@x,y, pick@x,y,r and pick@x0,y0,x1,y1 read the original"],
+    "region": ["region add <name> --box x0,y0,x1,y1 | --poly \"x,y x,y ...\" | --wand x,y [--tol 8] | --marks 3,4 "
+               "[--plus a,b] [--minus a,b,c] [--focus 1-3]",
+               "--box: exact in over mode; --refine shrinks it to the object's silhouette (default in the other "
+               "modes, --no-refine keeps the box)",
+               "--poly: exact in over mode; --snap pulls it onto the picture's edges (default in the other modes, "
+               "--no-snap keeps the points)",
+               "--wand x,y: the connected area of the colour at x,y within --tol (Lab distance; over mode 10, else "
+               "12); in over mode it stops at strong edges and line art; it reports its share of the picture and "
+               "warns above 25%",
+               "--minus / --plus take several regions: --minus a,b,c, --minus a --minus b, or --minus a b c"],
+    "stroke": ["stroke \"x,y x,y ...\" --size px --color c|pick@x,y [--brush pen|pencil|...] [--opacity 0-1] "
+               "[--snap] [--closed]; --size down to 0.3 px in over mode (a faint antialiased hairline), else 0.5"],
+    "shape": ["kinds: ellipse (circle, oval) | rect (box) | triangle (apex top-centre of the box): a box x0,y0,x1,y1; "
+              "line | poly: points \"x,y x,y ...\"",
+              "filled by default; --outline px draws the edge; --fill none (or --no-fill, --fill no|false) draws only "
+              "the outline; --fill --outline 2 draws both"],
     "figure": ["one call: pose + dress + hair3d + face for a figure; options are the pose options plus --wear, "
                "--hair, --face",
                "--wear \"blouse,skirt:#2c3460:pleated,thigh-highs:black,shoes:brown\" (piece[:colour[:style|length|"
@@ -605,6 +635,15 @@ HELP_NOTES = {
     "do": ["pixelcanvas do \"a; b; c\" runs commands as one batch; pixelcanvas do @steps.txt runs a file, one "
            "command per line (# starts a comment)"],
     "fx": ["names: glow grain blur vignette paper sharpen levels; fx <name> [region] --amount 0..1"],
+    "smooth": ["over mode: edge-preserving smoothing of the picture inside the region (grain, speckle and "
+               "photographic noise melt; line art and object edges stay); --amount 0..1; --feather px fades it in at "
+               "the region edge (default 8% of the region's short side, 3-24 px)",
+               "reference modes: blends the painted layers inside the region (--layer names one)"],
+    "adjust": ["--brightness --contrast --saturation -1..1, --hue degrees; over mode: on the visible picture, "
+               "--feather px fades it in at the region edge (default 8% of the region's short side, 3-24 px; 0 = hard edge); other modes: on --layer"],
+    "gradient": ["--from x,y --to x,y --colors \"#a,#b\" | pick; --feather px softens the region edge (over mode "
+                 "default 3)"],
+    "fill": ["bucket fill at a point: --bounds line|ref|canvas, --tol, --gap; --feather px softens the fill's edge"],
     "line": ['line "x,y x,y ..." [--weight 1.2] [--color c] draws one stroke; line redo <id> "x,y ..."; '
              'line weight <id> <w>; line delete <id>[,<id>...]; line list [--all]'],
     "band": ["band <name> \"x,y x,y ...\" --color <c> [--above | --below | --closed] [--behind <regions>] "
@@ -734,8 +773,10 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
     rep.add("         cutout <subject> --regions a,b,c   background --from <pixelcanvas project|picture> | --gradient "
             "\"#a,#b\" | --color \"#hex\"   light [--tint \"#hex\"] [--rim left|right]   shadow <subject>")
     rep.add("over:    new pic --ref gen.png --mode over (retouch the picture itself; the draw tools below work on it "
-            "at 0-1000 coordinates, colours pick@x,y)   paintout <box|region|\"x,y x,y x,y ...\"> [--from <box>] "
-            "[--method patch|smooth]   clone <src box> --to <x,y|box|\"4 corners\"> [--flip h] [--keep all|dark|light|"
+            "at 0-1000 coordinates, colours pick@x,y; every pixel command reads the whole visible picture and writes "
+            "the one edit layer paint, the original stays on paper for look --show ref|diff)   paintout <box|region|"
+            "\"x,y x,y x,y ...\"> [--from <box>] [--method patch|smooth|texture|telea|ns]   smooth|adjust <region> "
+            "[--feather px]   clone <src box> --to <x,y|box|\"4 corners\"> [--flip h] [--keep all|dark|light|"
             "detail]   nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten \"x0,y0 x1,y1\" [--width units]")
     rep.add("free:    no reference: plan  palette make|pick|set  sketch figure|head|ellipse|box|curve  line  band  "
             "face  eye  hair  locks  blush  hand  wear  fold  crease  tufts  mark  pattern  scatter  surface  "
@@ -1240,8 +1281,8 @@ SHOWS = ("both", "canvas", "ref", "diff", "marks", "layers")
 
 
 def cmd_look(ctx: Ctx, args: List[str]) -> Report:
-    sp = Spec(USAGE["look"], ["where*"], {"show": "value", "layer": "value", "grid": "flag"},
-              alias={"mode": "show", "view": "show"})
+    sp = Spec(USAGE["look"], ["where*"], {"show": "value", "layer": "value", "grid": "flag", "scale": "value"},
+              alias={"mode": "show", "view": "show", "zoom": "scale"})
     a = parse(args, sp)
     p = ctx.project
     rep = Report()
@@ -1257,6 +1298,9 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
         show = "layers"
     region = resolve_region(p, where, ctx.notes, "pixelcanvas look hair")
     area = (0, 0, p.W, p.H) if region.name == "all" else _panel_box(p, region.box_px)
+    zoom = _num(a, "scale", None, 0.25, view.MAX_ZOOM, ctx.notes, USAGE["look"])
+    if zoom:        # --scale 1: the crop pixel for pixel; an area too big for one picture keeps its middle
+        area = _zoom_area(p, area, zoom, ctx.notes)
     canvas = p.composite_u8("view")
     over_mode = p.state.get("mode") == "over"
     cmp = _comparison(p, p.composite_u8("score")) if p.ref is not None else None
@@ -1294,24 +1338,25 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
         rep.view = _save_view(ctx, img, tag)
         rep.view_note = " | ".join(pn.title.split(" (")[0].lower() for pn in panels) + f", area {_area_note(p, area)}"
     elif show == "ref" and p.ref is not None:
-        rep.view = _ref_view(ctx, area)
+        rep.view = _ref_view(ctx, area, zoom)
         rep.view_note = f"the reference, area {_area_note(p, area)}"
     elif show == "diff" and cmp is not None:
         dp = view.Panel(view.heat_panel(canvas, cmp.error_map()),
                         "CHANGED (bright = changed)" if over_mode else "DIFF (bright = wrong)")
         dp.spots = spot_list
         _show(ctx, rep, dp, area, tag, "what the retouch changed, bright = more" if over_mode else
-              "where the canvas differs from the reference, bright = wrong")
+              "where the canvas differs from the reference, bright = wrong", zoom=zoom)
     else:
         cp = view.Panel(canvas, f"CANVAS AT STEP {p.state['step']}")
         cp.spots = spot_list
         if a.get("grid"):
-            rep.view = _save_view(ctx, view.render([cp], area, grid=True), tag)
+            rep.view = _save_view(ctx, view.render([cp], area, grid=True, zoom=zoom,
+                                                   max_side=view.MAX_SIDE if zoom else view.VIEW_SIDE), tag)
             rep.view_note = f"the canvas with a grid, area {_area_note(p, area)}"
-            rep.view_ref = _ref_view(ctx, area) if show == "both" else None
+            rep.view_ref = _ref_view(ctx, area, zoom) if show == "both" else None
         else:
             _show(ctx, rep, cp, area, tag, "the canvas" + (", worst spots boxed" if spot_list else ""),
-                  with_ref=(show == "both"))
+                  with_ref=(show == "both"), zoom=zoom)
     if p.state["stage"] == "finish" and region.name == "all" and show in ("diff", "both", "canvas"):
         if workflow.tick(p.state, "finish", None, key="look"):
             p.save_state()
@@ -1331,6 +1376,23 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
         rep.lines.extend(_spots_lines(spots, emphasis=emph))
     rep.next = _finish_next(ctx, cmp)
     return rep
+
+
+def _zoom_area(p: Project, area, zoom: float, notes: list):
+    """The largest part of ``area`` (around its middle) that fits one view picture at ``zoom`` screen px per px."""
+    x0, y0, x1, y1 = area
+    fw = view.MAX_SIDE - 2 * view.MARGIN - view.RULER_L
+    fh = view.MAX_SIDE - 2 * view.MARGIN - view.TITLE_H - view.RULER_T
+    mw, mh = int(fw / zoom), int(fh / zoom)
+    if x1 - x0 <= mw and y1 - y0 <= mh:
+        return area
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    w, h = min(x1 - x0, mw), min(y1 - y0, mh)
+    nx0, ny0 = max(0, min(p.W - w, cx - w // 2)), max(0, min(p.H - h, cy - h // 2))
+    out = (nx0, ny0, nx0 + w, ny0 + h)
+    notes.append(f"--scale {zoom:g}: the box is bigger than one picture at that scale; showing its middle "
+                 f"{_area_note(p, out)}")
+    return out
 
 
 def _marks_panel(p: Project, labels: np.ndarray, table: list) -> "view.Panel":
@@ -1410,20 +1472,25 @@ def cmd_pick(ctx: Ctx, args: List[str]) -> Report:
     p = ctx.project
     rep = Report()
     canvas = p.composite_u8("score")
-    w = str(a["where"])
-    if coords.looks_like_point(w):
-        pt = coords.parse_point(w, ctx.notes, USAGE["pick"])
-        px = coords.point_to_px(pt, p.W, p.H)
-        where = f"at {coords.fmt_point(pt)}"
-        rc = manual.pick_colour(p.ref, px) if p.ref is not None else None
-        cc = manual.pick_colour(canvas, px)
+    w = str(a["where"]).strip()
+    if w.lower().startswith("pick@"):
+        w = w[5:]
+    nums = len(coords._numbers(w)) if not re.search(r"[a-zA-Z]{2,}", w) else 0
+    if nums in (2, 3, 4):           # x,y (a small disc) | x,y,r | x0,y0,x1,y1: the same robust median as pick@
+        kind, where_u, r = coords.parse_pick(w, ctx.notes, USAGE["pick"])
+        where = (f"at {coords.fmt_point(where_u)}" + (f" r {r:g}" if r else "") if kind == "point"
+                 else f"in box {coords.fmt_box(where_u)}") + " (median)"
+        rc = manual.pick_at(p.ref, w, None, USAGE["pick"]) if p.ref is not None else None
+        cc = manual.pick_at(canvas, w, None, USAGE["pick"])
     else:
         r = resolve_region(p, w, ctx.notes, "pixelcanvas pick hair")
         where = f"in {r.label} (median)"
-        rc = manual.pick_colour(p.ref, mask=r.mask) if p.ref is not None else None
-        cc = manual.pick_colour(canvas, mask=r.mask)
+        rc = manual.robust_pick(p.ref, mask=r.mask) if p.ref is not None else None
+        cc = manual.robust_pick(canvas, mask=r.mask)
+    over_mode = p.state.get("mode") == "over"
     if rc is not None:
-        rep.add(f"reference {where}: {coords.hex_colour(rc)} ({coords.colour_name(rc)})")
+        rep.add(f"{'original ' if over_mode else 'reference'} {where}: {coords.hex_colour(rc)} "
+                f"({coords.colour_name(rc)})" + ("   (pick@ reads this one)" if over_mode else ""))
     rep.add(f"canvas    {where}: {coords.hex_colour(cc)} ({coords.colour_name(cc)})")
     rep.next = f"use it:  --color {coords.hex_colour(rc or cc)}   or  {_finish_next(ctx)}"
     return rep
@@ -1542,10 +1609,12 @@ def _region_add(ctx: Ctx, args: List[str]) -> Report:
                                           "keep-holes": "flag"},
               alias={"mark": "marks", "polygon": "poly", "lasso": "poly", "rect": "box", "add": "plus",
                      "subtract": "minus", "weight": "focus", "tolerance": "tol"}, min_pos=1)
-    a = parse(args, sp)
     p = ctx.project
+    args = _list_option_words(args, p.region_names())
+    a = parse(args, sp)
     name = regions.clean_name(a["name"])
     H, W = p.H, p.W
+    over_mode = p.state.get("mode") == "over"     # over mode: boxes and polygons are exact unless asked
     ways = [k for k in ("box", "marks", "poly", "wand") if a.get(k)]
     if not ways and not a.get("plus"):
         raise UsageError(f"say how to make region {name}: --marks, --box, --poly or --wand",
@@ -1558,7 +1627,7 @@ def _region_add(ctx: Ctx, args: List[str]) -> Report:
     if a.get("box"):
         box = coords.parse_box(a["box"], ctx.notes, f"pixelcanvas region add {name} --box 200,50,700,450")
         bp = coords.box_to_px(box, W, H)
-        refine = (p.ref is not None) and not a.get("no-refine") and a.get("refine", True) is not False
+        refine = (p.ref is not None) and not a.get("no-refine") and a.get("refine") is not False and             (a.get("refine") is True or not over_mode)
         if refine:
             mask = regions.refine_box(p.ref, bp, ctx.notes)
             how = f"box {coords.fmt_box(box)} refined"
@@ -1578,23 +1647,33 @@ def _region_add(ctx: Ctx, args: List[str]) -> Report:
     elif a.get("poly"):
         pts = coords.parse_points(a["poly"], ctx.notes, 3, f'pixelcanvas region add {name} --poly "100,100 400,120 300,400"')
         pts_px = coords.points_to_px(pts, W, H)
-        snap = p.ref is not None and not a.get("no-snap")
+        snap = p.ref is not None and not a.get("no-snap") and a.get("snap") is not False and             (a.get("snap") is True or not over_mode)
         mask = regions.poly_region(p.ref, H, W, pts_px, snap=snap)
         how = f"polygon of {len(pts)} points" + (" snapped to edges" if snap else "")
     elif a.get("wand"):
-        img = p.ref if p.ref is not None else p.composite_u8("score")
         pt = coords.parse_point(a["wand"], ctx.notes, f"pixelcanvas region add {name} --wand 500,300 --tol 15")
-        tol = _num(a, "tol", 12.0, 1, 100, ctx.notes)
-        mask = regions.wand(img, coords.point_to_px(pt, W, H), tol)
+        if over_mode:       # the current picture; a tighter colour match that stops at strong edges and line art
+            img = p.composite_u8("score")
+            tol = _num(a, "tol", 10.0, 1, 100, ctx.notes)
+            mask = regions.wand(img, coords.point_to_px(pt, W, H), tol, barrier=regions.edge_barrier(img))
+        else:
+            img = p.ref if p.ref is not None else p.composite_u8("score")
+            tol = _num(a, "tol", 12.0, 1, 100, ctx.notes)
+            mask = regions.wand(img, coords.point_to_px(pt, W, H), tol)
         how = f"wand at {coords.fmt_point(pt)} tol {tol:g}"
         if p.ref is not None:
-            mask = regions.grow_into_lines(p.ref, mask)
+            mask = regions.grow_into_lines(img if over_mode else p.ref, mask)
         if not a.get("keep-holes"):
             from scipy import ndimage as _ndi
             filled = _ndi.binary_fill_holes(mask)
             if filled.sum() > mask.sum():
                 how += " (holes filled)"
             mask = filled
+        share = float(mask.mean())
+        ctx.notes.append(f"wand {how.split('wand ', 1)[1]}: {share * 100:.1f}% of the picture")
+        if share > 0.25:
+            ctx.notes.append(f"WARNING: the wand took {share:.0%} of the picture; if it leaked, undo and use a lower "
+                             "--tol, a --poly or --box, or --minus <region>")
     for key, op in (("plus", "|"), ("minus", "-")):
         if a.get(key):
             items = []
@@ -1611,6 +1690,26 @@ def _region_add(ctx: Ctx, args: List[str]) -> Report:
                 how += f" {key} {r.label}"
     focus = coords.parse_int(a["focus"], "focus", 1, 3, ctx.notes) if a.get("focus") else None
     return _store_region(ctx, name, mask, how.strip(), focus, ctx.cmdline)
+
+
+def _list_option_words(args: List[str], names) -> List[str]:
+    """``--minus a b c``: bare words after --minus / --plus that name existing regions join the list."""
+    out: List[str] = []
+    i = 0
+    known = set(names)
+    while i < len(args):
+        t = args[i]
+        out.append(t)
+        if t.lower().lstrip("-") in ("minus", "plus", "subtract", "add") and t.startswith("--") and i + 1 < len(args):
+            val = args[i + 1]
+            i += 2
+            while i < len(args) and not args[i].startswith("-") and args[i] in known:
+                val += "," + args[i]
+                i += 1
+            out.append(val)
+            continue
+        i += 1
+    return out
 
 
 def _region_rest(ctx: Ctx, args: List[str]) -> Report:
@@ -2724,6 +2823,10 @@ def _colour_arg(p: Project, a, default="pick"):
         if p.ref is None:
             raise UsageError("--color pick needs a reference; give a colour", "--color c04030")
         return "pick"
+    if str(c).strip().lower().startswith("pick@"):     # pick@x,y | pick@x,y,r | pick@x0,y0,x1,y1: robust median
+        if p.ref is None:
+            raise UsageError("pick@ takes colours from the reference, and this project has none", "--color c04030")
+        return manual.pick_at(p.ref, str(c).strip()[5:], None, "--color pick@420,310")
     try:
         return coords.parse_colour(c)
     except UsageError:
@@ -2756,7 +2859,8 @@ def cmd_stroke(ctx: Ctx, args: List[str]) -> Report:
         snap = False
     path = manual.smooth_path(px, closed=bool(a.get("closed")), snap_ref=p.ref if snap else None,
                               smoothing=_num(a, "smooth", 0.5, 0, 1, ctx.notes))
-    size = _num(a, "size", _default_size(p), 0.5, 300, ctx.notes, USAGE["stroke"])
+    over_mode = p.state.get("mode") == "over"       # over mode retouches a picture: hairlines down to 0.3 px
+    size = _num(a, "size", _default_size(p), 0.3 if over_mode else 0.5, 300, ctx.notes, USAGE["stroke"])
     col = _colour_arg(p, a, default="#202020")
     colour = manual.footprint_colour(p.ref, path, size) if col == "pick" else col
     brush = str(a.get("brush") or "pen").lower()
@@ -2781,7 +2885,7 @@ def cmd_stroke(ctx: Ctx, args: List[str]) -> Report:
 
 def cmd_fill(ctx: Ctx, args: List[str]) -> Report:
     sp = Spec(USAGE["fill"], ["point*"], {"color": "value", "tol": "value", "bounds": "value", "layer": "value",
-                                         "gap": "value", "opacity": "value"},
+                                         "gap": "value", "opacity": "value", "feather": "value"},
               alias={"colour": "color", "tolerance": "tol", "bound": "bounds"}, min_pos=1)
     a = parse(args, sp)
     p = ctx.project
@@ -2813,14 +2917,36 @@ def cmd_fill(ctx: Ctx, args: List[str]) -> Report:
             f"{coords.hex_colour(colour)} ({coords.colour_name(colour)})"
     return paint_step(ctx, label=label, layer=layer,
                       build=lambda: [manual.fill_for_mask(manual.engine(), mask, colour, opacity)],
-                      clip=mask, area_px=box, region=reg)
+                      clip=_soft_clip(p, a, mask, 0.0, ctx), area_px=box, region=reg)
+
+
+def _soft_clip(p, a: dict, mask: np.ndarray, default: float, ctx: Ctx) -> np.ndarray:
+    """The clip mask of a region op: hard, or fading to 0 over --feather px towards the region edge."""
+    f = _num(a, "feather", default, 0, 60, ctx.notes)
+    if f <= 0.5:
+        return mask
+    from .over_ops import feather_alpha
+    return feather_alpha(np.asarray(mask, bool), f)
+
+
+_NO_WORDS = ("none", "no", "false", "off", "0")
+_YES_WORDS = ("yes", "true", "on", "1")
 
 
 def cmd_shape(ctx: Ctx, args: List[str]) -> Report:
+    # --fill is a flag; "--fill none|no|false" (outline only) and "--fill yes" are read as words, not coordinates
+    args = list(args)
+    for i in range(len(args) - 1):
+        if args[i].lower() == "--fill" and args[i + 1].lower() in _NO_WORDS + _YES_WORDS:
+            args[i:i + 2] = ["--fill=" + ("false" if args[i + 1].lower() in _NO_WORDS else "true"), ""]
+    args = [t for t in args if t != ""]
     sp = Spec(USAGE["shape"], ["kind", "coords*"], {"color": "value", "outline": "value", "fill": "flag",
-                                                   "layer": "value", "opacity": "value", "brush": "value"},
-              alias={"colour": "color"}, min_pos=2)
+                                                   "no-fill": "flag", "layer": "value", "opacity": "value",
+                                                   "brush": "value"},
+              alias={"colour": "color", "nofill": "no-fill"}, min_pos=2)
     a = parse(args, sp)
+    if a.get("no-fill"):
+        a["fill"] = False
     p = ctx.project
     kind = str(a["kind"]).lower()
     kind = {"circle": "ellipse", "oval": "ellipse", "rectangle": "rect", "box": "rect", "polygon": "poly"}.get(kind, kind)
@@ -2841,7 +2967,9 @@ def cmd_shape(ctx: Ctx, args: List[str]) -> Report:
                                    f'pixelcanvas shape {kind} "100,100 300,120 200,300"')
         pts = coords.points_to_px(upts, p.W, p.H)
     outline = _num(a, "outline", 0.0, 0, 200, ctx.notes) if a.get("outline") else 0.0
-    do_fill = bool(a.get("fill")) or (not outline and kind != "line")
+    if a.get("fill") is False and not outline:     # --fill none with no --outline: an outline of the default size
+        outline = _default_size(p)
+    do_fill = a.get("fill") is True or (a.get("fill") is None and not outline and kind != "line")
     if kind == "line" and not outline:
         outline = _default_size(p)
     from .regions import polygon_mask
@@ -2874,7 +3002,7 @@ def cmd_shape(ctx: Ctx, args: List[str]) -> Report:
 
 def cmd_gradient(ctx: Ctx, args: List[str]) -> Report:
     sp = Spec(USAGE["gradient"], ["region*"], {"from": "value", "to": "value", "colors": "value", "layer": "value",
-                                              "opacity": "value"},
+                                              "opacity": "value", "feather": "value"},
               alias={"colours": "colors", "color": "colors", "start": "from", "end": "to"})
     a = parse(args, sp)
     p = ctx.project
@@ -2898,7 +3026,9 @@ def cmd_gradient(ctx: Ctx, args: List[str]) -> Report:
     return paint_step(ctx, label=f"gradient {region.label} {coords.hex_colour(c1)} -> {coords.hex_colour(c2)}",
                       layer=layer, build=lambda: [manual.fill_for_mask(manual.engine(), region.mask, c1, opacity,
                                                                        color2=c2, p0=fp, p1=tp)],
-                      clip=region.mask, area_px=region.box_px, region=region)
+                      clip=_soft_clip(p, a, region.mask, 3.0 if p.state.get("mode") == "over" and
+                                      region.name != "all" else 0.0, ctx),
+                      area_px=region.box_px, region=region)
 
 
 def cmd_erase(ctx: Ctx, args: List[str]) -> Report:
@@ -2948,9 +3078,12 @@ def _blend_params(st: dict) -> Optional[dict]:
 
 
 def cmd_smooth(ctx: Ctx, args: List[str]) -> Report:
-    a = parse(args, Spec(USAGE["smooth"], ["region*"], {"amount": "value", "layer": "value"}))
+    a = parse(args, Spec(USAGE["smooth"], ["region*"], {"amount": "value", "layer": "value", "feather": "value"}))
     p = ctx.project
     region = resolve_region(p, a.get("region"), ctx.notes, USAGE["smooth"])
+    if p.state.get("mode") == "over" and not a.get("layer"):
+        from . import over
+        return over.smooth(ctx, a, region)
     try:
         from .stage_shade import blend_ops
     except Exception:  # noqa: BLE001
@@ -3009,7 +3142,8 @@ def cmd_smooth(ctx: Ctx, args: List[str]) -> Report:
 
 def cmd_adjust(ctx: Ctx, args: List[str]) -> Report:
     a = parse(args, Spec(USAGE["adjust"], ["region*"], {"brightness": "value", "contrast": "value",
-                                                       "saturation": "value", "hue": "value", "layer": "value"},
+                                                       "saturation": "value", "hue": "value", "layer": "value",
+                                                       "feather": "value"},
                          alias={"lightness": "brightness", "sat": "saturation"}))
     p = ctx.project
     region = resolve_region(p, a.get("region"), ctx.notes, USAGE["adjust"])
@@ -3019,6 +3153,9 @@ def cmd_adjust(ctx: Ctx, args: List[str]) -> Report:
     if not any(vals.values()):
         raise UsageError("adjust needs at least one of --brightness --contrast --saturation (-1..1) --hue (degrees)",
                          USAGE["adjust"])
+    if p.state.get("mode") == "over" and not a.get("layer"):
+        from . import over
+        return over.adjust(ctx, a, region, vals)
     if p.layer(layer, create=False) is None:
         raise UsageError(f"layer {layer} is empty; name the layer to adjust", f"pixelcanvas adjust {region.name} --layer flat "
                          "--brightness 0.1")
