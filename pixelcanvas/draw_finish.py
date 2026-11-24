@@ -653,8 +653,10 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         # radial speed lines in the frame's outer band, pointing at the figure
         R = float(np.hypot(W, H)) / 2.0
         n_l = 0
-        for ang in np.sort(rng.uniform(0, 2 * np.pi, 30)):
+        for ang in np.sort(rng.uniform(0, 2 * np.pi, 40)):
             u = np.array([np.cos(ang), np.sin(ang)])
+            if abs(u[1]) > 0.55:
+                continue                     # from the sides only: lines on the floor read as scratches
             # from the frame edge inward
             t_edge = min([t for t in ((W - c[0]) / u[0] if u[0] > 1e-6 else 1e9, -c[0] / u[0] if u[0] < -1e-6 else 1e9,
                                       (H - c[1]) / u[1] if u[1] > 1e-6 else 1e9, -c[1] / u[1] if u[1] < -1e-6 else 1e9)])

@@ -344,8 +344,9 @@ def sun_on_scene(kit, img: np.ndarray, depth: np.ndarray, rid: np.ndarray, regio
     vv = (vv + 0.5) * k
     sv = surf[::k, ::k]
     dv = depth[::k, ::k]
-    rays = cs.rays(uu[sv], vv[sv])
-    Pw = cs.C[None, :] + rays * dv[sv][:, None]
+    rays = cs.rays(uu[sv], vv[sv]).astype(np.float32)
+    Pw = (cs.C[None, :].astype(np.float32) + rays * dv[sv][:, None]).astype(np.float32)
+    del rays
     occl = kit_occluders(kit)
     shadow_pts = np.zeros(len(Pw), bool)
     if occl:
@@ -465,7 +466,7 @@ def wet_reflections(kit, rid: np.ndarray, regions: List[str], cs, S: float) -> n
 
 # ============================================================================================ figure shadows
 
-def figure_shadow_masks(p, mp: dict, subjects: Sequence[str]) -> Optional[dict]:
+def figure_shadow_masks(p, mp: dict, subjects: Sequence[str], ao: bool = True) -> Optional[dict]:
     """Each drawn figure's cast shadow on its place, at the label map's size: a mask where some figure stands
     between the surface and the key light (the sun or the plan light; the nearest lamp at night), and the gap (m)
     between the surface and the figure along the light (small = the contact, darkest and sharpest). Surfaces are
@@ -556,16 +557,18 @@ def figure_shadow_masks(p, mp: dict, subjects: Sequence[str]) -> Optional[dict]:
     tree = cKDTree(Po[:: max(1, len(Po) // 60000)])
     lo_, hi_ = Po.min(0) - 0.25, Po.max(0) + 0.25
     near_ = np.all((Pr >= lo_) & (Pr <= hi_), 1)
-    if near_.any():
+    if ao and near_.any():
         dd, _ = tree.query(Pr[near_], distance_upper_bound=0.09)
         idx_ = np.flatnonzero(near_)
         ok_ = np.isfinite(dd) & (dd < 0.09)
         ao_i = idx_[ok_]
         gd = dd[ok_].astype(np.float32)
-        g[ao_i] = np.where(hit[ao_i], np.minimum(g[ao_i], gd), gd)
+        cast_ = hit[ao_i].copy()
+        g[ao_i] = np.where(cast_, np.minimum(g[ao_i], gd), gd)
         hit[ao_i] = True
         wgt_r = np.asarray(wgt_r, np.float32).copy()
-        wgt_r[ao_i] = np.maximum(wgt_r[ao_i], 0.9 * np.exp(-dd[ok_] / 0.04))
+        aow = 0.95 * np.exp(-dd[ok_] / 0.03)
+        wgt_r[ao_i] = np.where(cast_, np.maximum(wgt_r[ao_i], aow), aow)
     if not hit.any():
         return None
     mask = np.zeros((Hl, Wl), bool)
@@ -611,13 +614,21 @@ def _nearest_lamp(p, Po: np.ndarray) -> Optional[np.ndarray]:
     top = float(Po[:, 1].max())
     c = Po.mean(0)
     best, bd = None, 1e9
-    for Lp in L3:
+    try:
+        from . import draw_pose as DP
+        cam = DP.camera_of(p)
+        q, zq = cam.project(L3)
+        seen = (zq > 0.3) & (q[:, 0] >= 0) & (q[:, 0] < cam.W) & (q[:, 1] >= 0) & (q[:, 1] < cam.H)
+    except Exception:  # noqa: BLE001
+        seen = np.ones(len(L3), bool)
+    for i, Lp in enumerate(L3):
         if Lp[1] < top + 0.3:
             continue
-        d = float(np.hypot(Lp[0] - c[0], Lp[2] - c[2]))
+        # a lamp the viewer sees counts as nearer: the shadow falls away from the light in the picture
+        d = float(np.hypot(Lp[0] - c[0], Lp[2] - c[2])) * (1.0 if seen[i] else 2.5)
         if d < bd:
             best, bd = Lp, d
-    if best is None or bd > 8.0:
+    if best is None or bd > 12.0:
         return None
     return best
 
@@ -636,9 +647,12 @@ def shadow_multiply(mask_big: np.ndarray, gap_big: np.ndarray, S: float, tone: T
     far = np.clip(gsm / 1.5, 0, 1)
     a = sharp * (1 - far) + soft * far
     # strength: full at the contact, about two thirds a couple of metres away
-    k = 0.68 + 0.32 * np.exp(-gsm / 0.35)
+    k = 0.86 + 0.14 * np.exp(-gsm / 0.35)
     if weight is not None:
-        k = k * cv2.GaussianBlur(weight.astype(np.float32), (0, 0), max(1.0, 0.002 * S))
+        sw = max(1.0, 0.002 * S)
+        wn = cv2.GaussianBlur((weight * m).astype(np.float32), (0, 0), sw)
+        wd = cv2.GaussianBlur(m, (0, 0), sw)
+        k = k * np.where(wd > 1e-3, wn / np.maximum(wd, 1e-3), 0.0)
     core = np.exp(-gsm / 0.12)
     tone_ = np.asarray(tone, np.float32)
     con = np.asarray(contact, np.float32)

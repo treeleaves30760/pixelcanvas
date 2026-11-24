@@ -2502,7 +2502,7 @@ def _ground_shadow_colour(rgb) -> Tuple[int, int, int]:
 
 # the cast shadow's multiply tones (shadow, contact) by the time of day: cool by day, violet at sunset, deep blue
 # under a lamp at night
-CAST_TONES = {"day": ((0.70, 0.71, 0.80), (0.46, 0.46, 0.56)), "sunset": ((0.64, 0.58, 0.76), (0.42, 0.38, 0.54)),
+CAST_TONES = {"day": ((0.58, 0.59, 0.72), (0.44, 0.44, 0.55)), "sunset": ((0.64, 0.58, 0.76), (0.42, 0.38, 0.54)),
               "night": ((0.50, 0.52, 0.64), (0.34, 0.35, 0.46))}
 
 
