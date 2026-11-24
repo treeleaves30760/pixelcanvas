@@ -109,6 +109,9 @@ Rules:
 - Every figure gets the prop its action needs (a swordsman a sword, a commuter an umbrella, a held-out hand a letter) and the request's
   expression word; one the viewer should meet gets `--look camera`; two that interact face each other.
 - Every `scene` line has `--time`, and the request's weather.
+- A thing the request puts next to a figure ("under a street lamp", "by a tree", "on a bench") is a `block` at the
+  figure's side: `block lamp lamppost --at 640,850`, `block seat bench --at 500,860`; the kit's own far lamps and
+  trees do not count. Keep `--frame` on the camera line: framing a block in costs the figures their size.
 - Keep to what the request asks for; add only what the picture needs to read.
 
 Answer, five lines: the brief path; the shot; each figure (action + preset); the scene; light and palette.

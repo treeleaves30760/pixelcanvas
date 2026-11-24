@@ -25,7 +25,8 @@ with one call, `until grep -q "NEXT:" <output file>; do sleep 5; done; tail -40 
 Open the `VIEW:` of `render` once: every figure stands in the scene at the brief's place and does roughly the
 brief's action. The critic checks the guide in detail.
 
-Two tries per fix (a pose, a prop, the framing): if it still reads wrong, keep the better one and name it in your
+A missing thing beside a figure is a block (`block lamp lamppost --at x,y`), not a shifted scene; keep the camera's
+`--frame`. Two tries per fix (a pose, a prop, the framing): if it still reads wrong, keep the better one and name it in your
 answer; the painter and the critic take it from there.
 
 Do not draw: `draw`, `flat`, `shade`, lines and colour belong to the painter.
