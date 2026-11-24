@@ -180,3 +180,13 @@ def test_paintout_next_to_another_object_takes_no_tint_from_it():
     out = (a * (1 - al[..., None]) + rgb * al[..., None])
     sky = out[40:60, 54:66]
     assert np.abs(sky - np.array([60, 120, 220])).max() < 12
+
+
+def test_a_batch_in_over_mode_reports_no_score_against_the_original(run, tmp_path):
+    img, _ = stripes()
+    save(img, tmp_path / "gen.png")
+    run("new", "pic", "--ref", "gen.png", "--mode", "over")
+    (tmp_path / "steps.txt").write_text("# a comment\nnudge 400,500,560,620 --by 0,-20\n"
+                                        "paintout \"440,520 560,520 560,610 440,610\"\n", encoding="utf-8")
+    out = run("do", "@steps.txt")
+    assert "worst spots" not in out and "nudge" in out and "paintout" in out

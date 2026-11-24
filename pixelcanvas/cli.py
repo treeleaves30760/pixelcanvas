@@ -3216,7 +3216,7 @@ def cmd_do(ctx: Ctx, args: List[str]) -> Report:
         cmp = _comparison(p, p.composite_u8("score"))
         emph = KEY_METRIC.get(p.state["stage"])
         spots = []
-        if cmp and p.state["stage"] not in ("plan", "sketch"):
+        if cmp and p.state["stage"] not in ("plan", "sketch") and p.state.get("mode") != "over":
             m = regions.box_mask(p.H, p.W, area) if touched else None
             spots = _focus_spots(cmp.worst(m, n=5, emphasis=emph), emph)[:3]
             rep.lines.extend(_spots_lines(spots, emphasis=emph))
