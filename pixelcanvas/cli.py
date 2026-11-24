@@ -3279,6 +3279,18 @@ def _install_change() -> None:
 _install_change()
 
 
+def _install_deai() -> None:
+    """Rendering-style retouching of a finished picture (cli_deai): cel, simplify, reink, grade, matte, deai."""
+    try:
+        from . import cli_deai as _cx
+        _cx.install(COMMANDS)
+    except Exception as _e:  # noqa: BLE001
+        sys.stderr.write(f"pixelcanvas: the retouch commands failed to load ({type(_e).__name__}: {_e})\n")
+
+
+_install_deai()
+
+
 def _log_seconds(ctx, seconds: float, code: int) -> None:
     """Seconds per command, kept beside the project (outside the undo history), for the session record."""
     p = getattr(ctx, "_project", None)
