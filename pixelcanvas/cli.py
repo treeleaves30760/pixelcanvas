@@ -3466,6 +3466,18 @@ def _install_deai() -> None:
 _install_deai()
 
 
+def _install_strokes() -> None:
+    """Stroke decomposition of an over-mode picture (cli_strokes): decompose, focus, show."""
+    try:
+        from . import cli_strokes as _cs
+        _cs.install(COMMANDS)
+    except Exception as _e:  # noqa: BLE001
+        sys.stderr.write(f"pixelcanvas: the stroke commands failed to load ({type(_e).__name__}: {_e})\n")
+
+
+_install_strokes()
+
+
 def _install_overpaint() -> None:
     """Over-mode repaint commands (cli_overpaint): flatten, unshadow, castshadow, hairmass, folds, hand2d, finger."""
     try:

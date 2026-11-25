@@ -24,7 +24,7 @@ Repair commands (pure operations in ``over_ops``):
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
@@ -120,20 +120,33 @@ def picture(p) -> np.ndarray:
 
 
 def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: List[str] = (),
-              feather: Optional[float] = DEFAULT_FEATHER, area_px=None):
+              feather: Optional[float] = DEFAULT_FEATHER, area_px=None, snapshot: Tuple[str, ...] = (),
+              on_write: Optional[Callable[[np.ndarray, np.ndarray], None]] = None, pin: bool = True):
     """One undoable over-mode step: ``compute(picture float 0..1) -> new picture`` (only inside ``region``; the edge
     of a region that is not the whole picture is feathered over ``feather`` px). The result goes to the edit layer as
-    every pixel that differs from the original; the drawing layers above it are merged into it."""
+    every pixel that differs from the original; the drawing layers above it are merged into it.
+
+    ``snapshot``: more project files the step changes (undo restores them); ``on_write(out, changed)`` runs inside the
+    step before the layer is written. With a stroke decomposition (``cli_strokes``) and ``pin`` the changed pixels
+    are pinned, so a later re-render keeps them."""
     from .cli import paint_step
     p = ctx.project
     pic = picture(p)
     out = np.clip(np.asarray(compute(pic), np.float32), 0, 1)
     mask = None if region is None or region.name == "all" else region.mask
+    w = None
     if mask is not None:
         if feather is None:
             feather = auto_feather(mask)
         w = soft_mask(mask, feather) if feather > 0.5 else mask.astype(np.float32)
         out = pic + (out - pic) * w[..., None]
+    pin_fn = None
+    if pin:
+        from . import cli_strokes
+        if cli_strokes.has_decomp(p):
+            snapshot = tuple(snapshot) + (cli_strokes.PINS,)
+            pw = (np.abs(out - pic).max(-1) > 1e-6).astype(np.float32) if w is None else w
+            pin_fn = (lambda: cli_strokes.pin_after_bake(p, out, pw))
     paper = p.layer("paper")[..., :3]
     clear = merged_layers(p)
     changed = np.abs(out - pic).max(-1) > 0.5 / 255
@@ -144,6 +157,10 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
     reg = Region(reg.name, reg.mask, box, reg.label, reg.named)
 
     def pixel_fn(arr):
+        if pin_fn is not None:
+            pin_fn()
+        if on_write is not None:
+            on_write(out, changed)
         for n in clear:
             p._write_layer_file(n, None)
         new = np.zeros((p.H, p.W, 4), np.float32)
@@ -157,7 +174,7 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
                      "(one picture, the original stays on paper)")
     return paint_step(ctx, label=label, layer=EDIT_LAYER, build=lambda: [], clip=None, area_px=box, region=reg,
                       pixel_fn=pixel_fn, key_metric=None, extra_lines=lines,
-                      extra_files=tuple(f"layers/{n}.png" for n in clear))
+                      extra_files=tuple(f"layers/{n}.png" for n in clear) + tuple(snapshot))
 
 
 # ---------------------------------------------------------------------------------------------- arguments
