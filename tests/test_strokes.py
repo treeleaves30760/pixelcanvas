@@ -92,3 +92,87 @@ def test_line_width_mul_keeps_edges_sharp():
     assert abs(col_f.sum() / 2 - col_h.sum()) <= 1
     # edge transition: pixels that are neither ~0 nor ~1
     assert ((col_h > 0.05) & (col_h < 0.95)).sum() <= 2
+
+
+# ------------------------------------------------------------------------------------------------ focus map
+from pixelcanvas.strokes import level_weights, render  # noqa: E402
+from pixelcanvas.strokes_fit import decompose  # noqa: E402
+from tests.test_strokes_fit import BOX, H as FH, W as FW, _synthetic  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def fsynth():
+    img = _synthetic()
+    d, _ = decompose(img, seed=0)
+    return img, d
+
+
+def _lap(a):
+    import cv2
+    return float(np.abs(cv2.Laplacian(a.astype(np.float32), cv2.CV_32F)).mean())
+
+
+def test_level_weights_rule():
+    f = np.array([[0.0, 0.5, 1.0]], np.float32)
+    w = level_weights(f, 5, keep=1)
+    assert w.shape == (5, 1, 3)
+    assert np.all(w[0] == 1)
+    assert np.all(w[:, 0, 2] == 1)
+    assert np.all(w[1:, 0, 0] == 0)
+    assert w[4, 0, 1] == 0 and w[1, 0, 1] == 1
+
+
+def test_focus_one_is_original(fsynth):
+    img, d = fsynth
+    ref = reconstruct(d) / 255.0
+    assert np.abs(render(d, None) - ref).max() <= 1 / 255 + 1e-6
+    assert np.abs(render(d, np.ones((FH, FW), np.float32)) - ref).max() <= 1 / 255 + 1e-6
+
+
+def test_focus_zero_opaque_no_nan(fsynth):
+    _, d = fsynth
+    out = render(d, np.zeros((FH, FW), np.float32))
+    assert out.shape == (FH, FW, 3) and np.isfinite(out).all()
+    assert out.min() >= 0 and out.max() <= 1
+
+
+def test_focus_border_region(fsynth):
+    _, d = fsynth
+    f = np.full((FH, FW), 0.3, np.float32)
+    f[:40, :50] = 1.0
+    out = render(d, f)
+    assert np.isfinite(out).all()
+
+
+def test_defocus_lowers_highfreq(fsynth):
+    img, d = fsynth
+    sl = (slice(95, 118), slice(5, 60))
+    orig = _lap(img[sl].astype(np.float32) / 255)
+    z = _lap(render(d, np.zeros((FH, FW), np.float32))[sl])
+    o = _lap(render(d, np.ones((FH, FW), np.float32))[sl])
+    assert z < 0.3 * orig
+    assert abs(o - orig) <= 0.01 * orig
+
+
+def test_defocus_not_blur(fsynth):
+    _, d = fsynth
+    out = render(d, np.zeros((FH, FW), np.float32))
+    row = out[65, BOX[0] - 12:BOX[0] + 14].mean(axis=1)    # across the left edge of the block
+    step = np.abs(np.diff(row))
+    # the edge (outline + block) is concentrated in <= 3 px: those carry most of the total variation
+    top3 = np.sort(step)[-3:].sum()
+    assert top3 >= 0.8 * step.sum()
+
+
+def test_pins_override(fsynth):
+    _, d = fsynth
+    rgb = np.zeros((FH, FW, 3), np.float32)
+    rgb[...] = [0.1, 0.9, 0.2]
+    a = np.zeros((FH, FW), np.float32)
+    a[10:20, 10:20] = 1.0
+    a[30:40, 10:20] = 0.5
+    base = render(d, None)
+    out = render(d, None, pins=(rgb, a))
+    assert np.allclose(out[10:20, 10:20], rgb[10:20, 10:20], atol=1e-6)
+    assert np.allclose(out[30:40, 10:20], 0.5 * base[30:40, 10:20] + 0.5 * rgb[30:40, 10:20], atol=1e-6)
+    assert np.allclose(out[60:70, 100:110], base[60:70, 100:110], atol=1e-6)

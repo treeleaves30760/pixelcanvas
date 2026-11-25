@@ -270,6 +270,40 @@ def reconstruct(d: Decomp) -> np.ndarray:
     return np.round(np.clip(full, 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
+# ------------------------------------------------------------------------------------------------ focus
+def level_weights(focus: np.ndarray, n_levels: int, keep: int = 1) -> np.ndarray:
+    """Per-level weights [L,H,W] from a focus map: levels < keep always 1; level k >= keep fades in over 0.25 of
+    focus above t_k = (k - keep) / (n_levels - keep). Focus 1 keeps every level, focus 0 only the first ``keep``."""
+    focus = np.asarray(focus, np.float32)
+    out = np.ones((n_levels,) + focus.shape, np.float32)
+    span = max(n_levels - keep, 1)
+    for k in range(keep, n_levels):
+        out[k] = np.clip((focus - (k - keep) / span) / 0.25, 0.0, 1.0)
+    return out
+
+
+def render(d: Decomp, focus: Optional[np.ndarray] = None, pins=None, keep: int = 1) -> np.ndarray:
+    """Picture float32 [H,W,3] in 0..1. ``focus`` [H,W] (None = 1 everywhere, equal to ``reconstruct``): away from
+    focus fine strokes drop, the residual fades and lines thin (still crisp). ``pins`` = (rgb [H,W,3], a [H,W])
+    are composited over the result."""
+    W, H = d.W, d.H
+    if focus is None:
+        base = render_strokes(d.strokes, W, H)
+        lrgb, la = render_lines(d.lines, W, H)
+        res_w = 1.0
+    else:
+        f = np.clip(np.asarray(focus, np.float32), 0.0, 1.0)
+        base = render_strokes(d.strokes, W, H, level_w=level_weights(f, d.n_levels, keep))
+        lrgb, la = render_lines(d.lines, W, H, width_mul=0.6 + 0.4 * f, alpha_mul=0.5 + 0.5 * f)
+        res_w = (f ** 1.5)[..., None]
+    out = np.clip(compose(base, lrgb, la) + d.residual.astype(np.float32) * res_w, 0.0, 1.0)
+    if pins is not None:
+        prgb, pa = pins
+        pa = np.asarray(pa, np.float32)[..., None]
+        out = out * (1.0 - pa) + np.asarray(prgb, np.float32) * pa
+    return out.astype(np.float32)
+
+
 # ------------------------------------------------------------------------------------------------ disk
 def save(d: Decomp, folder) -> None:
     folder = Path(folder)
