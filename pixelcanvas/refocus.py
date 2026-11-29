@@ -29,7 +29,7 @@ from scipy import ndimage
 
 from . import strokes
 
-# the tuned defaults (experiment variant P: N + tone match + glints + subject only)
+# the tuned defaults (experiment variant P: N + tone match + glints + subject only + face core)
 DEFAULTS: Dict[str, object] = dict(
     face=1.0, hot=0.9, body=0.85, prop=0.85, bg_near=0.6, bg_far=0.5,
     L=0.25,                     # background falloff length, share of the short side
@@ -47,6 +47,8 @@ DEFAULTS: Dict[str, object] = dict(
     glints=True,                # small bright points of the original stamped back into the background
     lines_over=0.75,            # opacity of structure lines over the repainted background
     exact=0.95,                 # focus from which the original pixels are used
+    face_core=True,             # after the map's smoothing each face ellipse stays at ``face`` (small faces stay exact)
+    tone_edge=False,            # edge-aware tone match (guided filter, guide = the simplified picture)
     subject_only=True,          # only mask parts touching a face or prop box are the figure (passers-by = background)
     box_cut=True,               # hot / prop boxes lift only the object inside them
     cut_max=0.03,               # ... when the box is at most this share of the picture (a big box is mostly object)
@@ -205,7 +207,11 @@ def focus_map(person: np.ndarray, config: dict, params: Optional[dict] = None,
         if v.get("head_feather"):              # head zone: hard core, clear edge of fixed width
             e = ndimage.gaussian_filter((e > 0.5).astype(np.float32), v["head_feather"] * short)
         f = np.maximum(f, v["face"] * e)
-    return np.clip(ndimage.gaussian_filter(f, v["sigma"] * short), 0, 1)
+    f = ndimage.gaussian_filter(f, v["sigma"] * short)
+    if v.get("face_core"):                     # smoothing must not pull a small face below ``face``
+        for b in config.get("faces", []):
+            f = np.maximum(f, v["face"] * (ellipse_mask(b, W, H, 1.0) > 0.5))
+    return np.clip(f, 0, 1)
 
 
 # ------------------------------------------------------------------------------------------------ rendering
@@ -284,11 +290,30 @@ def blend_by_focus(img: np.ndarray, layers: Sequence[np.ndarray], f: np.ndarray,
     return out / np.maximum(wsum, 1e-6)
 
 
-def tone_match(out: np.ndarray, orig: np.ndarray, f: np.ndarray, tone: float) -> np.ndarray:
-    """Add the Gaussian-blurred (sigma = tone per mille of the short side) difference ``orig - out``, weighted by
-    clip((0.95 - f) / 0.15): colour and light come back, the simplified shapes stay."""
+def guided_filter(I: np.ndarray, p: np.ndarray, r: int, eps: float) -> np.ndarray:
+    """He et al. guided filter per channel: guide ``I`` [H,W,3], source ``p`` [H,W,3], box radius ``r``."""
     import cv2
-    diff = cv2.GaussianBlur(orig - out, (0, 0), tone * min(f.shape) / 1000)
+    box = lambda x: cv2.boxFilter(x, -1, (2 * r + 1, 2 * r + 1))  # noqa: E731
+    out = np.empty_like(p)
+    for c in range(3):
+        g, q = I[..., c], p[..., c]
+        mI, mp = box(g), box(q)
+        a = (box(g * q) - mI * mp) / (box(g * g) - mI * mI + eps)
+        b = mp - a * mI
+        out[..., c] = box(a) * g + box(b)
+    return out
+
+
+def tone_match(out: np.ndarray, orig: np.ndarray, f: np.ndarray, tone: float, edge: bool = False) -> np.ndarray:
+    """Add the Gaussian-blurred (sigma = tone per mille of the short side) difference ``orig - out``, weighted by
+    clip((0.95 - f) / 0.15): colour and light come back, the simplified shapes stay. ``edge``: smooth the difference
+    with a guided filter (guide = ``out``) instead, so the correction stops at shape edges."""
+    import cv2
+    if edge:
+        r = max(2, int(tone * min(f.shape) / 1000))
+        diff = guided_filter(out.astype(np.float32), (orig - out).astype(np.float32), r, 1e-3)
+    else:
+        diff = cv2.GaussianBlur(orig - out, (0, 0), tone * min(f.shape) / 1000)
     return np.clip(out + diff * np.clip((0.95 - f) / 0.15, 0, 1)[..., None], 0, 1)
 
 
@@ -356,7 +381,7 @@ def render(d: strokes.Decomp, orig: np.ndarray, f: np.ndarray, params: Optional[
     img = render_strokes_focus(d, f, v, ln)
     img = blend_by_focus(img, l0_layers(src, v["l0_lambdas"], v["crisp"]), f, v["l0_at"])
     if v["tone"]:
-        img = tone_match(img, src, f, v["tone"])
+        img = tone_match(img, src, f, v["tone"], bool(v.get("tone_edge")))
     if v["glints"]:
         gm = glint_mask(src, f)[..., None]
         img = img * (1 - gm) + src * gm
@@ -404,7 +429,7 @@ def check_config(cfg) -> List[str]:
         for k, val in pr.items():
             if k not in DEFAULTS:
                 out.append(f"params: unknown {k!r} (known: {', '.join(TUNABLE)}, gates, l0_lambdas, l0_at, tone, "
-                           "glints, subject_only, box_cut, cut_max)")
+                           "tone_edge, glints, subject_only, face_core, box_cut, cut_max)")
         v = merged_params(pr)
         if isinstance(v["bg_far"], (int, float)) and isinstance(v["bg_near"], (int, float))                 and v["bg_far"] > v["bg_near"]:
             out.append("params: bg_far must be <= bg_near")

@@ -41,7 +41,7 @@ OPTS = {
     "decompose": {"levels": "value", "seed": "value"},
     "focus": {"level": "value", "feather": "value"},
     "show": {},
-    "refocus": {"mask": "value", "figure": "value", "cut": "value", "show": "flag"},
+    "refocus": {"mask": "value", "figure": "value", "cut": "value", "tone": "value", "show": "flag"},
 }
 
 NOTES = {
@@ -56,12 +56,14 @@ NOTES = {
               "through every focus change"],
     "show": ["show strokes | level <k> (levels 0..k) | residual (x4 around grey) | lines | focus (white = 1) | "
              "pins [area]: a picture of one part of the decomposition; changes nothing"],
-    "refocus": ["refocus <config.json> [--mask person.png | --figure x0,y0,x1,y1] [--cut on|off] [--show]: a detail "
-                "hierarchy from a config {faces, hot, props, quiet, params} of 0-1000 boxes and a person mask: the "
+    "refocus": ["refocus <config.json> [--mask person.png | --figure x0,y0,x1,y1] [--cut on|off] [--tone 0..50] "
+                "[--show]: a detail hierarchy from a config {faces, hot, props, quiet, params} of 0-1000 boxes and a person mask: the "
                 "face core keeps the original pixels, the figure keeps its strokes, the background is repainted as "
                 "fewer, flatter shapes with its structure lines kept",
                 "the mask is stored in the project (later runs reuse it); --figure cuts the figure out of its box "
                 "instead; hot and prop boxes lift only the object inside them (--cut off: the whole box)",
+                "--tone N (default 12, 0 = off): the background's colour, light and glow matched back to the "
+                "original at a blur of N per mille; off keeps the repainted shapes' own colours",
                 "--show: the focus map tinted blue over the picture (blue = low detail) with the config's boxes; "
                 "changes nothing. focus <box> --level ... after refocus edits the same map; focus clear ends it"],
 }
@@ -487,6 +489,10 @@ def cmd_refocus(ctx, args: List[str]):
     v = refocus.merged_params(cfg.get("params"))
     if a.get("cut") is not None:
         v["box_cut"] = str(a["cut"]).strip().lower() not in ("0", "off", "false", "no", "none")
+    if a.get("tone") is not None:
+        t = str(a["tone"]).strip().lower()
+        v["tone"] = 0.0 if t in ("off", "no", "none", "false") else coords.parse_float(t, "tone", 0, 50, ctx.notes,
+                                                                                         usage)
     src_u8 = load_source(p, d)
     person, how, store = _person_mask(ctx, p, a, src_u8, usage)
     src = refocus.fit_source(src_u8, d.W, d.H)
@@ -495,7 +501,7 @@ def cmd_refocus(ctx, args: List[str]):
     n_boxes = {k: len(cfg.get(k, []) or []) for k in refocus.BOX_KEYS}
     head = (f"refocus {a['config']}: {n_boxes['faces']} face, {n_boxes['hot']} hot, {n_boxes['props']} prop, "
             f"{n_boxes['quiet']} quiet boxes; {how}; body {v['body']:g}, bg_near {v['bg_near']:g}, "
-            f"bg_far {v['bg_far']:g}, hot {v['hot']:g}, prop {v['prop']:g}")
+            f"bg_far {v['bg_far']:g}, hot {v['hot']:g}, prop {v['prop']:g}, tone {v['tone']:g}")
     info = _focus_lines(f) + _cut_lines(log)
     if a.get("show"):
         rep = C.Report()

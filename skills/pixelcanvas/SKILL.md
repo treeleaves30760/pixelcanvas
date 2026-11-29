@@ -252,6 +252,8 @@ the character does), a supporting zone, then rest; the figure never looks pasted
 `bg_near` / `bg_far` or lower `body`); text and key props stay readable. Ranges: `body` 0.8-0.95, `prop` 0.8-0.9,
 `hot` 0.85-1, `bg_near` 0.5-0.75, `bg_far` 0.4-0.7 (at most `bg_near`). 0.6 keeps most background shapes, 0.5 merges
 small ones, 0.42 keeps big silhouettes; a readable mid-ground landmark wants `bg_near` 0.68-0.72.
+`--tone 0` keeps the repainted background in its own flat colours; `--tone 12` (the default) matches its colour,
+light and glow back to the original.
 After a refocus, `pixelcanvas focus <box> --level 1` raises one spot on the same map; `focus clear` returns to the
 picture as it was decomposed.
 

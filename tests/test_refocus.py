@@ -109,6 +109,8 @@ def test_refocus_command(run, pic, tmp_path):  # noqa: F811
     assert np.abs(after - before).max() > 10                       # the background changed
     out = run("refocus", "--show")
     assert "refocus config" in out
+    out = run("refocus", "config.json", "--tone", "0", "--show")
+    assert "tone 0" in out
     run("refocus", "config.json")                                  # the stored mask
     run("focus", "0,0,300,300", "--level", "1")                    # edits the refocus map
     assert (root / "refocus.json").exists()
@@ -145,3 +147,26 @@ def test_box_cut_skips_big_boxes():
     refocus.focus_map(person, {"props": [[90, 90, 250, 250], [400, 0, 1000, 600]]}, {}, img.astype(np.float32) / 255,
                       log=log)
     assert log[0][2] and not log[1][2]          # the small box is cut to its disc, the big one stays whole
+
+
+def test_face_core_keeps_small_face_at_one():
+    person = _person()
+    cfg = {"faces": [[480, 320, 520, 360]]}                       # an 8 px face
+    soft = refocus.focus_map(person, cfg, {"box_cut": False, "face_core": False, "sigma": 0.03})
+    core = refocus.focus_map(person, cfg, {"box_cut": False, "sigma": 0.03})
+    assert soft[68, 100] < 0.99                                   # the map's smoothing pulls a small face down
+    assert core[68, 100] == 1.0 and np.all(core >= soft - 1e-6)
+
+
+def test_tone_match_gaussian_and_edge_aware():
+    rng = np.random.default_rng(1)
+    orig = rng.uniform(0, 1, (60, 80, 3)).astype(np.float32)
+    out = np.zeros_like(orig)
+    out[:, 40:] = 0.8                                            # a simplified picture with one shape edge
+    f = np.full((60, 80), 0.5, np.float32)
+    g = refocus.tone_match(out, orig, f, 12)
+    e = refocus.tone_match(out, orig, f, 12, edge=True)
+    assert abs(g.mean() - orig.mean()) < abs(out.mean() - orig.mean())   # the tone moves toward the original
+    assert np.abs(g - e).max() > 0.01
+    hi = np.full((60, 80), 1.0, np.float32)
+    assert np.abs(refocus.tone_match(out, orig, hi, 12) - out).max() == 0   # focus >= 0.95: untouched
