@@ -10,7 +10,7 @@ figure), or describe a picture in words.**
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-8A2BE2)
 
-[繁體中文](README-zh.md) · [ComfyUI nodes](integrations/comfyui_pixelcanvas/) · [CodefyUI nodes and agent skill](integrations/codefyui-pixelcanvas/)
+[繁體中文](README-zh.md) · [ComfyUI nodes](integrations/comfyui_pixelcanvas/) · [CodefyUI nodes and agent skill](integrations/codefyui-pixelcanvas/) · [Optional paid image source for CodefyUI](integrations/codefyui-pixelcanvas-openai/)
 
 **Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source photograph. Install **this checkout** in the host's Python environment to use the workflows; the published `0.8.0` does not include these adapters.
 
