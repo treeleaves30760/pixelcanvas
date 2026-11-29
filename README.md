@@ -81,6 +81,8 @@ To start from a recorded painting step instead of detecting lines in an image, r
 
 **If two features were traced as one line, split it before hiding or recoloring it.** `strokes pick ink.json --near 500,500 --radius 8 --json` lists nearby centerlines, nearest point and fraction of path length. Inspect the candidates: a crossing can have more than one answer. Pass the chosen ID and interior `at` fraction to `strokes split`; the first half keeps its ID and the second gets a new ID you choose. [Try cutting a cup contour away from a tabletop](examples/split-stroke/) without editing JSON by hand.
 
+**If reducing a large image loses fine lines, trace a window instead.** `strokes trace reference.png --window-px 1200,350,1392,434 --out label.json` uses integer source pixels (left/top inclusive, right/bottom exclusive). The output stays on the original canvas. Inspect it on its own before adding it with `strokes append base.json --detail label.json --prefix label_ --out merged.json`. Adding is not replacing: existing ink is preserved, and paper texture can look like extra lines. [Compare the actual board and close-ups](examples/detail-window/) or [read the synthetic benchmark and its limits](benchmarks/trace-window/).
+
 ## A redraw, command by command
 
 The trace-mode session the skill teaches, for an anime picture with dark outlines (style `cel`). One command per

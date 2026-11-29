@@ -10,7 +10,7 @@ description: >-
 
 # pixelcanvas
 
-**Choose the deliverable first.** If the user wants editable paths, a targeted line change, or to render an existing stroke JSON, read [portable-strokes.md](portable-strokes.md) beside this skill. Use `pixelcanvas strokes trace|list|pick|split|edit|render`: inspect IDs before editing and write a new file. If the target is only part of one stroke, `pick` near the intended cut, check the candidates and split the chosen path before editing its new ID. Don't retrace an existing JSON or start a painting project for this route. The JSON stores geometry in source pixels; CLI box and movement controls use 0–1000 per axis.
+**Choose the deliverable first.** If the user wants editable paths, a targeted line change, or to render an existing stroke JSON, read [portable-strokes.md](portable-strokes.md) beside this skill. Use `pixelcanvas strokes trace|list|pick|split|edit|render`: inspect IDs before editing and write a new file. If the target is only part of one stroke, `pick` near the intended cut, check the candidates and split the chosen path before editing its new ID. Don't retrace an existing JSON or start a painting project for this route. If you have the source image and only one known area lost fine lines, try `strokes trace --window-px` on that area. Preview before using `strokes append`: adding ink does not replace overlaps or distinguish paper texture from real marks. The JSON and `--window-px` use source pixels; CLI selection boxes and movement controls use 0–1000 per axis.
 
 For a **layered painting**, use the project workflow below. The picture lives in a folder `<name>.pixelcanvas`; drawing commands report what changed and write a picture of the result.
 

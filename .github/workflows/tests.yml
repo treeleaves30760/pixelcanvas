@@ -78,6 +78,9 @@ jobs:
           cd /tmp
           /tmp/v/bin/pixelcanvas help strokes pick
           /tmp/v/bin/pixelcanvas help strokes split
+          /tmp/v/bin/pixelcanvas help strokes append | grep -F -- '--detail PATCH.json'
+          /tmp/v/bin/pixelcanvas help strokes trace | grep -F -- '--window-px'
+          /tmp/v/bin/python -c 'from pixelcanvas.stroke_region import trace_region, append_paths'
           mkdir -p /tmp/pc-host/custom_nodes
           /tmp/v/bin/python -m pixelcanvas install-comfyui --to /tmp/pc-host/custom_nodes
           test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Trace and edit strokes.json'
