@@ -1,0 +1,125 @@
+"""Run in an isolated CodefyUI 3.5.0 backend *after* normal local pack installation."""
+
+import json
+
+import numpy as np
+import pytest
+import torch
+from app.core.node_registry import registry
+from app.core.runtime import initialize_runtime
+from pixelcanvas import stroke_flow as flow
+
+
+@pytest.fixture(scope="module", autouse=True)
+def installed_pack():
+    initialize_runtime()
+    for name in ("TraceStrokes", "InspectStrokes", "EditStrokes", "RenderStrokes"):
+        assert registry.get("pixelcanvas:" + name), "Install the local Pixelcanvas Strokes pack first"
+
+
+def execute(name, inputs, **params):
+    return registry.get("pixelcanvas:" + name)().execute(inputs, params)
+
+
+def document():
+    left = flow.StrokePath("left", [(8, 8), (8, 24)], [2, 4], (20, 30, 40))
+    right = flow.StrokePath("right", [(48, 8), (48, 24)], [3, 5], (90, 60, 30))
+    return flow.StrokeDocument(64, 32, [left, right])
+
+
+def test_reader_layouts_match_core_bytes_and_trace_does_not_mutate():
+    from cdui_plugins.pixelcanvas.image_tensor import to_rgb_u8
+
+    rgb = np.full((40, 64, 3), 255, dtype=np.uint8)
+    rgb[7:31, 9:14] = (17, 35, 70)
+    chw = torch.from_numpy(rgb.copy()).permute(2, 0, 1)
+    expected = flow.trace_paths(rgb, max_paths=30)
+    assert expected.paths
+    for image in (chw, chw.float().div(255).unsqueeze(0).requires_grad_()):
+        original = image.clone()
+        result = execute("TraceStrokes", {"image": image}, max_paths=30)["document"]
+        assert result == flow.dumps_paths(expected)
+        assert torch.equal(image, original)
+    near_half = torch.tensor([[[0.5 - 1e-10, 0.5]]], dtype=torch.float64)
+    assert to_rgb_u8(near_half).tolist() == [[[127] * 3, [128] * 3]]
+    gray = torch.tensor([[[0, 192]]], dtype=torch.uint8)
+    assert to_rgb_u8(gray).tolist() == [[[0, 0, 0], [192, 192, 192]]]
+    rgba = torch.tensor([[[80, 5]], [[20, 45]], [[0, 85]], [[0, 255]]], dtype=torch.uint8)
+    assert to_rgb_u8(rgba).tolist() == [[[255, 255, 255], [5, 45, 85]]]
+
+
+@pytest.mark.parametrize("image", [torch.zeros(2, 3, 8, 8), torch.zeros(16, 24, 3),
+                                   torch.zeros(3, 0, 1), torch.tensor([[[float("nan")]]]),
+                                   torch.full((3, 1, 1), -0.5), torch.ones(1, 4, 4, dtype=torch.long),
+                                   torch.ones(1).expand(3, 4096, 4096)])
+def test_invalid_images(image):
+    with pytest.raises(ValueError):
+        execute("TraceStrokes", {"image": image})
+
+
+def test_inspect_id_box_page_and_anchor():
+    inputs = {"document": flow.dumps_paths(document())}
+    report = json.loads(execute("InspectStrokes", inputs, selection="ids", ids="right,left", limit=1, offset=1)["report"])
+    assert (report["total"], report["selected"], report["width"], report["height"]) == (2, 2, 64, 32)
+    assert report["paths"] == [{"id": "right", "points": 2, "anchor_px": [48, 16], "hidden": False,
+                                "bounds_px": [48, 8, 48, 24], "color": "#5a3c1e", "width_range_px": [3, 5]}]
+    box = json.loads(execute("InspectStrokes", inputs, selection="box", box="8,16,48,30")["report"])
+    assert [p["id"] for p in box["paths"]] == ["left"]  # right boundary is excluded
+
+
+@pytest.mark.parametrize("params,changes", [({"operation": "recolor", "color": "#b0182a"}, {"color": "#b0182a"}),
+    ({"operation": "resize widths", "width_scale": 1.75}, {"width_scale": 1.75}),
+    ({"operation": "translate", "dx": -3, "dy": 2.5}, {"translate": (-3, 2.5)}),
+    ({"operation": "hide"}, {"hidden": True}), ({"operation": "show"}, {"hidden": False}),
+    ({"operation": "delete"}, {"delete": True})])
+def test_edit_only_selected_path_like_engine(params, changes):
+    source = document()
+    if params["operation"] == "show":
+        source = flow.edit_paths(source, ids=["right"], hidden=True)
+    inputs = {"document": flow.dumps_paths(source)}
+    edited = execute("EditStrokes", inputs, selection="ids", ids="right", **params)["document"]
+    assert edited == flow.dumps_paths(flow.edit_paths(source, ids=["right"], **changes))
+    assert flow.loads_paths(edited).paths[0] == source.paths[0]
+    assert inputs["document"] == flow.dumps_paths(source)
+
+
+def test_render_and_overlay_parity():
+    source = document()
+    text = flow.dumps_paths(source)
+    bg = np.full((32, 64, 3), (90, 30, 99), dtype=np.uint8)
+    for extra, paper in [({}, "#fff8ea"), ({"background": torch.from_numpy(bg.copy()).permute(2, 0, 1)}, bg)]:
+        image = execute("RenderStrokes", {"document": text, **extra}, paper="#fff8ea")["image"]
+        assert image.is_contiguous() and image.dtype == torch.float32 and tuple(image.shape) == (3, 32, 64)
+        pixels = image.permute(1, 2, 0).mul(255).round().byte().numpy()
+        np.testing.assert_array_equal(pixels, flow.render_paths(source, background=paper))
+    with pytest.raises(ValueError, match="size"):
+        execute("RenderStrokes", {"document": text, "background": torch.empty(3, 32, 32, device="meta")})
+    with pytest.raises(ValueError, match="[Pp]aper"):
+        execute("RenderStrokes", {"document": text}, paper=None)
+
+
+@pytest.mark.parametrize("params", [{"selection": "ids", "ids": "typo"}, {"selection": "ids", "ids": " "},
+                                    {"selection": "box", "box": "0,0,nan,5"}, {"selection": "bogus"},
+                                    {"operation": "recolor", "color": "not RGB"}, {"color": None}])
+def test_bad_edit_does_not_fall_back_to_all(params):
+    with pytest.raises(ValueError):
+        execute("EditStrokes", {"document": flow.dumps_paths(document())}, **params)
+
+
+@pytest.mark.parametrize("name", ["EditStrokes", "InspectStrokes", "RenderStrokes"])
+def test_document_ports_take_json_not_filenames(name):
+    with pytest.raises(ValueError):
+        execute(name, {"document": "drawing.json"})
+
+
+@pytest.mark.asyncio
+async def test_installed_gallery_graphs_load_and_validate():
+    from app.api.routes_examples import list_examples, load_example
+    from app.core.graph_engine import validate_graph
+
+    gallery = {entry["path"] for entry in await list_examples() if entry["source"] == "plugin:pixelcanvas"}
+    for slug in ("Ink-Edit", "Edit-Portable-JSON", "Generate-Scene", "Recolor-Region"):
+        path = "plugin:pixelcanvas/Pixelcanvas/" + slug
+        assert path in gallery
+        graph = await load_example(path)
+        assert validate_graph(graph["nodes"], graph["edges"]) == []

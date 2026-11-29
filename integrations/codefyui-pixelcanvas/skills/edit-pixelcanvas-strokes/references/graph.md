@@ -1,0 +1,12 @@
+# From an image to a repeatable edit
+
+| Use | Node | Keep |
+| --- | --- | --- |
+| Extract colored centerlines from an image | `pixelcanvas:TraceStrokes` | The original image and the unedited document |
+| Find candidate IDs | `pixelcanvas:InspectStrokes` | A short report for a region or selection |
+| Change only those paths | `pixelcanvas:EditStrokes` | The new document on a separate branch |
+| Draw the result | `pixelcanvas:RenderStrokes` | A rendered IMAGE for preview or output |
+
+The image ports use CodefyUI's RGB image tensor. The document ports use a JSON string: ordering, IDs, path coordinates, widths and colors travel with it. Pass it directly between nodes instead of copying arrays of points into chat. IDs identify paths in **that document**, not semantic objects across different traces. A stable workflow saves the document or fixes the source image and trace settings.
+
+Document geometry uses image pixels with x right, y down and origin at the top left. A selection box tests the point halfway along a path's length; it does not clip the path at the edge of the box. Moving a selected rim is not moving the cup in the underlying photo. Check the live node descriptions for the units of each control. The original PixelCanvas project CLI also has normalized 0–1000 coordinates; don't copy those numbers blindly into a pixel-valued port.

@@ -1,0 +1,79 @@
+# Pixelcanvas Strokes for CodefyUI
+
+Trace an image once, inspect its path IDs, and recolor or move just the strokes you choose. The intermediate drawing is a portable JSON string, not a filename or a reference to a running project. This **offline** pack also includes a procedural scene generator and a photo-region recolor tool. The six nodes run on CPU without model weights, network calls, credentials, or shell commands.
+
+## Install from a local checkout
+
+Use **CodefyUI 3.5.0** and the matching **Pixelcanvas source checkout**. The public Pixelcanvas 0.8.0 release does not contain the stroke, scene and photo APIs used here. Installing only the pack folder is not a substitute for installing the engine in the backend Python environment.
+
+From your existing **CodefyUI checkout root** on macOS/Linux, use the backend's own Python, not a global interpreter. Keep the same user-data directory as the host that will run the graph. With the host stopped:
+
+```sh
+export CDU="$PWD"                  # CodefyUI 3.5.0 checkout with backend/.venv
+export PX=/absolute/path/to/pixelcanvas
+export PACK="$PX/integrations/codefyui-pixelcanvas"
+uv pip install --python "$CDU/backend/.venv/bin/python" "$PX"
+"$CDU/backend/.venv/bin/python" -c 'from pixelcanvas.stroke_flow import trace_paths, edit_paths, render_paths'
+"$CDU/cdui" plugin install "$PX/integrations/codefyui-pixelcanvas"
+./cdui plugin info pixelcanvas
+```
+
+The installer reviews the local folder, scans its Python sources and records a local copy under the plugin ID `pixelcanvas`. No capability grants or `--trust-author` are needed. Start CodefyUI after installation.
+
+**Plugin Center alternative:** after installing the engine, start the host. Instead of the last two CLI commands, go to **Custom & Plugins → Plugin Center → Install from a source**, enter the absolute path to the **pack folder** (not the whole repository), then **Review → Install**.
+
+After an exact backend `uv sync` or a backend rebuild, repeat the local engine install and import check: the engine is not a host lockfile dependency. To refresh the pack copy, use `./cdui plugin install --force "$PACK"` and reload/restart. To remove it, use `./cdui plugin uninstall pixelcanvas`. The host does not remove the separately installed Python engine.
+
+## First run: edit a digit
+
+Choose **Templates → Template Gallery**, select **Re-ink the upper half of a digit**, then **Open in new tab**. Alternatively, import its [graph.json](examples/Pixelcanvas/Ink-Edit/graph.json). Run it on CPU. `ImageReader` reads `test_digit.png`, the 28×28 digit shipped in CodefyUI 3.5.0's `backend/data/images`, and resizes it to 128×128. The graph selects the paths anchored in the top half and changes them to red. `Print` lists their IDs, `Visualize` previews the drawing, and `ImageWriter` writes `output/pixelcanvas/ink-edit.png` under the host's data root. Change the writer's filename before rerunning to keep both versions.
+
+```text
+ImageReader.image → TraceStrokes.image
+                       ├ document → InspectStrokes.document → report → Print.value
+                       └ document → EditStrokes.document → document → RenderStrokes.document
+                                                                        ├ image → Visualize.data
+                                                                        └ image → ImageWriter.image
+```
+
+To edit just one stroke, run the example, copy an ID from **Upper-half path IDs** in the log, switch `EditStrokes.selection` to `ids`, and paste it into `ids`. Set `operation` to `resize widths` and `width_scale` to `2`. To keep the source pixels beneath the ink, also wire `ImageReader.image` to `RenderStrokes.background`. Trace IDs refer to this drawing: inspect again after changing the source or trace settings.
+
+### Other ready-to-import graphs
+
+| Goal | Example | What to change |
+| --- | --- | --- |
+| Generate an offline illustration from scratch | [Night Corridor: from scene to ink study](examples/Pixelcanvas/Generate-Scene/graph.json) | Switch `kit`, `time` or camera `framing`. Compare the scene and the ink preview. See [Generate Scene](docs/GenerateScene.md). |
+| Edit a portable drawing without the source image | [Edit one path from portable JSON](examples/Pixelcanvas/Edit-Portable-JSON/graph.json) | `TextInput.value` holds a two-path drawing. Edit translates `sun` while `ridge` stays put. Replace the value with JSON from a Pixelcanvas `strokes trace` command. |
+| Recolor an area of a photo rather than its lines | [Swap a mug's glaze](examples/Pixelcanvas/Recolor-Region/graph.json) | Upload the checkout's [mug.jpg](../../examples/stroke-flow/mug.jpg) using `ImageReader` and select it. The example changes the glaze to violet and previews the binary mask. For another picture, choose a new seed and tolerance. |
+
+Already using a **text-to-image** node? Connect its RGB `IMAGE` output to `pixelcanvas:TraceStrokes.image`, or read a previously saved result using `ImageReader` so repeated edits don't run generation again. None of these offline examples requires a provider.
+
+## Node reference
+
+Use the qualified IDs below in saved graphs. All `document` inputs and outputs are **STRING** ports carrying `pixelcanvas.stroke-paths` v1 JSON. IDs, paint order, geometry, per-vertex diameters, colors and hidden state survive transport through a graph. Do not wire an inspection report into a document port.
+
+| Node | Ports | Controls |
+| --- | --- | --- |
+| `pixelcanvas:TraceStrokes` | `image` IMAGE → `document` | `max_paths`: 1–4096 (default 1000). A blank image yields an empty drawing with the original dimensions. |
+| `pixelcanvas:InspectStrokes` | `document` → `report` STRING | `selection`, `offset`, `limit` (1–100). The JSON summary gives width, height, total/selected counts, and a page in paint order, including hidden paths. Each record includes `id`, `anchor_px` (x,y halfway along the line, rounded to 0.001 px), centerline `bounds_px`, `width_range_px`, point count, color and visibility. |
+| `pixelcanvas:EditStrokes` | `document` → new `document` | `selection` plus one `operation`: `recolor` (`color`), `resize widths` (`width_scale`), `translate` (`dx`,`dy`), `hide`, `show`, `delete`. Chain edits or branch the document to retain the original. |
+| `pixelcanvas:RenderStrokes` | `document`, optional `background` IMAGE → `image` IMAGE | `paper` (`#rrggbb`, white by default); a wired background takes its place and must match the document size. |
+| `pixelcanvas:GenerateScene` | no input → `image` IMAGE | Draw one of the scene kits with chosen lighting, perspective and dimensions. No reference, credentials, or prompt required. |
+| `pixelcanvas:RecolorRegion` | `image` IMAGE → `image`, `mask` IMAGE | Pick `seed_x`, `seed_y` in **0–1000**, target color, Lab `tolerance`, and `contiguous`. The mask is one channel, 1 where selected. |
+
+**Stroke selections** are `all`, `ids` (comma-separated IDs), or `box` (`x0,y0,x1,y1` in source **pixels**, x right/y down). A box selects whole paths by their current anchor, inclusive at the top/left, exclusive at the bottom/right. It does not clip strokes or select the underlying pixels. Translations and diameters also use pixels. These units differ from RecolorRegion's seed controls.
+
+**Images:** consume dense Torch `C,H,W` or `1,C,H,W`, with 1, 3 or 4 channels. Float inputs must be finite in `[0,1]`; `uint8` inputs use `[0,255]`. Grayscale is repeated, RGBA is composited onto white. Image dimensions are checked before copying to CPU: at most 4096 per side and 4,194,304 pixels. The stroke engine validates documents (8 MiB JSON limit) and bounds path count, points and render work. Rendered images are contiguous RGB float32 `3,H,W` in `[0,1]`. Multiple images in one batch are rejected rather than silently dropping all but the first.
+
+**Agent skill:** enabling the pack exposes [edit-pixelcanvas-strokes](skills/edit-pixelcanvas-strokes/SKILL.md) under `plugin:pixelcanvas` in CodefyUI's skill catalog. If Graph Copilot is installed, select `/edit-pixelcanvas-strokes` to guide inspection and selective edits. Manual graph execution does not require a Copilot or any LLM provider.
+
+## Isolated development verification
+
+Use a disposable checkout of CodefyUI 3.5.0 so that dependency installation and image outputs do not touch your working backend. From that checkout root, run `export CODEFYUI_USER_DATA_DIR="$(mktemp -d)"` and `(cd backend && uv sync --frozen --extra dev --python 3.11)`, then perform the local installation above in the same shell. Use an unused `CODEFYUI_PORT` when another server is running. To exercise the installed graph and tests without starting a server:
+
+```sh
+backend/.venv/bin/python -B backend/run_graph.py "$CODEFYUI_USER_DATA_DIR/plugins/pixelcanvas/examples/Pixelcanvas/Ink-Edit/graph.json"
+(cd backend && .venv/bin/python -B -m pytest -q -p no:cacheprovider "$PACK/tests")
+```
+
+The graph executes the host's `ImageReader`, qualified plugin nodes, `Print`, `Visualize` and `ImageWriter`. Tests load all four examples through the installed gallery and validate them, resolve the installed nodes from the real registry, compare document bytes and rendered pixels with `pixelcanvas.stroke_flow`, and check tensor layouts, selection errors, immutable edits and size guards. No host source patches, plugin links, or import-validator exceptions are required.
