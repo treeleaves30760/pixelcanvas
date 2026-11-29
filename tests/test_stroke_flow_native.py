@@ -138,17 +138,19 @@ def test_native_size_caps_before_conversion(step, monkeypatch):
         get(step)
 
 
-def test_symlinks_to_data_or_directories_are_rejected(step, tmp_path):
+@pytest.mark.parametrize('directory', [False, True])
+def test_symlinks_to_data_or_directories_are_rejected(step, tmp_path, directory):
     p, n = step
     archive = p.root / 'ops' / f'{n:04d}.json.gz'
-    linked = tmp_path / 'elsewhere.gz'
-    archive.rename(linked)
-    archive.symlink_to(linked)
-    with pytest.raises(ValueError):
-        get(step)
-    archive.unlink()
-    archive.parent.rmdir()
-    archive.parent.symlink_to(tmp_path, target_is_directory=True)
+    source = archive.parent if directory else archive
+    moved = tmp_path / 'outside'
+    link = tmp_path / 'pending-link'
+    try:
+        link.symlink_to(moved, target_is_directory=directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f'symlink creation unavailable on this host: {exc}')
+    source.rename(moved)
+    link.rename(source)
     with pytest.raises(ValueError):
         get(step)
 
@@ -178,6 +180,19 @@ def test_stale_archive_after_aborting_paint_is_not_reused(step):
     p.journal(dict(step=n, ops='../../unrelated.gz', n_ops=1))
     with pytest.raises(ValueError, match='no matching committed'):
         native.from_step(p.root, n, geometry_only=True)
+
+
+def test_work_scale_twenty_returns_delivered_geometry(tmp_path):
+    p = Project.create(tmp_path / 'miniature', size=(32, 32))
+    p.set_work_scale(20)
+    step = p.begin_step([])
+    op = Stroke([[10., 50.], [590., 610.]], 40., (10, 20, 30))
+    archive = p.save_ops(step, dict(ops=ops_to_jsonable([op])))
+    p.end_step(step, dict(cmd='test stroke', ops=archive, n_ops=1))
+    d, report = get((p, step))
+    assert (d.width, d.height, report['work_scale']) == (32, 32, 20)
+    assert d.paths[0].points == ((.5, 2.5), (29.5, 30.5))
+    assert d.paths[0].widths == (2., 2.)
 
 
 def test_flat_arrays_and_implicit_delivered_size(step):

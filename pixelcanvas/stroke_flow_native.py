@@ -120,9 +120,12 @@ def _journal_ops(root, step):
 def _canvas(root, step):
     state = _json(_read(root, ('history', str(step), 'before', 'state.json'), MAX_METADATA))
     schema._int(state.get('version'), 1, 1, 'state version')
-    scale = schema._int(state.get('work_scale', 1), 1, 16, 'work_scale')
-    w = schema._int(state.get('width'), 1, schema.MAX_SIDE * scale, 'working width')
-    h = schema._int(state.get('height'), 1, schema.MAX_SIDE * scale, 'working height')
+    # OpenCV's native canvas dimensions are signed ints. We do not allocate this
+    # working raster; only the delivered dimensions are subject to the portable pixel cap.
+    max_side = int(np.iinfo(np.int32).max)
+    w = schema._int(state.get('width'), 1, max_side, 'working width')
+    h = schema._int(state.get('height'), 1, max_side, 'working height')
+    scale = schema._int(state.get('work_scale', 1), 1, min(w, h), 'work_scale')
     deliver = state.get('deliver', [round(w / scale), round(h / scale)])
     dw, dh = schema._size(*schema._seq(deliver, 2, 2, 'deliver'))
     if w != dw * scale or h != dh * scale:
@@ -258,7 +261,8 @@ def from_step(project, step: int, *, geometry_only=False):
 
     Explicit geometry_only=True opts in to positive, opaque liner geometry rather than the
     original clipped/composited layer. IDs encode the native one-based op and packed-stroke
-    ordinal. Points and widths are divided by the work scale in the step's own before-state.
+    ordinal. Exported (x, y) coordinates and stroke diameters are in delivered pixels:
+    each native point and width is divided by the work scale in the step's own before-state.
     Invalid, missing or oversized step data raises ValueError. No project files are written.
     """
     if geometry_only is not True:

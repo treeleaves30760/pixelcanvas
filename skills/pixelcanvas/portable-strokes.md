@@ -32,7 +32,7 @@ pixelcanvas strokes from-step pic.pixelcanvas --step 7 --geometry-only --out ste
 pixelcanvas strokes list step7.json --limit 12 --preview step7-ids.png
 ```
 
-This reads the native Stroke/Streak paths of **only that step**. The report counts included and omitted operation types. The portable rendering uses liner strokes with one colour per path; it does not store the native brush, per-station pigment, clipping, other operations, or the project's full raster. Choose output and preview paths outside the source project, in a directory you control. Leave the project and output directories in place until export finishes; don't move them or retarget symlinks during the command. Reopen `step7.json` with the same `list`, `edit` and `render` commands as a trace.
+This reads the native Stroke/Streak paths of **only that step**. `from-step` divides both point coordinates and stroke diameters in working pixels by the step's `work_scale`, so the exported geometry is in delivered-canvas pixels. The report counts included and omitted operation types. The portable rendering uses liner strokes with one colour per path; it does not store the native brush, per-station pigment, clipping, other operations, or the project's full raster. Choose output and preview paths outside the source project, in a directory you control. Leave the project and output directories in place until export finishes; don't move them or retarget symlinks during the command. Reopen `step7.json` with the same `list`, `edit` and `render` commands as a trace.
 
 ## Selection and replay
 
