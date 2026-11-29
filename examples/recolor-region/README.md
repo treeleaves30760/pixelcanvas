@@ -7,7 +7,7 @@ Use the [512 px mug](../stroke-flow/mug.jpg). Place the seed on the orange body 
 ### In a node graph
 
 - **ComfyUI:** Load Image → **Recolor Photo Region · PixelCanvas**. Preview `image`; wire `mask` through **Convert Mask to Image** for a black-and-white preview. To run the [API example](comfy-api.json), load `mug.jpg` into the ComfyUI input directory and submit its JSON to `/prompt`.
-- **CodefyUI:** Open the [Recolor-Region gallery graph](../../integrations/codefyui-pixelcanvas/examples/Pixelcanvas/Recolor-Region/graph.json). Upload the sample as `mug.jpg` or choose your own photo in **ImageReader**. Run to see the edited RGB image and its one-channel mask. Both ports connect to Visualize or ImageWriter.
+- **CodefyUI:** Open the [Recolor-Region gallery graph](../../integrations/codefyui-pixelcanvas/examples/Pixelcanvas/Recolor-Region/graph.json). Upload the sample as `mug.jpg` or choose your own photo in **ImageReader**. Run the graph to see the 96×96 color thumbnail and the original selection mask. Only the color preview passes through **AdaptiveAvgPool2d**; ImageWriter saves the full-resolution edit at `pixelcanvas/region-after.png`.
 
 For another photo, start in a representative midtone and raise tolerance until the mask covers the shades you want. The wand compares **color** in smoothed Lab space to the local seed sample. With contiguous on, it takes the 8-connected patch and closes small pinholes. With it off, matching colors anywhere can be selected. Inspect the mask if the backdrop is close in color: the wand has no notion of a mug.
 

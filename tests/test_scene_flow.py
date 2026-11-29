@@ -39,17 +39,37 @@ def test_bad_scene_requests_never_build_geometry(params, monkeypatch):
         scene_flow.generate_scene(**params)
 
 
+PACK = Path(__file__).resolve().parents[1] / "integrations" / "codefyui-pixelcanvas"
+
+
+def _scene_gallery():
+    return json.loads((PACK / "examples/Pixelcanvas/Generate-Scene/graph.json").read_text(encoding="utf-8"))
+
+
+def test_thumbnails_are_preview_only():
+    graph = _scene_gallery()
+    nodes = {n['id']: n for n in graph['nodes']}
+    upstream = {(e['target'], e['targetHandle']): (e['source'], e['sourceHandle'])
+                for e in graph['edges'] if 'targetHandle' in e}
+    for source, thumb, view in [('scene', 'source_thumb', 'source_view'), ('render', 'ink_thumb', 'ink_view')]:
+        assert nodes[thumb]['type'] == 'AdaptiveAvgPool2d'
+        assert nodes[thumb]['data']['params'] == {'output_width': 96, 'output_height': 60}
+        assert upstream[thumb, 'tensor'] == (source, 'image')
+        assert upstream[view, 'data'] == (thumb, 'tensor')
+    assert upstream['trace', 'image'] == ('scene', 'image')
+    assert upstream['write', 'image'] == ('render', 'image')
+
+
 def test_codefy_gallery_scene_to_edited_pixels(monkeypatch):
     """Optional integration: exercise the shipped graph settings with real CodefyUI and real pack classes."""
     pytest.importorskip("app.core.node_base", reason="requires the CodefyUI backend")
     import torch
 
-    pack = Path(__file__).resolve().parents[1] / "integrations" / "codefyui-pixelcanvas"
-    monkeypatch.syspath_prepend(str(pack.parent))
-    node_path = pack.name + ".nodes."
+    monkeypatch.syspath_prepend(str(PACK.parent))
+    node_path = PACK.name + ".nodes."
     scene_cls = importlib.import_module(node_path + "generate_scene").GenerateScene
     strokes = importlib.import_module(node_path + "strokes")
-    graph = json.loads((pack / "examples/Pixelcanvas/Generate-Scene/graph.json").read_text(encoding="utf-8"))
+    graph = _scene_gallery()
     p = {node["id"]: node["data"]["params"] for node in graph["nodes"]}
     assert scene_cls.define_inputs() == []
     assert {d.name for d in scene_cls.define_params()} == set(p["scene"])

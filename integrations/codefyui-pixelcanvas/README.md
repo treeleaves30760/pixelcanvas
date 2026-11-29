@@ -46,6 +46,8 @@ To edit just one stroke, run the example, copy an ID from **Upper-half path IDs*
 | Edit a portable drawing without the source image | [Edit one path from portable JSON](examples/Pixelcanvas/Edit-Portable-JSON/graph.json) | `TextInput.value` holds a two-path drawing. Edit translates `sun` while `ridge` stays put. Replace the value with JSON from a Pixelcanvas `strokes trace` command. |
 | Recolor an area of a photo rather than its lines | [Swap a mug's glaze](examples/Pixelcanvas/Recolor-Region/graph.json) | Upload the checkout's [mug.jpg](../../examples/stroke-flow/mug.jpg) using `ImageReader` and select it. The example changes the glaze to violet and previews the binary mask. For another picture, choose a new seed and tolerance. |
 
+**Thumbnails vs. saved images:** `AdaptiveAvgPool2d` feeds `Visualize` 96×60 thumbnails of the corridor scene and ink, and a 96×96 thumbnail of the recolored mug. This keeps the Execution Log previews small without resizing the `ImageWriter` input. To inspect fine detail, open `output/pixelcanvas/night-corridor-ink.png` (288×180) or `output/pixelcanvas/region-after.png` (512×512) under the host data root. The mug's binary mask goes directly to its own `Visualize`.
+
 Already using a **text-to-image** node? Connect its RGB `IMAGE` output to `pixelcanvas:TraceStrokes.image`, or read a previously saved result using `ImageReader` so repeated edits don't run generation again. None of these offline examples requires a provider.
 
 ## Node reference
