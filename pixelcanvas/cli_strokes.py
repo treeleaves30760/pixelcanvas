@@ -242,8 +242,8 @@ def _publish_pair(json_tmp, png_tmp, dest, preview):
 
 
 @contextmanager
-def _outputs(*dests, rollback=False):
-    """Stage all encodings. Optionally restore the JSON if publishing a pair fails."""
+def _outputs(*dests):
+    """Stage encodings; restore the prior JSON if its paired preview cannot publish."""
     with ExitStack() as cleanup:
         files = []
         for dest in dests:
@@ -255,16 +255,11 @@ def _outputs(*dests, rollback=False):
         yield files
         for f in files:
             f.close()
-        if rollback and len(dests) == 2:
+        if len(dests) == 2:
             _publish_pair(Path(files[0].name), Path(files[1].name), *dests)
-            return
-        for i, (f, dest) in enumerate(zip(files, dests)):
-            try:
-                Path(f.name).replace(dest)
-            except OSError as e:
-                if i:
-                    raise OSError(f"saved {dests[0]}, but could not publish {dest}: {e}") from e
-                raise
+        else:
+            (dest,) = dests
+            Path(files[0].name).replace(dest)
 
 
 def _stats(doc):
@@ -287,8 +282,8 @@ def _png(doc, output, rep, background, reference=None, comparison="reference"):
     Image.fromarray(img).save(output, format="PNG")
 
 
-def _save_doc(doc, dest, preview, rep, reference=None, comparison="reference", *, rollback=False):
-    with _outputs(*([dest, preview] if preview is not None else [dest]), rollback=rollback) as files:
+def _save_doc(doc, dest, preview, rep, reference=None, comparison="reference"):
+    with _outputs(*([dest, preview] if preview is not None else [dest])) as files:
         files[0].write(flow.dumps_paths(doc).encode("utf-8"))
         if preview is not None:
             _png(doc, files[1], rep, (255, 255, 255), reference, comparison)
@@ -500,7 +495,7 @@ def _append(a):
     doc = append_paths(_load_doc(base), detail, prefix=a["prefix"])
     rep = Report([f"appended {len(detail.paths)} paths from {patch} with prefix {a['prefix']!r}; "
                   f"base {base} kept", _summary(doc)])
-    return _save_doc(doc, dest, preview, rep, rollback=True)
+    return _save_doc(doc, dest, preview, rep)
 
 
 def _from_step(a):
@@ -559,7 +554,7 @@ def cmd_strokes(ctx, args):
                 doc = trace_region(rgb, box=box, max_paths=limit)
                 rep = Report([f"traced {src}, window {box} in source px: {_summary(doc)}"])
                 rep.view_note = "full-size placement preview"
-                return _save_doc(doc, dest, preview, rep, rollback=True)
+                return _save_doc(doc, dest, preview, rep)
             doc = flow.trace_paths(rgb, max_paths=limit)
             rep = Report([f"traced {src}: {_summary(doc)}"])
             return _save_doc(doc, dest, preview, rep, rgb)
