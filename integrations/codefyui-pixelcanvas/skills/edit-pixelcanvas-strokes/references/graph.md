@@ -4,6 +4,8 @@
 | --- | --- | --- |
 | Extract colored centerlines from an image | `pixelcanvas:TraceStrokes` | The original image and the unedited document |
 | Find candidate IDs | `pixelcanvas:InspectStrokes` | A short report for a region or selection |
+| Find visible centerlines near a point and their fraction along the path | `pixelcanvas:PickStroke` | Candidate report. The closest hit is not an object label; at an endpoint there's nothing to split. |
+| Cut one path into separately editable pieces | `pixelcanvas:SplitStroke` | Original prefix ID plus a fresh suffix ID; `at` is a fraction of path length, not a pixel coordinate |
 | Change only those paths | `pixelcanvas:EditStrokes` | The new document on a separate branch |
 | Draw the result | `pixelcanvas:RenderStrokes` | A rendered IMAGE for preview or output |
 

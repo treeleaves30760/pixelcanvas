@@ -1,6 +1,7 @@
 """PixelCanvas path tools for ComfyUI's stable INPUT_TYPES / NODE_CLASS_MAPPINGS interface."""
 from __future__ import annotations
 
+import json
 import math
 import re
 
@@ -8,7 +9,8 @@ import numpy as np
 import torch
 from pixelcanvas.stroke_flow import StrokeDocument, edit_paths, path_anchor, render_with_coverage, select_paths, trace_paths
 
-from pixelcanvas.stroke_sculpt import bend_paths, select_mask
+from pixelcanvas.stroke_pick import nearest_paths
+from pixelcanvas.stroke_sculpt import bend_paths, select_mask, split_path
 
 from .bridge import DOCUMENT, decode_batch, encode_batch, image_frames, import_text, mask_frames, portable_text
 from .photo_node import PixelCanvasRecolorRegion
@@ -135,6 +137,58 @@ class PixelCanvasEdit:
         return (encode_batch(apply(d, m) for d, m in zip(docs, masks)),)
 
 
+def _single_doc(documents):
+    docs = decode_batch(documents)
+    if len(docs) != 1:
+        raise ValueError("This node needs one drawing. Split the IMAGE batch before Trace or Import one frame's JSON.")
+    return docs[0]
+
+
+class PixelCanvasPick:
+    CATEGORY = "PixelCanvas/strokes"
+    DESCRIPTION = ("Review up to eight nearby visible centerlines. The report gives unrounded hit fractions; "
+                   "the at output is zero if the closest hit cannot be split or there is no hit.")
+    RETURN_TYPES = ("STRING", "STRING", "FLOAT")
+    RETURN_NAMES = ("report", "path_id", "at")
+    FUNCTION = "pick"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "documents": (DOCUMENT,),
+            "x": ("FLOAT", {"default": 0.0, "min": -16384.0, "max": 16384.0, "step": 0.1}),
+            "y": ("FLOAT", {"default": 0.0, "min": -16384.0, "max": 16384.0, "step": 0.1}),
+            "radius": ("FLOAT", {"default": 4.0, "min": 0.0, "max": 16384.0, "step": 0.1}),
+        }}
+
+    def pick(self, documents, x, y, radius):
+        hits = nearest_paths(_single_doc(documents), point=(x, y), radius=radius)
+        return (json.dumps(hits, separators=(",", ":"), allow_nan=False),
+                hits[0]["id"] if hits else "", hits[0]["at"] if hits and hits[0]["can_split"] else 0.0)
+
+
+class PixelCanvasSplit:
+    CATEGORY = "PixelCanvas/strokes"
+    DESCRIPTION = "Split one stroke by length. Its first piece keeps its ID; edit the second piece using the new ID."
+    RETURN_TYPES = (DOCUMENT,)
+    RETURN_NAMES = ("documents",)
+    FUNCTION = "split"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "documents": (DOCUMENT,),
+            "path_id": ("STRING", {"default": "p0001", "tooltip": "One path ID from Inspect in this drawing."}),
+            "new_id": ("STRING", {"default": "tail", "tooltip": "An unused ID for the second piece."}),
+            "at": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
+                             "tooltip": "Fraction of stroke length, strictly between 0 and 1."}),
+        }}
+
+    def split(self, documents, path_id, new_id, at):
+        result = split_path(_single_doc(documents), path_id=path_id, new_id=new_id, at=at)
+        return (encode_batch((result,)),)
+
+
 class PixelCanvasRender:
     CATEGORY = "PixelCanvas/strokes"
     DESCRIPTION = "Paint visible paths on solid paper or a same-size reference batch. Mask is paint coverage: white where strokes land."
@@ -211,13 +265,15 @@ class PixelCanvasImport:
         return (import_text(text),)
 
 
-_CLASSES = (PixelCanvasTrace, PixelCanvasSelect, PixelCanvasEdit, PixelCanvasRender, PixelCanvasInspect,
-            PixelCanvasImport, PixelCanvasRecolorRegion)
+_CLASSES = (PixelCanvasTrace, PixelCanvasSelect, PixelCanvasEdit, PixelCanvasSplit, PixelCanvasRender, PixelCanvasInspect,
+            PixelCanvasImport, PixelCanvasPick, PixelCanvasRecolorRegion)
 NODE_CLASS_MAPPINGS = {cls.__name__: cls for cls in _CLASSES}
 NODE_DISPLAY_NAME_MAPPINGS = {
     "PixelCanvasTrace": "Trace to Strokes · PixelCanvas",
     "PixelCanvasSelect": "Select Strokes · PixelCanvas",
     "PixelCanvasEdit": "Edit Strokes · PixelCanvas",
+    "PixelCanvasSplit": "Split Stroke · PixelCanvas",
+    "PixelCanvasPick": "Pick Stroke · PixelCanvas",
     "PixelCanvasRender": "Render Strokes · PixelCanvas",
     "PixelCanvasInspect": "Inspect Strokes · PixelCanvas",
     "PixelCanvasImport": "Import Strokes · PixelCanvas",

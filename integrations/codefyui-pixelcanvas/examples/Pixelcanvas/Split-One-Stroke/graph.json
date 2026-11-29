@@ -1,0 +1,28 @@
+{
+  "name": "Split one stroke: give the cup a copper ledge",
+  "description": "Run the embedded drawing. The right wall of the cup and its ledge are a single stroke. Cut it halfway along its length at the foot of the cup, then recolor only the new ledge. Compare the original and edited portable JSON in the two named outputs.",
+  "gallery": {"main_tag":"concepts","tags":["image","strokes"],"order":40},
+  "nodes": [
+    {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
+    {"id":"drawing","type":"TextInput","position":{"x":300,"y":0},"data":{"params":{"value":"{\"format\":\"pixelcanvas.stroke-paths\",\"version\":1,\"width\":288,\"height\":192,\"paths\":[{\"id\":\"foot-shadow\",\"points\":[[75,158],[91,160],[125,161],[149,160],[171,157]],\"widths\":[1.6,2.2,3,2.2,1.6],\"color\":[142,173,157],\"hidden\":false},{\"id\":\"handle\",\"points\":[[69,82],[59,78],[46,78],[37,83],[33,92],[34,103],[40,112],[50,118],[63,120],[73,117]],\"widths\":[3,4,4.5,5,5,5,4.6,4,3.5,3],\"color\":[47,69,70],\"hidden\":false},{\"id\":\"cup-body\",\"points\":[[67,66],[68,89],[71,118],[74,135],[79,145],[86,149],[102,151],[180,151]],\"widths\":[3.5,3.5,4,4.5,4.5,4,4,4],\"color\":[47,69,70],\"hidden\":false},{\"id\":\"wall-and-ledge\",\"points\":[[180,67],[180,78],[180,101],[180,130],[180,151],[210,151],[264,151]],\"widths\":[3.5,3.5,4,4,4,4,3],\"color\":[47,69,70],\"hidden\":false},{\"id\":\"rim\",\"points\":[[180,67],[175,63],[160,59],[139,57],[113,57],[89,59],[73,62],[67,66],[68,69],[80,72],[101,75],[128,76],[153,74],[169,72],[180,67]],\"widths\":[3.5,3,2.8,2.7,2.7,2.8,3,3.5,4,4,4.2,4.2,4,3.8,3.5],\"color\":[47,69,70],\"hidden\":false},{\"id\":\"coffee\",\"points\":[[80,67],[91,64],[111,62],[137,62],[155,63],[167,66]],\"widths\":[1.4,2,2.2,2.2,2,1.4],\"color\":[180,113,79],\"hidden\":false},{\"id\":\"stamp-a\",\"points\":[[109,112],[113,108],[118,105],[123,103]],\"widths\":[1.5,2.8,3.3,1.6],\"color\":[55,128,123],\"hidden\":false},{\"id\":\"stamp-b\",\"points\":[[116,116],[122,109],[129,104],[136,101]],\"widths\":[1.5,3,3.5,1.6],\"color\":[55,128,123],\"hidden\":false},{\"id\":\"stamp-c\",\"points\":[[127,115],[131,110],[137,107],[142,105]],\"widths\":[1.5,2.7,3.1,1.5],\"color\":[55,128,123],\"hidden\":false}]}"}}},
+    {"id":"original","type":"GraphOutput","position":{"x":650,"y":-310},"data":{"params":{"name":"original_document","description":"Unchanged portable cup drawing (nine paths)."}}},
+    {"id":"split","type":"pixelcanvas:SplitStroke","position":{"x":650,"y":0},"data":{"params":{"path_id":"wall-and-ledge","new_id":"ledge","at":0.5}}},
+    {"id":"edit","type":"pixelcanvas:EditStrokes","position":{"x":1000,"y":0},"data":{"params":{"selection":"ids","ids":"ledge","operation":"recolor","color":"#c86032"}}},
+    {"id":"edited","type":"GraphOutput","position":{"x":1350,"y":-310},"data":{"params":{"name":"edited_document","description":"Portable drawing with the wall and copper ledge independently editable."}}},
+    {"id":"render","type":"pixelcanvas:RenderStrokes","position":{"x":1350,"y":0},"data":{"params":{"paper":"#fff8ea"}}},
+    {"id":"thumb","type":"AdaptiveAvgPool2d","position":{"x":1700,"y":-310},"data":{"params":{"output_width":96,"output_height":64}}},
+    {"id":"view","type":"Visualize","position":{"x":2050,"y":-310},"data":{"params":{"title":"Copper ledge / unchanged cup","plot_type":"image"}}},
+    {"id":"write","type":"ImageWriter","position":{"x":1700,"y":0},"data":{"params":{"path":"pixelcanvas/split-copper-ledge.png","format":"PNG"}}}
+  ],
+  "edges": [
+    {"id":"run","source":"start","sourceHandle":"trigger","target":"drawing","type":"trigger"},
+    {"id":"keep-source","source":"drawing","sourceHandle":"text","target":"original","targetHandle":"value"},
+    {"id":"cut","source":"drawing","sourceHandle":"text","target":"split","targetHandle":"document"},
+    {"id":"accent","source":"split","sourceHandle":"document","target":"edit","targetHandle":"document"},
+    {"id":"keep-edit","source":"edit","sourceHandle":"document","target":"edited","targetHandle":"value"},
+    {"id":"ink","source":"edit","sourceHandle":"document","target":"render","targetHandle":"document"},
+    {"id":"sample","source":"render","sourceHandle":"image","target":"thumb","targetHandle":"tensor"},
+    {"id":"preview","source":"thumb","sourceHandle":"tensor","target":"view","targetHandle":"data"},
+    {"id":"save","source":"render","sourceHandle":"image","target":"write","targetHandle":"image"}
+  ]
+}

@@ -1,6 +1,8 @@
 # Pixelcanvas Strokes for CodefyUI
 
-Trace an image once, inspect its path IDs, and recolor or move just the strokes you choose. The intermediate drawing is a portable JSON string, not a filename or a reference to a running project. This **offline** pack also includes a procedural scene generator and a photo-region recolor tool. The six nodes run on CPU without model weights, network calls, credentials, or shell commands.
+Trace an image once, inspect its path IDs, and recolor or move just the strokes you choose. The intermediate drawing is a portable JSON string, not a filename or a reference to a running project. This **offline** pack also includes a procedural scene generator and a photo-region recolor tool. The eight nodes run on CPU without model weights, network calls, credentials, or shell commands.
+
+For direct GitHub installation, see [codefyui-pixelcanvas](https://github.com/treeleaves30760/codefyui-pixelcanvas): its manifest is at the repository root. The optional [OpenAI image source](https://github.com/treeleaves30760/codefyui-pixelcanvas-openai) is a separate repository with a separate install and capability review.
 
 ## Install from a local checkout
 
@@ -43,6 +45,7 @@ To edit just one stroke, run the example, copy an ID from **Upper-half path IDs*
 | Goal | Example | What to change |
 | --- | --- | --- |
 | Generate an offline illustration from scratch | [Night Corridor: from scene to ink study](examples/Pixelcanvas/Generate-Scene/graph.json) | Switch `kit`, `time` or camera `framing`. Compare the scene and the ink preview. See [Generate Scene](docs/GenerateScene.md). |
+| Cut a connected line and edit just its second part | [Split one stroke](examples/Pixelcanvas/Split-One-Stroke/graph.json) | Runs from an embedded drawing. Split once, then point the next Edit at the suffix's new ID. |
 | Edit a portable drawing without the source image | [Edit one path from portable JSON](examples/Pixelcanvas/Edit-Portable-JSON/graph.json) | `TextInput.value` holds a two-path drawing. Edit translates `sun` while `ridge` stays put. Replace the value with JSON from a Pixelcanvas `strokes trace` command. |
 | Recolor an area of a photo rather than its lines | [Swap a mug's glaze](examples/Pixelcanvas/Recolor-Region/graph.json) | Upload the checkout's [mug.jpg](../../examples/stroke-flow/mug.jpg) using `ImageReader` and select it. The example changes the glaze to violet and previews the binary mask. For another picture, choose a new seed and tolerance. |
 | Keep the mug linework but change just the glaze strokes | [Re-ink only the mug's glaze lines](examples/Pixelcanvas/Glaze-Linework/graph.json) | Upload the same `mug.jpg`. `TraceStrokes` traces the original while `RecolorRegion.mask` drives `EditStrokes.mask`. Compare the two thumbnails; `ImageWriter` saves the full-size edited drawing at `output/pixelcanvas/glaze-linework.png`. Change the writer path to keep another version. |
@@ -63,6 +66,8 @@ Use the qualified IDs below in saved graphs. All `document` inputs and outputs a
 | --- | --- | --- |
 | `pixelcanvas:TraceStrokes` | `image` IMAGE → `document` | `max_paths`: 1–4096 (default 1000). A blank image yields an empty drawing with the original dimensions. |
 | `pixelcanvas:InspectStrokes` | `document` → `report` STRING | `selection`, `offset`, `limit` (1–100). The JSON summary gives width, height, total/selected counts, and a page in paint order, including hidden paths. Each record includes `id`, `anchor_px` (x,y halfway along the line, rounded to 0.001 px), centerline `bounds_px`, `width_range_px`, point count, color and visibility. |
+| `pixelcanvas:PickStroke` | `document` → `report`, `path_id`, `at` | Query by `x`, `y` and `radius` in source pixels. Read the candidate report before using its closest hit. A miss returns an empty ID; the `at` socket returns 0 for a miss or when the closest hit isn't a usable cut. The report still includes the measured fraction for each hit. A wired cut must not silently fall through to a more distant line. The query is read-only. |
+| `pixelcanvas:SplitStroke` | `document` → new `document` | `path_id` is the original path to cut; `new_id` must be unused. `at` is a fraction of **path length** strictly between 0 and 1, not a vertex number. The prefix keeps its ID, the new suffix follows it in paint order. |
 | `pixelcanvas:EditStrokes` | `document`, optional `mask` IMAGE → new `document` | `selection` plus one `operation`: `recolor` (`color`), `resize widths` (`width_scale`), `translate` or `bend` (`dx`,`dy` in pixels), `hide`, `show`, `delete`. Chain edits or branch the document to retain the original. |
 | `pixelcanvas:RenderStrokes` | `document`, optional `background` IMAGE → `image` IMAGE | `paper` (`#rrggbb`, white by default); a wired background takes its place and must match the document size. |
 | `pixelcanvas:GenerateScene` | no input → `image` IMAGE | Draw one of the scene kits with chosen lighting, perspective and dimensions. No reference, credentials, or prompt required. |
@@ -87,4 +92,4 @@ backend/.venv/bin/python -B backend/run_graph.py "$CODEFYUI_USER_DATA_DIR/plugin
 (cd backend && .venv/bin/python -B -m pytest -q -p no:cacheprovider "$PACK/tests")
 ```
 
-The graph executes the host's `ImageReader`, qualified plugin nodes, `Print`, `Visualize` and `ImageWriter`. Tests load all five examples through the installed gallery and validate them, resolve the installed nodes from the real registry, compare document bytes and rendered pixels with `pixelcanvas.stroke_flow`, and check tensor layouts, selection errors, immutable edits and size guards. No host source patches, plugin links, or import-validator exceptions are required.
+The graph executes the host's `ImageReader`, qualified plugin nodes, `Print`, `Visualize` and `ImageWriter`. Tests load the examples through the installed gallery and validate them, resolve the installed nodes from the real registry, compare document bytes and rendered pixels with `pixelcanvas.stroke_flow`, and check tensor layouts, selection errors, immutable edits and size guards. No host source patches, plugin links, or import-validator exceptions are required.

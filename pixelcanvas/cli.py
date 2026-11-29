@@ -606,7 +606,7 @@ HELP_NOTES = {
 HELP_SYNTAX = {"figure": "figure <who>   options: --wear --color --hair --face --expression --eyes --gaze, and every pose "
                          "option (--pose <preset> --at --heads --yaw --lean --twist --look --arm-r --hand-shape-r ...)",
                "face": "face <who>   options: --expression --eyes --gaze --weight --keep-eyes   (a 3D figure's face)"}
-HELP_SUBWORDS = {"strokes": ("trace", "from-step", "list", "edit", "render"), "line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
+HELP_SUBWORDS = {"strokes": ("trace", "from-step", "list", "pick", "split", "edit", "render"), "line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
                  "dress": ("list",), "block": ("list",), "stage": ("done",), "region": ("add", "list", "rest"),
                  "change": ("add", "list", "drop", "none"), "palette": ("make", "pick", "set", "map")}
 
@@ -717,7 +717,7 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
     rep.add("stages:  sketch  ink  flat  shade  paint [--size N]  airbrush  detail [--level 2|1]  dot  retouch <region>   "
             "(each takes a region, default all; no options = the engine's own settings for the style)")
     rep.add("hand:    stroke  fill  shape  gradient  erase  smooth  adjust   (act on the stage's layer or --layer)")
-    rep.add("files:   strokes trace|from-step|list|edit|render   (portable stroke JSON; see pixelcanvas help strokes)")
+    rep.add("files:   strokes trace|from-step|list|pick|split|edit|render   (portable stroke JSON; see pixelcanvas help strokes)")
     rep.add("changes: change add <kind> ...  change list  change drop <n>  change none   (state what the request changes "
             "from the reference; kinds: canvas recolor palette graphic cutout background light shadow text shape)")
     rep.add("         recolor <region> --to \"#hex\"   region refine <region> --by lines|hue   "
