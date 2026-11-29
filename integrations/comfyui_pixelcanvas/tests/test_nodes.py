@@ -12,10 +12,15 @@ from pixelcanvas.photo_flow import recolor_seed
 from pixelcanvas.stroke_flow import StrokeDocument, StrokePath, dumps_paths, edit_paths, loads_paths, render_paths, trace_paths
 from pixelcanvas.stroke_sculpt import bend_paths, select_mask
 
-from integrations.comfyui_pixelcanvas import NODE_CLASS_MAPPINGS as NODES, NODE_DISPLAY_NAME_MAPPINGS as NAMES
-from integrations.comfyui_pixelcanvas.bridge import image_frames
-
+# Load the pack by directory, like ComfyUI, rather than importing a checkout-only namespace.
 ROOT = Path(__file__).resolve().parents[1]
+PACK_KEY = str(ROOT).replace(".", "_x_")
+spec = importlib.util.spec_from_file_location(PACK_KEY, ROOT / "__init__.py")
+pack = importlib.util.module_from_spec(spec)
+sys.modules[PACK_KEY] = pack
+spec.loader.exec_module(pack)
+NODES, NAMES = pack.NODE_CLASS_MAPPINGS, pack.NODE_DISPLAY_NAME_MAPPINGS
+image_frames = importlib.import_module(PACK_KEY + ".bridge").image_frames
 
 
 def call(name, **kwargs):
@@ -126,6 +131,54 @@ def test_ids_never_select_unrelated_strokes_in_other_frames(selection):
 def two_lines():
     return StrokeDocument(20, 10, [StrokePath(f"p000{i}", [(1, y), (17, y)], [2, 3], (4, 5, 6))
                                    for i, y in enumerate((2, 7), start=1)])
+
+
+def test_split_and_edit_suffix_without_changing_other_ids():
+    doc = two_lines()
+    docs, = call("Import", text=dumps_paths(doc))
+    result, = call("Split", documents=docs, path_id="p0001", new_id="tail", at=.25)
+    prefix, suffix, other = loads_paths(result[0]).paths
+    assert (prefix.id, suffix.id, other.id) == ("p0001", "tail", "p0002")
+    assert prefix.points[-1] == suffix.points[0] == (5, 2)
+    assert prefix.widths[-1] == suffix.widths[0] == 2.25
+    assert other == doc.paths[1] and docs == (dumps_paths(doc),)
+    hidden = style(result, selection="ids", path_ids="tail", operation="hide")
+    assert [p.hidden for p in loads_paths(hidden[0]).paths] == [False, True, False]
+
+
+def test_pick_reports_every_crossing_and_passes_unrounded_fraction_to_split():
+    base = two_lines().paths[0]
+    top = StrokePath("cross", [(5, 0), (5, 9)], [3, 3], (10, 20, 30))
+    docs = (dumps_paths(StrokeDocument(20, 10, (base, top))),)
+    report, path_id, at = call("Pick", documents=docs, x=5, y=2, radius=0)
+    hits = json.loads(report)
+    assert [h["id"] for h in hits] == ["cross", "p0001"]
+    assert hits[0] == {"id": path_id, "point_px": [5, 2], "distance_px": 0, "at": at, "can_split": True}
+    assert at == 2 / 9
+    split, = call("Split", documents=docs, path_id=path_id, at=at, new_id="tail")
+    assert [p.id for p in loads_paths(split[0]).paths] == [base.id, "cross", "tail"]
+    assert call("Pick", documents=docs, x=19, y=9, radius=1) == ("[]", "", 0.0)
+    endpoint_report, endpoint_id, endpoint_at = call("Pick", documents=docs, x=5, y=9, radius=8)
+    endpoint, nearby = json.loads(endpoint_report)
+    assert endpoint["at"] == 1 and not endpoint["can_split"] and nearby["can_split"]
+    assert (endpoint_id, endpoint_at) == ("cross", 0.0)
+    with pytest.raises(ValueError):
+        call("Split", documents=docs, path_id=endpoint_id, new_id="tail", at=endpoint_at)
+    with pytest.raises(ValueError, match="one drawing"):
+        call("Pick", documents=docs * 2, x=5, y=2, radius=0)
+
+
+def test_split_refuses_multiple_frames_with_same_id():
+    doc = dumps_paths(two_lines())
+    with pytest.raises(ValueError, match="one drawing"):
+        call("Split", documents=(doc, doc), path_id="p0001", new_id="tail", at=.5)
+
+
+@pytest.mark.parametrize("overrides", [{"path_id": "missing"}, {"new_id": "p0002"}, {"at": 1.0}])
+def test_split_rejects_invalid_request(overrides):
+    args = dict(documents=(dumps_paths(two_lines()),), path_id="p0001", new_id="tail", at=.5)
+    with pytest.raises(ValueError):
+        call("Split", **dict(args, **overrides))
 
 
 def test_masked_bend_pins_ends_and_pairs_each_frame_even_with_shared_ids():
@@ -276,8 +329,8 @@ def test_copied_pack_imported_as_standalone_directory(tmp_path, monkeypatch):
         assert list(sys.path) == search_path
         docs, = mod.NODE_CLASS_MAPPINGS["PixelCanvasTrace"]().trace(drawings()[:1], 20)
         assert loads_paths(docs[0]).paths
-        assert sorted(p.name for p in (dest / "example_workflows").glob("*.json")) == [
-            "Re-ink the mug glaze.json", "Recolor a photo region.json", "Trace and edit strokes.json"]
+        assert {p.name for p in (dest / "example_workflows").glob("*.json")} == {
+            p.name for p in (ROOT / "example_workflows").glob("*.json")}
         assert not (dest / "examples").exists() and not (dest / "tests").exists()
     finally:
         for name in list(sys.modules):
@@ -287,7 +340,7 @@ def test_copied_pack_imported_as_standalone_directory(tmp_path, monkeypatch):
 
 def test_registry_and_photo_cpu_parity():
     assert set(NODES) == set(NAMES) == {"PixelCanvas" + s for s in
-                                        ("Trace", "Select", "Edit", "Render", "Inspect", "Import", "RecolorRegion")}
+                                        ("Trace", "Select", "Edit", "Pick", "Split", "Render", "Inspect", "Import", "RecolorRegion")}
     source = drawings()
     rgb, mask = call("RecolorRegion", image=source, seed_x=400, seed_y=160,
                      target="#58a176", tolerance=32, contiguous=True)

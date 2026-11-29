@@ -13,7 +13,7 @@ from pixelcanvas import stroke_flow as flow
 @pytest.fixture(scope="module", autouse=True)
 def installed_pack():
     initialize_runtime()
-    for name in ("TraceStrokes", "InspectStrokes", "EditStrokes", "RenderStrokes"):
+    for name in ("TraceStrokes", "InspectStrokes", "EditStrokes", "PickStroke", "SplitStroke", "RenderStrokes"):
         assert registry.get("pixelcanvas:" + name), "Install the local Pixelcanvas Strokes pack first"
 
 
@@ -83,6 +83,63 @@ def test_edit_only_selected_path_like_engine(params, changes):
     assert inputs["document"] == flow.dumps_paths(source)
 
 
+@pytest.mark.parametrize("name", ["PickStroke", "SplitStroke"])
+def test_pick_and_split_reject_document_arrays(name):
+    text = flow.dumps_paths(document())
+    with pytest.raises(ValueError):
+        execute(name, {"document": f"[{text},{text}]"}, path_id="left", new_id="tail", at=.5)
+
+
+def test_split_then_recolor_suffix_by_id():
+    doc = document()
+    inputs = {"document": flow.dumps_paths(doc)}
+    split = execute("SplitStroke", inputs, path_id="left", new_id="tail", at=.25)
+    colored = execute("EditStrokes", split, selection="ids", ids="tail", color="#6d0482")
+    prefix, suffix, other = flow.loads_paths(colored["document"]).paths
+    assert prefix.id == "left" and prefix.color == doc.paths[0].color
+    assert suffix.id == "tail" and suffix.color == (109, 4, 130)
+    assert prefix.points[-1] == suffix.points[0] == (8, 12)
+    assert prefix.widths[-1] == suffix.widths[0] == 2.5
+    assert other == doc.paths[1] and inputs["document"] == flow.dumps_paths(doc)
+    with pytest.raises(ValueError):
+        execute("SplitStroke", inputs, path_id="left", new_id="right", at=.5)
+
+
+@pytest.mark.asyncio
+async def test_pick_crossing_to_split_over_native_ports():
+    from app.core.graph_engine import execute_graph, validate_graph
+
+    doc = document()
+    top = flow.StrokePath("cross", [(0, 12), (60, 12)], [2, 2], (3, 4, 5))
+    text = flow.dumps_paths(flow.StrokeDocument(doc.width, doc.height, (*doc.paths, top)))
+    nodes = [{"id": key, "type": kind, "data": {"params": params}} for key, kind, params in (
+        ("start", "Start", {}), ("doc", "TextInput", {"value": text}),
+        ("pick", "pixelcanvas:PickStroke", {"x": 8, "y": 12, "radius": 0}),
+        ("split", "pixelcanvas:SplitStroke", {"path_id": "left", "new_id": "tail", "at": .5}))]
+    edges = [{"id": "go", "source": "start", "sourceHandle": "trigger", "target": "doc", "type": "trigger"}]
+    edges.extend({"id": f"e{i}", "source": src, "sourceHandle": out, "target": dst, "targetHandle": inp}
+                 for i, (src, out, dst, inp) in enumerate([("doc", "text", "pick", "document"),
+                     ("doc", "text", "split", "document"), ("pick", "path_id", "split", "path_id"),
+                     ("pick", "at", "split", "at")]))
+    assert validate_graph(nodes, edges) == []
+    result = await execute_graph(nodes, edges)
+    hits = json.loads(result["pick"]["report"])
+    assert [h["id"] for h in hits] == ["cross", "left"]
+    assert hits[0]["at"] == result["pick"]["at"] == 8 / 60
+    assert hits[0]["point_px"] == [8, 12]
+    paths = flow.loads_paths(result["split"]["document"]).paths
+    assert paths[:2] == doc.paths and [p.id for p in paths[2:]] == ["cross", "tail"]
+    assert paths[-1].points[0] == (8, 12)
+    endpoint = execute("PickStroke", {"document": text}, x=60, y=12, radius=16)
+    first, second = json.loads(endpoint["report"])
+    assert first["at"] == 1 and not first["can_split"] and second["can_split"]
+    assert endpoint["path_id"] == "cross" and endpoint["at"] == 0.0
+    miss = execute("PickStroke", {"document": text}, x=1, y=1, radius=0)
+    assert miss == {"report": "[]", "path_id": "", "at": 0.0}
+    with pytest.raises(ValueError):
+        execute("SplitStroke", {"document": text, "path_id": miss["path_id"], "at": miss["at"]}, path_id="left")
+
+
 @pytest.mark.parametrize("batch", [True, False])
 def test_masked_bend_intersects_selection_and_keeps_unmatched(batch):
     from pixelcanvas.stroke_sculpt import bend_paths
@@ -150,7 +207,7 @@ def test_bad_edit_does_not_fall_back_to_all(params):
         execute("EditStrokes", {"document": flow.dumps_paths(document())}, **params)
 
 
-@pytest.mark.parametrize("name", ["EditStrokes", "InspectStrokes", "RenderStrokes"])
+@pytest.mark.parametrize("name", ["EditStrokes", "InspectStrokes", "PickStroke", "SplitStroke", "RenderStrokes"])
 def test_document_ports_take_json_not_filenames(name):
     with pytest.raises(ValueError):
         execute(name, {"document": "drawing.json"})

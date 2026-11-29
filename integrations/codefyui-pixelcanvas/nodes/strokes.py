@@ -181,6 +181,73 @@ class EditStrokes(BaseNode):
         return {"document": flow.dumps_paths(flow.edit_paths(doc, **args))}
 
 
+class PickStroke(BaseNode):
+    NODE_NAME = "PickStroke"
+    CATEGORY = "Pixelcanvas"
+    DESCRIPTION = "Find up to eight visible stroke centerlines near a source pixel"
+    DETAILS = "Review the JSON candidates before splitting. The at output is zero on a miss or an ineligible closest hit."
+
+    @classmethod
+    def define_inputs(cls):
+        return [_port_document()]
+
+    @classmethod
+    def define_outputs(cls):
+        return [PortDefinition("report", DataType.STRING, "JSON array of hits, nearest first; topmost first on ties."),
+                PortDefinition("path_id", DataType.STRING, "Closest ID, or empty on a miss."),
+                PortDefinition("at", DataType.SCALAR, "Closest hit's arc fraction if eligible to split; zero otherwise.")]
+
+    @classmethod
+    def define_params(cls):
+        return [ParamDefinition("x", ParamType.FLOAT, 0.0, "Source pixel x."),
+                ParamDefinition("y", ParamType.FLOAT, 0.0, "Source pixel y."),
+                ParamDefinition("radius", ParamType.FLOAT, 4.0, "Centerline search radius in pixels.", min_value=0.0)]
+
+    def execute(self, inputs, params):
+        flow = _engine()
+        from pixelcanvas.stroke_pick import nearest_paths
+
+        doc = flow.loads_paths(inputs["document"])
+        hits = nearest_paths(doc, point=(params.get("x", 0.0), params.get("y", 0.0)), radius=params.get("radius", 4.0))
+        return {"report": json.dumps(hits, separators=(",", ":"), allow_nan=False),
+                "path_id": hits[0]["id"] if hits else "", "at": hits[0]["at"] if hits and hits[0]["can_split"] else 0.0}
+
+
+class SplitStroke(BaseNode):
+    NODE_NAME = "SplitStroke"
+    CATEGORY = "Pixelcanvas"
+    DESCRIPTION = "Split one stroke into two separately editable paths"
+    DETAILS = "The first piece keeps its ID. Wire a reviewed PickStroke ID and fraction or enter them below."
+
+    @classmethod
+    def define_inputs(cls):
+        return [_port_document(), PortDefinition("path_id", DataType.STRING, "Overrides the path_id parameter.", optional=True),
+                PortDefinition("at", DataType.SCALAR, "Overrides the at parameter.", optional=True)]
+
+    @classmethod
+    def define_outputs(cls):
+        return [_port_document()]
+
+    @classmethod
+    def define_params(cls):
+        return [
+            ParamDefinition("path_id", ParamType.STRING, "p0001", "One path ID from InspectStrokes."),
+            ParamDefinition("new_id", ParamType.STRING, "tail", "An unused ID for the second piece."),
+            ParamDefinition("at", ParamType.FLOAT, 0.5, "Fraction of stroke length, strictly between 0 and 1.",
+                            min_value=0.0, max_value=1.0),
+        ]
+
+    def execute(self, inputs, params):
+        flow = _engine()
+        from pixelcanvas.stroke_sculpt import split_path
+
+        doc = flow.loads_paths(inputs["document"])
+        path_id = inputs.get("path_id", params.get("path_id", "p0001"))
+        at = inputs.get("at", params.get("at", 0.5))
+        result = split_path(doc, path_id=path_id, new_id=params.get("new_id", "tail"), at=at)
+        return {"document": flow.dumps_paths(result)}
+
+
 class RenderStrokes(BaseNode):
     NODE_NAME = "RenderStrokes"
     CATEGORY = "Pixelcanvas"
