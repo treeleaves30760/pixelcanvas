@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shlex
+import stat
 import subprocess
 import tempfile
 from contextlib import ExitStack, contextmanager
@@ -210,6 +211,12 @@ def _publish_pair(json_tmp, png_tmp, dest, preview):
     staged = json_tmp.stat()
     try:
         if os.path.lexists(dest):
+            # On Windows renaming an old read-only file out of the way can
+            # succeed while deleting that same backup after commit cannot.
+            # Inspect the entry, not the target of a symlink. POSIX write bits
+            # do not restrict replacing directory entries in a writable folder.
+            if getattr(dest.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+                raise PermissionError(f"--out is read-only: {dest}")
             # Same-filesystem rename preserves symlinks and avoids copying an
             # arbitrarily large previous output. Never discard it on rollback failure.
             backup = Path(tempfile.mkdtemp(dir=dest.parent)) / "previous"
@@ -235,7 +242,10 @@ def _publish_pair(json_tmp, png_tmp, dest, preview):
         raise
     else:
         if backup is not None:
-            backup.unlink()
+            try:
+                backup.unlink()
+            except OSError as e:
+                raise OSError(f"saved {dest} and {preview}; could not remove old output at {backup}: {e}") from e
     finally:
         if backup is not None and not os.path.lexists(backup):
             backup.parent.rmdir()

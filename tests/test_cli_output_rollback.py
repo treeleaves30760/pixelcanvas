@@ -1,6 +1,7 @@
 """Failure of the final preview rename must not discard a previous JSON version."""
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -83,3 +84,21 @@ def test_edit_and_trace_rollback_after_preview_publish_error(verb, state, tmp_pa
 @pytest.mark.parametrize("state", DEST_STATES)
 def test_split_rollback_after_preview_publish_error(state, tmp_path, monkeypatch):
     _exercise_publish_failure("split", state, tmp_path, monkeypatch)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows read-only file attributes")
+def test_windows_readonly_json_refused_before_publishing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    src, dest, preview = Path("photo.png"), Path("drawing.json"), Path("proof.png")
+    Image.new("RGB", (18, 16), "white").save(src)
+    dest.write_bytes(b"prior drawing")
+    preview.write_bytes(b"prior proof")
+    dest.chmod(stat.S_IREAD)
+    try:
+        status, report = cli.run(["strokes", "trace", str(src), "--out", str(dest), "--preview", str(preview)])
+        assert status == 2 and "--out is read-only: drawing.json" in report, report
+        assert dest.read_bytes() == b"prior drawing" and preview.read_bytes() == b"prior proof"
+        assert dest.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        assert {p.name for p in tmp_path.iterdir()} == {src.name, dest.name, preview.name}
+    finally:
+        dest.chmod(stat.S_IWRITE)
