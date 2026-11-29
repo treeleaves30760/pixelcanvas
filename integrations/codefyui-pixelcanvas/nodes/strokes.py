@@ -4,7 +4,7 @@ import json
 
 from app.core.node_base import BaseNode, DataType, ParamDefinition, ParamType, PortDefinition
 
-from ..image_tensor import from_rgb_u8, to_rgb_u8
+from ..image_tensor import from_rgb_u8, to_mask_hw, to_rgb_u8
 
 
 def _engine():
@@ -123,11 +123,12 @@ class EditStrokes(BaseNode):
     NODE_NAME = "EditStrokes"
     CATEGORY = "Pixelcanvas"
     DESCRIPTION = "Edit selected paths without changing the original"
-    DETAILS = "A box tests each path's halfway-along-the-line anchor. Chain EditStrokes nodes for multiple edits."
+    DETAILS = "A box or mask tests each path's halfway-along-the-line anchor. Bend moves its middle but pins its ends."
 
     @classmethod
     def define_inputs(cls):
-        return [_port_document()]
+        return [_port_document(), PortDefinition("mask", DataType.IMAGE,
+                "Optional one-channel mask at document size. Values >= 0.5 narrow the selection.", optional=True)]
 
     @classmethod
     def define_outputs(cls):
@@ -137,13 +138,13 @@ class EditStrokes(BaseNode):
     def define_params(cls):
         return _selection_params() + [
             ParamDefinition("operation", ParamType.SELECT, "recolor", "Apply one change to the selection.",
-                            options=["recolor", "resize widths", "translate", "hide", "show", "delete"]),
+                            options=["recolor", "resize widths", "translate", "hide", "show", "delete", "bend"]),
             ParamDefinition("color", ParamType.STRING, "#ab3657", "Stroke color (#rrggbb).",
                             visible_when={"operation": "recolor"}),
             ParamDefinition("width_scale", ParamType.FLOAT, 1.5, "Multiplier for each vertex diameter.",
                             visible_when={"operation": "resize widths"}),
-            ParamDefinition("dx", ParamType.FLOAT, 0.0, "Pixels right.", visible_when={"operation": "translate"}),
-            ParamDefinition("dy", ParamType.FLOAT, 0.0, "Pixels down.", visible_when={"operation": "translate"}),
+            ParamDefinition("dx", ParamType.FLOAT, 0.0, "Pixels right.", visible_when={"operation": ["translate", "bend"]}),
+            ParamDefinition("dy", ParamType.FLOAT, 0.0, "Pixels down.", visible_when={"operation": ["translate", "bend"]}),
         ]
 
     def execute(self, inputs, params):
@@ -151,6 +152,18 @@ class EditStrokes(BaseNode):
         doc = flow.loads_paths(inputs["document"])
         args = _selection(params)
         op = params.get("operation", "recolor")
+        if inputs.get("mask") is not None or op == "bend":
+            from pixelcanvas.stroke_sculpt import bend_paths, select_mask
+
+            ids = flow.select_paths(doc, **args)
+            if inputs.get("mask") is not None:
+                mask = to_mask_hw(inputs["mask"], expected_hw=(doc.height, doc.width))
+                allowed = set(select_mask(doc, mask))
+                ids = tuple(i for i in ids if i in allowed)
+            if op == "bend":
+                bent = bend_paths(doc, ids=ids, delta=(params.get("dx", 0.0), params.get("dy", 0.0)))
+                return {"document": flow.dumps_paths(bent)}
+            args = {"ids": ids}
         if op == "recolor":
             args["color"] = params.get("color", "#ab3657")
             if not isinstance(args["color"], str):

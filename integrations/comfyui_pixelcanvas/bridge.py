@@ -20,15 +20,41 @@ def _dimensions(batch, height, width):
         raise ValueError(f"PixelCanvas canvas limit: sides 1..{MAX_SIDE}, at most {MAX_BATCH_PIXELS} pixels per batch")
 
 
+_FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
+
+def _check_tensor(value, name, shape_ok, layout, extra_dtype):
+    if not isinstance(value, torch.Tensor) or value.layout != torch.strided or not shape_ok(value.shape):
+        raise ValueError(f"PixelCanvas {name} must be a strided tensor {layout}")
+    if value.device.type == "meta":
+        raise ValueError(f"PixelCanvas {name} must contain pixel data, not a meta tensor")
+    if value.dtype not in (*_FLOAT_DTYPES, extra_dtype):
+        alternative = "a uint8" if extra_dtype == torch.uint8 else "a boolean"
+        raise ValueError(f"PixelCanvas {name} needs a normalized float or {alternative} tensor")
+
+
+def _normalized(tile, name):
+    dtype = torch.float32 if tile.dtype == torch.bfloat16 else tile.dtype
+    values = tile.to(device="cpu", dtype=dtype).numpy()
+    if not (values.min() >= 0 and values.max() <= 1):
+        raise ValueError(f"PixelCanvas floating {name} values must be finite and in [0, 1]")
+    return values
+
+
+def mask_frames(mask, expected_bhw):
+    """Pair a BHW mask with equal-size documents; never resize or repeat a frame."""
+    _check_tensor(mask, "MASK", lambda shape: tuple(shape) == expected_bhw,
+                  "[batch, height, width] matching the documents exactly", torch.bool)
+    _dimensions(*mask.shape)
+    for frame in mask.detach():
+        yield frame.cpu().numpy() if frame.dtype == torch.bool else _normalized(frame, "MASK") >= 0.5
+
+
 def image_frames(image):
     """Yield CPU HWC RGB uint8 frames in input order, with no mutation or implicit resize."""
-    if not isinstance(image, torch.Tensor) or image.layout != torch.strided or image.ndim != 4 or image.shape[-1] != 3:
-        raise ValueError("PixelCanvas IMAGE must be a strided torch RGB tensor [batch, height, width, 3]")
+    _check_tensor(image, "IMAGE", lambda shape: len(shape) == 4 and shape[-1] == 3,
+                  "[batch, height, width, 3] in RGB order", torch.uint8)
     _dimensions(*image.shape[:3])
-    if image.device.type == "meta":
-        raise ValueError("PixelCanvas IMAGE must contain pixel data, not a meta tensor")
-    if image.dtype not in (torch.uint8, torch.float16, torch.bfloat16, torch.float32, torch.float64):
-        raise ValueError("PixelCanvas IMAGE needs a normalized float or a uint8 tensor")
     for frame in image.detach():
         if frame.dtype == torch.uint8:
             # The trace receives owned memory even for a contiguous CPU tensor.
@@ -37,11 +63,7 @@ def image_frames(image):
             # Quantize in strips: retain float64 accuracy without a frame-sized float64 copy.
             out = np.empty(tuple(frame.shape), np.uint8)
             for y in range(0, frame.shape[0], 32):
-                tile = frame[y:y + 32]
-                dtype = torch.float32 if tile.dtype == torch.bfloat16 else tile.dtype
-                values = tile.to(device="cpu", dtype=dtype).numpy()
-                if not (values.min() >= 0 and values.max() <= 1):
-                    raise ValueError("PixelCanvas floating IMAGE values must be finite and in [0, 1]")
+                values = _normalized(frame[y:y + 32], "IMAGE")
                 scaled = np.multiply(values, 255.0, dtype=np.float64)
                 np.rint(scaled, out=scaled)
                 out[y:y + 32] = scaled

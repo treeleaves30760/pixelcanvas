@@ -83,6 +83,50 @@ def test_edit_only_selected_path_like_engine(params, changes):
     assert inputs["document"] == flow.dumps_paths(source)
 
 
+@pytest.mark.parametrize("batch", [True, False])
+def test_masked_bend_intersects_selection_and_keeps_unmatched(batch):
+    from pixelcanvas.stroke_sculpt import bend_paths
+
+    doc = document()
+    text = flow.dumps_paths(doc)
+    mask = torch.zeros(1, 64, 32, dtype=torch.float64).transpose(1, 2)
+    mask[0, 16, 48] = .5
+    mask[0, 16, 8] = np.nextafter(.5, 0.)
+    before = mask.clone()
+    inputs = {"document": text, "mask": mask[None] if batch else mask}
+    out = execute("EditStrokes", inputs, operation="bend", dx=4, dy=-1)["document"]
+    expected = bend_paths(doc, ids=["right"], delta=(4, -1), at=.5, radius=.3)
+    assert out == flow.dumps_paths(expected)
+    new = flow.loads_paths(out).paths[1]
+    assert new.points != doc.paths[1].points and (new.points[0], new.points[-1]) == doc.paths[1].points
+    assert flow.loads_paths(out).paths[0] == doc.paths[0]
+    assert execute("EditStrokes", inputs, selection="box", box="0,0,20,32", operation="hide")["document"] == text
+    with pytest.raises(ValueError, match="unknown path id"):
+        execute("EditStrokes", inputs, selection="ids", ids="missing")
+    assert torch.equal(mask, before) and inputs['document'] == text
+    inputs['mask'] = inputs['mask'] >= .5
+    assert execute("EditStrokes", inputs, selection="ids", ids="left", operation="delete")["document"] == text
+
+
+@pytest.mark.parametrize("mask", [torch.zeros(3, 32, 64), torch.zeros(4, 32, 64), torch.zeros(32, 64),
+    torch.zeros(2, 1, 32, 64), torch.zeros(1, 64, 32), torch.zeros(1, 32, 64, dtype=torch.uint8),
+    torch.empty(1, 32, 64, device="meta"), *[torch.full((1, 32, 64), v) for v in (-1., 1.1, float('nan'), float('inf'))]])
+def test_invalid_mask_never_changes_selection_to_all(mask):
+    with pytest.raises(ValueError):
+        execute("EditStrokes", {"document": flow.dumps_paths(document()), "mask": mask}, operation="delete")
+
+
+def test_recolor_region_output_drives_whole_path_edit():
+    # Only the anchor pixel of the right line is in this region; its ends are outside.
+    photo = torch.zeros(3, 32, 64)
+    photo[:, 16, 48] = 1.
+    mask = execute("RecolorRegion", {"image": photo}, seed_x=762, seed_y=516, tolerance=0.)["mask"]
+    assert mask.shape == (1, 32, 64) and mask.count_nonzero() == 1 and mask[0, 16, 48] == 1
+    source = document()
+    out = execute("EditStrokes", {"document": flow.dumps_paths(source), "mask": mask}, color="#8546a8")
+    assert out["document"] == flow.dumps_paths(flow.edit_paths(source, ids=["right"], color="#8546a8"))
+
+
 def test_render_and_overlay_parity():
     source = document()
     text = flow.dumps_paths(source)
@@ -118,7 +162,7 @@ async def test_installed_gallery_graphs_load_and_validate():
     from app.core.graph_engine import validate_graph
 
     gallery = {entry["path"] for entry in await list_examples() if entry["source"] == "plugin:pixelcanvas"}
-    for slug in ("Ink-Edit", "Edit-Portable-JSON", "Generate-Scene", "Recolor-Region"):
+    for slug in ("Ink-Edit", "Edit-Portable-JSON", "Generate-Scene", "Recolor-Region", "Glaze-Linework"):
         path = "plugin:pixelcanvas/Pixelcanvas/" + slug
         assert path in gallery
         graph = await load_example(path)

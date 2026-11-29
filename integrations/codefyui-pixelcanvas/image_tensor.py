@@ -10,31 +10,52 @@ def _check_size(h, w):
         raise ValueError("Expected 1..4096 pixels per side and at most 4194304 pixels; resize in ImageReader")
 
 
+def _single_chw(image, channels, expected_hw):
+    if not isinstance(image, torch.Tensor) or image.layout != torch.strided:
+        raise ValueError("Expected a dense image tensor in C,H,W layout")
+    if image.ndim == 4 and image.shape[0] == 1:
+        image = image[0]
+    if image.ndim != 3 or image.shape[0] not in channels:
+        raise ValueError(f"Expected one C,H,W image with channel count in {channels}; use a batch of one")
+    _, h, w = image.shape
+    _check_size(h, w)
+    if expected_hw is not None and (h, w) != expected_hw:
+        raise ValueError("Image must be the size of the document")
+    if image.device.type == "meta":
+        raise ValueError("Expected pixel data, not a meta tensor")
+    return image.detach()
+
+
+def _normalized_float(image):
+    # Preserve float64 threshold ties; promote low-precision inputs for CPU arithmetic.
+    image = image.to(device="cpu", dtype=torch.float64 if image.dtype == torch.float64 else torch.float32)
+    if not torch.isfinite(image).all() or image.min() < 0 or image.max() > 1:
+        raise ValueError("Expected finite image values in [0,1], not standardized model inputs")
+    return image
+
+
+def to_mask_hw(mask, *, expected_hw):
+    """Accept a one-channel IMAGE, without color conversion or byte quantization."""
+    mask = _single_chw(mask, (1,), expected_hw)[0]
+    if mask.dtype == torch.bool:
+        return mask.cpu().numpy()
+    if not mask.is_floating_point():
+        raise ValueError("Mask needs boolean or normalized float values")
+    return _normalized_float(mask).numpy() >= 0.5
+
+
 def to_rgb_u8(image, *, return_source=False, expected_hw=None):
     """Convert one CHW or singleton BCHW image to contiguous CPU uint8 HWC RGB.
 
     With return_source, also return the pre-quantization, normalized CPU RGB
     CHW view. Treat it as read-only: it can share storage with the input.
     """
-    if not isinstance(image, torch.Tensor) or image.layout != torch.strided:
-        raise ValueError("Expected a dense image tensor in C,H,W layout")
-    if image.ndim == 4 and image.shape[0] == 1:
-        image = image[0]
-    if image.ndim != 3 or image.shape[0] not in (1, 3, 4):
-        raise ValueError("Expected one C,H,W image (1, 3 or 4 channels); use a batch of one")
+    image = _single_chw(image, (1, 3, 4), expected_hw)
     c, h, w = image.shape
-    _check_size(h, w)
-    if expected_hw is not None and (h, w) != expected_hw:
-        raise ValueError("Background must be the size of the document")
-    image = image.detach()
     if image.dtype == torch.uint8:
         image = image.to(device="cpu", dtype=torch.float32) / 255.0
     elif image.is_floating_point():
-        # Preserve float64 ties; unsupported arithmetic in low-precision float
-        # formats is avoided by promoting them before validation and quantization.
-        image = image.to(device="cpu", dtype=torch.float64 if image.dtype == torch.float64 else torch.float32)
-        if not torch.isfinite(image).all() or image.min() < 0 or image.max() > 1:
-            raise ValueError("Expected finite image values in [0,1], not standardized model inputs")
+        image = _normalized_float(image)
     else:
         raise ValueError("Expected a float image in [0,1] or uint8 in [0,255]")
     if c == 4:

@@ -1,0 +1,33 @@
+{
+  "name": "Re-ink only the mug's glaze lines",
+  "description": "Choose examples/stroke-flow/mug.jpg in ImageReader. Trace the original photo and use the glaze selection to change whole strokes to violet on paper. Compare the original trace with the edited one.",
+  "gallery": {"main_tag":"concepts","tags":["image","strokes","mask"],"order":35},
+  "nodes": [
+    {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
+    {"id":"reader","type":"ImageReader","position":{"x":300,"y":0},"data":{"params":{"path":"mug.jpg","mode":"RGB","resize":512,"add_batch_dim":false}}},
+    {"id":"trace","type":"pixelcanvas:TraceStrokes","position":{"x":640,"y":-250},"data":{"params":{"max_paths":400}}},
+    {"id":"region","type":"pixelcanvas:RecolorRegion","position":{"x":640,"y":140},"data":{"params":{"seed_x":440,"seed_y":520,"target":"#8546a8","tolerance":72.0,"contiguous":true}}},
+    {"id":"original","type":"pixelcanvas:RenderStrokes","position":{"x":1000,"y":-360},"data":{"params":{"paper":"#fff8ea"}}},
+    {"id":"before_thumb","type":"AdaptiveAvgPool2d","position":{"x":1360,"y":-360},"data":{"params":{"output_width":96,"output_height":96}}},
+    {"id":"before","type":"Visualize","position":{"x":1720,"y":-360},"data":{"params":{"title":"Original linework","plot_type":"image"}}},
+    {"id":"edit","type":"pixelcanvas:EditStrokes","position":{"x":1000,"y":80},"data":{"params":{"selection":"all","operation":"recolor","color":"#8546a8"}}},
+    {"id":"render","type":"pixelcanvas:RenderStrokes","position":{"x":1360,"y":80},"data":{"params":{"paper":"#fff8ea"}}},
+    {"id":"after_thumb","type":"AdaptiveAvgPool2d","position":{"x":1720,"y":80},"data":{"params":{"output_width":96,"output_height":96}}},
+    {"id":"writer","type":"ImageWriter","position":{"x":1720,"y":410},"data":{"params":{"path":"pixelcanvas/glaze-linework.png","format":"PNG"}}},
+    {"id":"after","type":"Visualize","position":{"x":2080,"y":80},"data":{"params":{"title":"Violet glaze linework","plot_type":"image"}}}
+  ],
+  "edges": [
+    {"id":"run","source":"start","sourceHandle":"trigger","target":"reader","type":"trigger"},
+    {"id":"photo","source":"reader","sourceHandle":"image","target":"trace","targetHandle":"image"},
+    {"id":"seed","source":"reader","sourceHandle":"image","target":"region","targetHandle":"image"},
+    {"id":"branch","source":"trace","sourceHandle":"document","target":"original","targetHandle":"document"},
+    {"id":"compare","source":"original","sourceHandle":"image","target":"before_thumb","targetHandle":"tensor"},
+    {"id":"preview_original","source":"before_thumb","sourceHandle":"tensor","target":"before","targetHandle":"data"},
+    {"id":"document","source":"trace","sourceHandle":"document","target":"edit","targetHandle":"document"},
+    {"id":"glaze","source":"region","sourceHandle":"mask","target":"edit","targetHandle":"mask"},
+    {"id":"paint","source":"edit","sourceHandle":"document","target":"render","targetHandle":"document"},
+    {"id":"view","source":"render","sourceHandle":"image","target":"after_thumb","targetHandle":"tensor"},
+    {"id":"preview_edit","source":"after_thumb","sourceHandle":"tensor","target":"after","targetHandle":"data"},
+    {"id":"save","source":"render","sourceHandle":"image","target":"writer","targetHandle":"image"}
+  ]
+}

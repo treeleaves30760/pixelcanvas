@@ -9,7 +9,8 @@ import pytest
 import torch
 from pixelcanvas.comfy_install import install
 from pixelcanvas.photo_flow import recolor_seed
-from pixelcanvas.stroke_flow import dumps_paths, loads_paths, render_paths, trace_paths
+from pixelcanvas.stroke_flow import StrokeDocument, StrokePath, dumps_paths, edit_paths, loads_paths, render_paths, trace_paths
+from pixelcanvas.stroke_sculpt import bend_paths, select_mask
 
 from integrations.comfyui_pixelcanvas import NODE_CLASS_MAPPINGS as NODES, NODE_DISPLAY_NAME_MAPPINGS as NAMES
 from integrations.comfyui_pixelcanvas.bridge import image_frames
@@ -122,6 +123,77 @@ def test_ids_never_select_unrelated_strokes_in_other_frames(selection):
     assert style(docs[:1], **selectors) != docs[:1]
 
 
+def two_lines():
+    return StrokeDocument(20, 10, [StrokePath(f"p000{i}", [(1, y), (17, y)], [2, 3], (4, 5, 6))
+                                   for i, y in enumerate((2, 7), start=1)])
+
+
+def test_masked_bend_pins_ends_and_pairs_each_frame_even_with_shared_ids():
+    source = two_lines()
+    docs = (dumps_paths(source),) * 2
+    # Noncontiguous float64; the pixel just below 0.5 must not round up to 0.5.
+    mask = torch.zeros(2, 20, 10, dtype=torch.float64).transpose(1, 2)
+    mask[0, 2, 9] = mask[1, 7, 9] = 0.5
+    mask[1, 2, 9] = np.nextafter(0.5, 0.)
+    before = mask.clone()
+    result = style(docs, mask=mask, operation="bend", move_x=0, move_y=-2)
+    for i, text in enumerate(result):
+        expected = bend_paths(source, ids=[source.paths[i].id], delta=(0, -2), at=.5, radius=.3)
+        assert text == dumps_paths(expected)
+        new, old = loads_paths(text).paths[i], source.paths[i]
+        assert new.points != old.points and new.points[::len(new.points)-1] == old.points
+        assert loads_paths(text).paths[1-i] == source.paths[1-i]
+    assert torch.equal(mask, before) and docs == (dumps_paths(source),) * 2
+    with pytest.raises(ValueError, match="Split the IMAGE batch"):
+        style(docs, mask=mask, selection="ids", path_ids="p0001", operation="bend")
+    # Boolean mask and another selector intersect; empty selection is never 'all'.
+    assert style(docs[:1], mask=mask[:1].bool(), selection="ids", path_ids="p0002") == docs[:1]
+    assert style(docs[:1], mask=mask[:1].bool(), selection="box", box="0,5,20,10", operation="delete") == docs[:1]
+    with pytest.raises(ValueError, match="unknown path id"):
+        style(docs[:1], mask=mask[:1].bool(), selection="ids", path_ids="missing")
+
+
+@pytest.mark.parametrize("mask", [torch.zeros(1, 10, 20), torch.zeros(2, 20, 10), torch.zeros(10, 20),
+    torch.zeros(2, 10, 20, 1), torch.zeros(2, 10, 20, dtype=torch.uint8), torch.empty(2, 10, 20, device="meta"),
+    *[torch.full((2, 10, 20), v) for v in (-0.1, 1.1, float("nan"), float("inf"))]])
+def test_bad_mask_never_broadcast_or_ignored(mask):
+    with pytest.raises(ValueError, match="MASK"):
+        style((dumps_paths(two_lines()),) * 2, operation="hide", mask=mask)
+
+
+def test_glaze_gui_graph_uses_photo_mask_to_edit_whole_lines():
+    from PIL import Image
+
+    graph = json.loads((ROOT / "example_workflows/Re-ink the mug glaze.json").read_text())
+    nodes = {n['id']: n for n in graph['nodes']}
+    for link, src, slot, dst, inlet, port_type in graph['links']:
+        out, inp = nodes[src]['outputs'][slot], nodes[dst]['inputs'][inlet]
+        assert link in out['links'] and inp['link'] == link and inp['type'] == out['type'] == port_type
+    # Drive the actual nodes from the GUI's saved links and positional widget values.
+    mug = Image.open(ROOT.parents[1] / 'examples/stroke-flow/mug.jpg').convert('RGB')
+    values = {1: (torch.from_numpy(np.array(mug))[None],)}
+    wires = {link: (src, slot) for link, src, slot, *_ in graph['links']}
+    for i in (2, 3, 4, 5):
+        node = nodes[i]
+        cls = NODES[node['type']]
+        args = {}
+        for port in node['inputs']:
+            if port['link'] is not None:
+                src, slot = wires[port['link']]
+                args[port['name']] = values[src][slot]
+        widgets = [k for k in cls.INPUT_TYPES()['required'] if k not in args]
+        assert len(widgets) == len(node['widgets_values'])
+        args.update(zip(widgets, node['widgets_values']))
+        values[i] = getattr(cls(), cls.FUNCTION)(**args)
+    assert wires[nodes[4]['inputs'][1]['link']] == (3, 1)
+    doc = loads_paths(values[2][0][0])
+    selected = select_mask(doc, values[3][1][0].numpy() >= .5)
+    assert 0 < len(selected) < len(doc.paths)
+    expected = edit_paths(doc, ids=selected, color='#8546a8')
+    assert values[4][0] == (dumps_paths(expected),)
+    np.testing.assert_array_equal((values[5][0][0].numpy() * 255).round(), render_paths(expected, background='#fff8ea'))
+
+
 def test_tiled_quantization_matches_eager_for_float64_ties_and_checks_last_row():
     # Width/height span several tiles; values on either side of a tie must not first narrow to float32.
     values = np.array([0.5, np.nextafter(0.5, 0.0), np.nextafter(0.5, 1.0)])
@@ -205,7 +277,7 @@ def test_copied_pack_imported_as_standalone_directory(tmp_path, monkeypatch):
         docs, = mod.NODE_CLASS_MAPPINGS["PixelCanvasTrace"]().trace(drawings()[:1], 20)
         assert loads_paths(docs[0]).paths
         assert sorted(p.name for p in (dest / "example_workflows").glob("*.json")) == [
-            "Recolor a photo region.json", "Trace and edit strokes.json"]
+            "Re-ink the mug glaze.json", "Recolor a photo region.json", "Trace and edit strokes.json"]
         assert not (dest / "examples").exists() and not (dest / "tests").exists()
     finally:
         for name in list(sys.modules):

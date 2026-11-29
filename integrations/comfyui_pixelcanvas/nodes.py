@@ -8,7 +8,9 @@ import numpy as np
 import torch
 from pixelcanvas.stroke_flow import StrokeDocument, edit_paths, path_anchor, render_with_coverage, select_paths, trace_paths
 
-from .bridge import DOCUMENT, decode_batch, encode_batch, image_frames, import_text, portable_text
+from pixelcanvas.stroke_sculpt import bend_paths, select_mask
+
+from .bridge import DOCUMENT, decode_batch, encode_batch, image_frames, import_text, mask_frames, portable_text
 from .photo_node import PixelCanvasRecolorRegion
 
 
@@ -87,7 +89,7 @@ class PixelCanvasSelect:
 
 class PixelCanvasEdit:
     CATEGORY = "PixelCanvas/strokes"
-    DESCRIPTION = "Style matching strokes together or hide, show or delete them. All other paths stay in place."
+    DESCRIPTION = "Edit whole strokes. A wired mask narrows the selection by stroke midpoint. Bend moves the middle but pins both ends."
     RETURN_TYPES = (DOCUMENT,)
     RETURN_NAMES = ("documents",)
     FUNCTION = "edit"
@@ -96,15 +98,17 @@ class PixelCanvasEdit:
     def INPUT_TYPES(cls):
         ports = _selector_ports()
         ports.update({
-            "operation": (["style", "hide", "show", "delete"],),
+            "operation": (["style", "hide", "show", "delete", "bend"],),
             "color": ("STRING", {"default": "", "tooltip": "Style: #RRGGBB, or blank to keep stroke colors."}),
             "width_scale": ("FLOAT", {"default": 1.0, "min": 0.01, "max": 16.0, "step": 0.01}),
             "move_x": ("FLOAT", {"default": 0.0, "min": -4096.0, "max": 4096.0, "step": 0.5}),
             "move_y": ("FLOAT", {"default": 0.0, "min": -4096.0, "max": 4096.0, "step": 0.5}),
         })
-        return {"required": ports}
+        return {"required": ports, "optional": {"mask": ("MASK", {
+            "tooltip": "Keep matches whose half-length anchor lands on a mask value >= 0.5. One mask per frame."
+        })}}
 
-    def edit(self, documents, selection, path_ids, box, operation, color, width_scale, move_x, move_y):
+    def edit(self, documents, selection, path_ids, box, operation, color, width_scale, move_x, move_y, mask=None):
         docs = decode_batch(documents)
         selectors = _selectors(selection, path_ids, box, len(docs))
         if operation == "style":
@@ -113,9 +117,22 @@ class PixelCanvasEdit:
             changes = {"hidden": operation == "hide"}
         elif operation == "delete":
             changes = {"delete": True}
-        else:
+        elif operation != "bend":
             raise ValueError("Choose a PixelCanvas edit operation")
-        return (encode_batch(edit_paths(d, **selectors, **changes) for d in docs),)
+
+        def apply(doc, frame):
+            if frame is None and operation != "bend":
+                return edit_paths(doc, **selectors, **changes)
+            ids = select_paths(doc, **selectors)
+            if frame is not None:
+                allowed = set(select_mask(doc, frame))
+                ids = tuple(i for i in ids if i in allowed)
+            if operation == "bend":
+                return bend_paths(doc, ids=ids, delta=(move_x, move_y))
+            return edit_paths(doc, ids=ids, **changes)
+
+        masks = (None,) * len(docs) if mask is None else mask_frames(mask, (len(docs), docs[0].height, docs[0].width))
+        return (encode_batch(apply(d, m) for d, m in zip(docs, masks)),)
 
 
 class PixelCanvasRender:
