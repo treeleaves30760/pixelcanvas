@@ -11,29 +11,37 @@ Project files (``<proj>/strokes/``): ``strokes.npz`` + ``residual.npy`` (the dec
 them."""
 from __future__ import annotations
 
+import json
+import os
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+from PIL import Image
 
-from . import coords, over, strokes
+from . import coords, over, refocus, strokes
 from .coords import UsageError
 
 DIR = "strokes"
 DECOMP = (f"{DIR}/strokes.npz", f"{DIR}/residual.npy")
 FOCUS = f"{DIR}/focus.npy"
 PINS = f"{DIR}/pins.npz"
-FILES: Tuple[str, ...] = DECOMP + (FOCUS, PINS)
+REFOCUS = f"{DIR}/refocus.json"      # the refocus config in use (absent = plain focus rendering)
+PERSON = f"{DIR}/person.png"         # the person mask refocus reads
+SOURCE = f"{DIR}/source.png"         # the picture as decomposed (the L0 layers and the exact core read it)
+FILES: Tuple[str, ...] = DECOMP + (FOCUS, PINS, REFOCUS, PERSON, SOURCE)
 
 USAGE = {
     "decompose": "pixelcanvas decompose --levels 5",
     "focus": "pixelcanvas focus all --level 0.4",
     "show": "pixelcanvas show level 2 200,100,600,500",
+    "refocus": "pixelcanvas refocus config.json --mask person.png",
 }
 
 OPTS = {
     "decompose": {"levels": "value", "seed": "value"},
     "focus": {"level": "value", "feather": "value"},
     "show": {},
+    "refocus": {"mask": "value", "figure": "value", "cut": "value", "show": "flag"},
 }
 
 NOTES = {
@@ -48,10 +56,18 @@ NOTES = {
               "through every focus change"],
     "show": ["show strokes | level <k> (levels 0..k) | residual (x4 around grey) | lines | focus (white = 1) | "
              "pins [area]: a picture of one part of the decomposition; changes nothing"],
+    "refocus": ["refocus <config.json> [--mask person.png | --figure x0,y0,x1,y1] [--cut on|off] [--show]: a detail "
+                "hierarchy from a config {faces, hot, props, quiet, params} of 0-1000 boxes and a person mask: the "
+                "face core keeps the original pixels, the figure keeps its strokes, the background is repainted as "
+                "fewer, flatter shapes with its structure lines kept",
+                "the mask is stored in the project (later runs reuse it); --figure cuts the figure out of its box "
+                "instead; hot and prop boxes lift only the object inside them (--cut off: the whole box)",
+                "--show: the focus map tinted blue over the picture (blue = low detail) with the config's boxes; "
+                "changes nothing. focus <box> --level ... after refocus edits the same map; focus clear ends it"],
 }
 
 HELP_LINE = ("strokes (over mode): decompose [--levels 5]   focus <area|all> --level 0..1 [--feather px] | focus clear   "
-             "show strokes|level <k>|residual|lines|focus|pins [area]")
+             "refocus <config.json> [--mask m.png] [--show]   show strokes|level <k>|residual|lines|focus|pins [area]")
 
 
 def _cli():
@@ -127,20 +143,60 @@ def pin_after_bake(p, out: np.ndarray, w: np.ndarray) -> None:
     _save_pins(p, (rgb, np.maximum(a, w.astype(np.float32))))
 
 
-def rerender(ctx, label: str, region, mutate: Callable, extra_lines: List[str] = ()):
+def load_refocus(p) -> Optional[dict]:
+    f = p.root / REFOCUS
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+
+
+def load_source(p, d) -> np.ndarray:
+    """The picture as decomposed, uint8 [H,W,3] (rebuilt from the strokes for a decomposition made before
+    source.png was kept)."""
+    f = p.root / SOURCE
+    if f.exists():
+        return np.asarray(Image.open(f).convert("RGB"))
+    return strokes.reconstruct(d)
+
+
+def render_state(p, d, focus, pins, cfg: Optional[dict]) -> np.ndarray:
+    """The picture for a state: refocus rendering when a refocus config is in use, else plain focus rendering."""
+    if cfg is None:
+        return strokes.render(d, focus, pins)
+    out = refocus.render(d, load_source(p, d), focus, cfg.get("params"))
+    if pins is not None:
+        pa = pins[1][..., None]
+        out = out * (1.0 - pa) + pins[0] * pa
+    return out.astype(np.float32)
+
+
+KEEP = object()
+
+
+def rerender(ctx, label: str, region, mutate: Callable, extra_lines: List[str] = (), cfg=KEEP,
+             also_write: Optional[Callable] = None):
     """One undoable step: ``mutate(d, focus, pins) -> (d, focus, pins)``, render, bake the whole picture into the edit
-    layer and save the new state (the strokes files are in the step's snapshot)."""
+    layer and save the new state (the strokes files are in the step's snapshot). ``cfg``: the refocus config to use
+    from now on (KEEP = the one in use, None = plain focus rendering)."""
     p = ctx.project
     d0, focus, pins = load_state(p)
     pins = _absorb_drawing(p, pins)
     d, focus, pins = mutate(d0, focus, pins)
-    new = strokes.render(d, focus, pins)
+    if cfg is KEEP:
+        cfg = load_refocus(p)
+    new = render_state(p, d, focus, pins, cfg)
 
     def on_write(out, changed):
         if d is not d0:
             strokes.save(d, p.root / DIR)
         _save_focus(p, focus)
         _save_pins(p, pins)
+        rf = p.root / REFOCUS
+        if cfg is None:
+            if rf.exists():
+                rf.unlink()
+        else:
+            rf.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        if also_write is not None:
+            also_write()
     rep = over.bake_step(ctx, label, None, lambda pic: new, feather=0, snapshot=FILES, on_write=on_write, pin=False)
     rep.lines[1:1] = list(extra_lines)
     return rep
@@ -176,6 +232,8 @@ def cmd_decompose(ctx, args: List[str]):
         replaced.append("the earlier strokes")
         if (p.root / FOCUS).exists():
             replaced.append("their focus")
+        if (p.root / REFOCUS).exists():
+            replaced.append("the refocus config")
         old = _load_pins(p)
         if old is not None:
             replaced.append(f"their pins ({int((old[1] > 0).sum())} px)")
@@ -184,8 +242,11 @@ def cmd_decompose(ctx, args: List[str]):
 
     def on_write(out, changed):
         strokes.save(d, p.root / DIR)
+        Image.fromarray(img).save(p.root / SOURCE)
         _save_focus(p, None)
         _save_pins(p, None)
+        if (p.root / REFOCUS).exists():
+            (p.root / REFOCUS).unlink()
     per = stats["n_strokes_per_level"]
     lines = [f"strokes per level (coarse to fine): {' / '.join(str(int(v)) for v in per)} = {int(sum(per))}; "
              f"lines {int(stats['n_lines'])}; strokes+lines PSNR {stats['psnr_strokes_lines']:.1f} dB "
@@ -201,7 +262,8 @@ def cmd_decompose(ctx, args: List[str]):
         C._show(ctx, rep, view.Panel(_u8(strokes.compose(base, lrgb, la)), "STROKES + LINES (NO RESIDUAL)"),
                 (0, 0, p.W, p.H), f"strokes-{C._view_counter(p):04d}", "the strokes and lines without the residual",
                 with_ref=False)
-    rep.next = "pixelcanvas focus all --level 0.4   (then the subject back to 1: focus <box> --level 1)"
+    rep.next = ("pixelcanvas refocus config.json --mask person.png   (a detail hierarchy from face / hot / props / "
+                "quiet boxes; or by hand: focus all --level 0.4, then focus <box> --level 1)")
     return rep
 
 
@@ -237,7 +299,7 @@ def cmd_focus(ctx, args: List[str]):
         info["mean"] = float(f.mean())
         return d, f, pins
     label = "focus " + (what if w is None else f"{what} -> {level:g}")
-    rep = rerender(ctx, label, None, mutate)
+    rep = rerender(ctx, label, None, mutate, cfg=None if w is None else KEEP)
     rep.lines.insert(1, f"focus {what}" + ("" if w is None else f" set to {level:g}") + f"; "
                      f"{100 * info['below']:.0f}% of the picture below 0.5 (mean focus {info['mean']:.2f})")
     rep.next = "pixelcanvas show focus   (the focus map; raise the subject with  focus <box> --level 1)"
@@ -307,8 +369,160 @@ def cmd_show(ctx, args: List[str]):
     rep.next = "pixelcanvas focus <box> --level 1   (bring detail back where it matters)"
     return rep
 
+# ---------------------------------------------------------------------------------------------- refocus
 
-COMMANDS = {"decompose": cmd_decompose, "focus": cmd_focus, "show": cmd_show}
+def _rembg_mask(src_u8: np.ndarray) -> Optional[np.ndarray]:
+    """A person mask from rembg (isnet-anime) when rembg is installed; None otherwise."""
+    try:
+        from rembg import new_session, remove
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        m = remove(Image.fromarray(src_u8), session=new_session("isnet-anime"), only_mask=True)
+    except Exception:  # noqa: BLE001
+        return None
+    return np.asarray(m.convert("L"))
+
+
+def _person_mask(ctx, p, a, src_u8: np.ndarray, usage: str):
+    """(mask float32 [H,W], where it came from, uint8 mask to store or None)."""
+    H, W = src_u8.shape[:2]
+    if a.get("mask") and a.get("figure"):
+        raise UsageError("give the person mask one way: --mask person.png or --figure x0,y0,x1,y1", usage)
+    if a.get("mask"):
+        path = str(a["mask"])
+        if not os.path.exists(path):
+            raise UsageError(f"no mask file {path!r}", usage)
+        m = refocus.fit_mask(np.asarray(Image.open(path)), W, H)
+        return m, f"mask {path}", np.round(m * 255).astype(np.uint8)
+    if a.get("figure"):
+        box = coords.box_to_px(coords.parse_box(str(a["figure"]), ctx.notes, usage), W, H)
+        info: dict = {}
+        m = refocus.box_object_mask(src_u8, box, feather=1.0, lo=0.1, hi=0.95, info=info)
+        how = (f"figure cut out of box {coords.fmt_box(coords.px_box_to_units(box, W, H))}" if info["cut"]
+               else "figure box (the cut found no clear figure: the whole box)")
+        return m, how, np.round(m * 255).astype(np.uint8)
+    f = p.root / PERSON
+    if f.exists():
+        return np.asarray(Image.open(f).convert("L"), np.float32) / 255, "the stored person mask", None
+    m = _rembg_mask(src_u8)
+    if m is not None:
+        m = refocus.fit_mask(m, W, H)
+        return m, "person mask from rembg (isnet-anime)", np.round(m * 255).astype(np.uint8)
+    raise UsageError("refocus needs the figure: --mask person.png (white = figure incl. all hair, black = the rest; "
+                     "any matting tool makes one, e.g. rembg -m isnet-anime), or --figure x0,y0,x1,y1 to cut the "
+                     "figure out of its box; the mask is stored in the project for later runs", usage)
+
+
+def _read_config(path: str, usage: str) -> dict:
+    if not os.path.exists(path):
+        raise UsageError(f"no config file {path!r}; it holds {{\"faces\": [[x0,y0,x1,y1]], \"hot\": [...], "
+                         "\"props\": [...], \"quiet\": [...], \"params\": {\"body\": 0.85, \"bg_near\": 0.6, "
+                         "\"bg_far\": 0.5}} in 0-1000 boxes", usage)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except ValueError as e:
+        raise UsageError(f"{path} is not valid JSON: {e}", usage)
+    probs = refocus.check_config(cfg)
+    if probs:
+        raise UsageError(f"{path}: " + "; ".join(probs[:4]), usage)
+    return cfg
+
+
+def _pct(m: np.ndarray) -> str:
+    v = 100 * float(np.mean(m))
+    return f"{v:.1f}%" if 0 < v < 1 else f"{v:.0f}%"
+
+
+def _focus_lines(f: np.ndarray) -> List[str]:
+    return [f"focus: {_pct(f >= 0.95)} exact (>= 0.95), {_pct((f >= 0.8) & (f < 0.95))} figure (0.8-0.95), "
+            f"{_pct((f >= 0.55) & (f < 0.8))} near background (0.55-0.8), {_pct(f < 0.55)} far background "
+            f"(< 0.55); mean {float(f.mean()):.2f}"]
+
+
+def _cut_lines(log: list) -> List[str]:
+    if not log:
+        return []
+    n_cut = sum(1 for k in log if k[2])
+    whole = [f"{k[0]} {coords.fmt_box(k[1])}" for k in log if not k[2]]
+    line = f"box cut: {n_cut} of {len(log)} hot/prop boxes lift only their object"
+    if whole:
+        line += (f"; whole box (large, or no clear object): {', '.join(whole[:4])}"
+                 + (" ..." if len(whole) > 4 else ""))
+    return [line]
+
+
+def _show_focus(ctx, rep, p, f: np.ndarray, cfg: Optional[dict]):
+    from . import view
+    C = _cli()
+    pic = over.picture(p)
+    spots = []
+    for k in refocus.BOX_KEYS:
+        for b in (cfg or {}).get(k, []) or []:
+            spots.append((coords.box_to_px(b, p.W, p.H), k))
+    panel = view.Panel(_u8(refocus.tint_focus(pic, f)), "FOCUS OVER THE PICTURE (BLUE = LESS DETAIL)", spots=spots)
+    C._show(ctx, rep, panel, (0, 0, p.W, p.H), f"strokes-{C._view_counter(p):04d}",
+            "the focus map tinted over the picture", with_ref=False)
+
+
+def cmd_refocus(ctx, args: List[str]):
+    C = _cli()
+    usage = USAGE["refocus"]
+    a = C.parse(args, C.Spec(usage, ["config*"], OPTS["refocus"], alias={"person": "mask", "box-cut": "cut"}))
+    p = _need(ctx, usage)
+    d, focus, pins = load_state(p)
+    if not a.get("config"):
+        if not a.get("show"):
+            raise UsageError("name the config: refocus config.json (faces, hot, props, quiet boxes); "
+                             "refocus --show views the focus map in use", usage)
+        rep = C.Report()
+        cur = load_refocus(p)
+        rep.add("refocus --show: the focus map in use (" + ("refocus config" if cur else "plain focus") + ")")
+        rep.lines += _focus_lines(focus)
+        _show_focus(ctx, rep, p, focus, cur)
+        rep.next = "pixelcanvas refocus config.json   (edit the boxes or params, then render again)"
+        return rep
+    cfg = _read_config(str(a["config"]), usage)
+    v = refocus.merged_params(cfg.get("params"))
+    if a.get("cut") is not None:
+        v["box_cut"] = str(a["cut"]).strip().lower() not in ("0", "off", "false", "no", "none")
+    src_u8 = load_source(p, d)
+    person, how, store = _person_mask(ctx, p, a, src_u8, usage)
+    src = refocus.fit_source(src_u8, d.W, d.H)
+    log: list = []
+    f = refocus.focus_map(person, cfg, v, src if v["box_cut"] else None, log=log).astype(np.float32)
+    n_boxes = {k: len(cfg.get(k, []) or []) for k in refocus.BOX_KEYS}
+    head = (f"refocus {a['config']}: {n_boxes['faces']} face, {n_boxes['hot']} hot, {n_boxes['props']} prop, "
+            f"{n_boxes['quiet']} quiet boxes; {how}; body {v['body']:g}, bg_near {v['bg_near']:g}, "
+            f"bg_far {v['bg_far']:g}, hot {v['hot']:g}, prop {v['prop']:g}")
+    info = _focus_lines(f) + _cut_lines(log)
+    if a.get("show"):
+        rep = C.Report()
+        rep.add(head + " (preview: nothing changed)")
+        rep.lines += info
+        _show_focus(ctx, rep, p, f, cfg)
+        rep.next = f"pixelcanvas refocus {a['config']}   (render it)"
+        return rep
+    stored = {k: cfg.get(k, []) or [] for k in refocus.BOX_KEYS}
+    stored["params"] = {k: v[k] for k in refocus.DEFAULTS}
+
+    def mutate(d_, focus_, pins_):
+        return d_, f, pins_
+
+    def also_write():
+        if store is not None:
+            Image.fromarray(store).save(p.root / PERSON)
+        if not (p.root / SOURCE).exists():
+            Image.fromarray(src_u8).save(p.root / SOURCE)
+    rep = rerender(ctx, f"refocus {os.path.basename(str(a['config']))}", None, mutate, [head] + info,
+                   cfg=stored, also_write=also_write)
+    rep.next = ("pixelcanvas refocus --show   (the focus map over the picture; adjust the boxes or params and "
+                "refocus again, or undo)")
+    return rep
+
+
+COMMANDS = {"decompose": cmd_decompose, "focus": cmd_focus, "show": cmd_show, "refocus": cmd_refocus}
 
 
 def install(commands: Dict) -> None:
