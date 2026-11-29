@@ -77,7 +77,7 @@ pixelcanvas strokes render blue.json --out proof.png --overlay reference.png
 
 To start from a recorded painting step instead of detecting lines in an image, run `pixelcanvas strokes from-step pic.pixelcanvas --step 7 --geometry-only --out step7.json`. It copies the recorded Stroke/Streak trajectories of that applied step, not its brush rendering or full raster. Choose an output outside the project.
 
-`list --json` gives scriptable summaries. Use `--box 0,0,500,1000` to select strokes anchored in the left half. Each edit writes a different JSON file, so the source stays ready for another variation. See the [portable stroke recipes](skills/pixelcanvas/portable-strokes.md) for moving, resizing, hiding and replaying selections, or the [v1 format and JSON Schema](docs/STROKE-FORMAT.md) to read and write these files in another tool.
+`list --json` gives scriptable summaries. Use `--box 0,0,500,1000` to select strokes anchored in the left half, or `--mask selection.png` to select whole paths by their anchor pixels. Each edit writes a different JSON file, so the source stays ready for another variation. To change geometry rather than ink style, [bend the middle of a pinned cord](examples/bend-stroke/). See the [portable stroke recipes](skills/pixelcanvas/portable-strokes.md) for units, mask format and replay, or the [v1 format and JSON Schema](docs/STROKE-FORMAT.md) to read and write these files in another tool.
 
 ## A redraw, command by command
 

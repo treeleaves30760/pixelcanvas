@@ -1,6 +1,9 @@
 """Portable file workflow through the public CLI, with no current painting project."""
 import json
+import os
 import shlex
+import struct
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -165,6 +168,164 @@ def test_half_open_box_uses_path_anchor_not_stroke_bounds(tmp_path, monkeypatch)
     Path("one.json").write_text(json.dumps(doc))
     assert listing("one.json", "--box", "0,0,500,1000")["strokes"] == []
     assert listing("one.json", "--box", "500,500,1000,1000")["strokes"][0]["id"] == "center"
+
+
+CORD_DEMO = Path(__file__).resolve().parents[1] / "examples" / "bend-stroke"
+
+
+@pytest.fixture
+def cord(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    src = Path("taut.json")
+    src.write_bytes((CORD_DEMO / "taut.json").read_bytes())
+    return src
+
+
+def test_list_pin_uses_native_anchor_before_report_rounding(cord, monkeypatch):
+    boxes = []
+    ellipse = ImageDraw.ImageDraw.ellipse
+
+    def record_pin(draw, xy, **kwargs):
+        boxes.append(xy)
+        return ellipse(draw, xy, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "ellipse", record_pin)
+    page = listing(cord, "--ids", "cord", "--preview", "cord-id.png")
+    assert page["strokes"][0]["anchor"] == [500, 303.571]  # presentation units only
+    assert boxes == [(126, 32, 130, 36)]  # 2px pin around floor((128, 34)), not (128, 33)
+
+
+def test_bend_cord_portable_proof(cord):
+    original = cord.read_bytes()
+    ok("render", cord, "--out", "before.png")
+    report = ok("edit", cord, "--ids", "cord", "--bend", "0,375", "--at", ".5", "--radius", ".5",
+                "--out", "slack.json", "--preview", "after.png")
+    assert "1/1 selected centerlines changed" in report
+    assert cord.read_bytes() == original
+    before = json.loads(original)["paths"]
+    after = json.loads(Path("slack.json").read_bytes())["paths"]
+    assert after == json.loads((CORD_DEMO / "slack.json").read_bytes())["paths"]
+    assert [p["id"] for p in before] == [p["id"] for p in after]
+    for old, new in zip(before, after):
+        if old["id"] != "cord":
+            assert new == old
+            continue
+        assert (new["points"][0], new["points"][-1]) == ([24, 34], [232, 34])
+        assert [128, 76] in new["points"]  # normalized dy=375 on 112px => +42, exactly at half arclength
+        assert (new["color"], new["hidden"]) == (old["color"], old["hidden"])
+        # All original stations still occur, in order, with unchanged diameters.
+        original_x = [x for x, y in old["points"]]
+        stations = [(x, w) for (x, _), w in zip(new["points"], new["widths"]) if x in original_x]
+        assert stations == list(zip(original_x, old["widths"]))
+    cord.unlink()  # replay requires only the edited portable JSON
+    ok("render", "slack.json", "--out", "replay.png")
+    before, after = [np.asarray(Image.open(name)) for name in ("before.png", "after.png")]
+    assert np.array_equal(after, np.asarray(Image.open("replay.png")))
+    assert before[34, 128, 1] < 100 and after[34, 128, 1] == 255
+    assert after[76, 128, 1] < 100 and before[76, 128, 1] == 255
+    assert np.array_equal(before[:, :22], after[:, :22])
+
+
+def test_bend_units_and_defaults(cord):
+    ok("edit", cord, "--ids", "cord", "--bend", "-125,125", "--out", "default.json")
+    ok("edit", cord, "--ids", "cord", "--bend", "-125,125", "--at", ".5", "--radius", ".3", "--out", "explicit.json")
+    assert Path("default.json").read_bytes() == Path("explicit.json").read_bytes()
+    path = next(p for p in json.loads(Path("default.json").read_bytes())["paths"] if p["id"] == "cord")
+    assert [128 - 32, 34 + 14] in path["points"]
+    ok("edit", cord, "--ids", "cord", "--bend", "0,125", "--at", ".25", "--radius", ".125", "--out", "local.json")
+    pts = next(p["points"] for p in json.loads(Path("local.json").read_bytes())["paths"] if p["id"] == "cord")
+    assert [76, 48] in pts and [128, 34] in pts
+
+
+def test_invalid_bend_never_publishes_a_partial_edit(cord):
+    for flags in (["--at", ".25"], ["--radius", ".3"], ["--bend", "50"], ["--bend", "nan,0"],
+                  ["--bend", "1,0", "--radius", "0"], ["--bend", "1,0", "--at", "1"],
+                  ["--bend", "1,0", "--delete"]):
+        bad("edit", cord, "--all", "--color", "#000000", *flags, "--out", "bad.json", "--preview", "bad.png")
+    bad("edit", cord, "--all", "--bend", "5,0", "--delete", "--out", "bad.json")
+    bad("edit", cord, "--ids", "cord", "--bend", "0,10", "--out", "proof.png/out.json", "--preview", "proof.png")
+    assert not Path("proof.png").exists()
+    assert not Path("bad.json").exists() and not Path("bad.png").exists()
+
+
+def test_mask_selects_whole_paths_at_threshold_and_pages(cord):
+    mask = Image.new("L", (256, 112), 127)
+    name = "selection mask.png"
+    mask.putpixel((128, 34), 128)  # the rest of the cord is outside the mask
+    mask.save(name)
+    assert listing(cord, "--mask", name)["strokes"] == listing(cord, "--ids", "cord")["strokes"]
+    ok("edit", cord, "--mask", name, "--bend", "0,250", "--move", "0,125", "--out", "moved.json")
+    path = next(p for p in json.loads(Path("moved.json").read_bytes())["paths"] if p["id"] == "cord")
+    assert path["points"][0] == [24, 48] and path["points"][-1] == [232, 48]  # whole path translated
+    assert [128, 76] in path["points"]  # bend and move both applied to the original selection
+    mask.putpixel((232, 34), 255)
+    mask.save(name)
+    page = ok("list", cord, "--mask", name, "--limit", "1")
+    argv = shlex.split(page.split("NEXT: ")[-1])
+    assert listing(cord, "--mask", name)["matched"] == 2
+    assert "matched 2; offset 1; showing 1" in ok(*argv[2:])
+    for clash in (["--ids", "cord"], ["--box", "0,0,1000,1000"]):
+        bad("list", cord, "--mask", name, *clash)
+    bad("edit", cord, "--all", "--mask", name, "--hide", "--out", "bad.json")
+    assert not Path("bad.json").exists()
+
+
+@pytest.mark.parametrize("depth", [2, 4])
+def test_mask_rejects_packed_grayscale(cord, depth):
+    # PNG with black scanlines at the right size; Pillow expands these to mode L.
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", 256, 112, depth, 0, 0, 0, 0)
+    data = zlib.compress(bytes((1 + 256 * depth // 8) * 112))
+    Path("packed.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
+    assert "8-bit grayscale PNG" in bad("list", cord, "--mask", "packed.png")
+
+
+def test_mask_format_size_and_direct_overwrites(cord):
+    path = Path("mask.png")
+    for mode, dims in [("RGB", (256, 112)), ("P", (256, 112)), ("1", (256, 112)), ("L", (112, 256))]:
+        Image.new(mode, dims).save(path)
+        bad("list", cord, "--mask", path, "--preview", "bad.png")
+    gray = Image.new("L", (256, 112), 255)
+    for options in ({"format": "JPEG"}, {"transparency": 0},
+                    {"save_all": True, "append_images": [Image.new("L", gray.size, 0)]}):
+        gray.save(path, **options)
+        bad("list", cord, "--mask", path, "--preview", "bad.png")
+    gray.save(path)
+    data = path.read_bytes()
+    bad("list", cord, "--mask", path, "--preview", path)
+    bad("edit", cord, "--mask", path, "--hide", "--out", "bad.json", "--preview", path)
+    assert path.read_bytes() == data
+    assert not Path("bad.png").exists() and not Path("bad.json").exists()
+
+
+def test_mask_next_does_not_offer_to_overwrite_it(cord):
+    mask = cord.with_suffix(".render.png")
+    Image.new("L", (256, 112), 255).save(mask)
+    assert "NEXT: pixelcanvas help strokes render" in ok("list", cord, "--mask", mask)
+
+
+def test_mask_hardlink_output_guard(cord):
+    path = Path("mask.png")
+    Image.new("L", (256, 112), 255).save(path)
+    try:
+        os.link(path, "linked.json")
+    except OSError as exc:
+        pytest.skip(f"hard-link creation unavailable on this host: {exc}")
+    bad("edit", cord, "--mask", path, "--hide", "--out", "linked.json")
+    assert Path("linked.json").samefile(path)
+
+
+def test_mask_symlink_preview_guard(cord):
+    Image.new("L", (256, 112), 255).save("mask.png")
+    alias = Path("alias.png")
+    try:
+        alias.symlink_to("mask.png")
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable on this host: {exc}")
+    bad("list", cord, "--mask", "mask.png", "--preview", alias)
+    assert alias.is_symlink()
 
 
 def test_help_and_invalid_files(tmp_path, monkeypatch):
