@@ -74,6 +74,15 @@ jobs:
           /tmp/v/bin/python -m pixelcanvas --version
           /tmp/v/bin/pixelcanvas install-skill --to /tmp/skills
           test -f /tmp/skills/pixelcanvas/SKILL.md
+          # Run outside the source tree: a working checkout must not mask a broken wheel.
+          cd /tmp
+          /tmp/v/bin/pixelcanvas help strokes
+          mkdir -p /tmp/pc-host/custom_nodes
+          /tmp/v/bin/python -m pixelcanvas install-comfyui --to /tmp/pc-host/custom_nodes
+          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Trace and edit strokes.json'
+          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Recolor a photo region.json'
+          test -f /tmp/pc-host/custom_nodes/comfyui_pixelcanvas/api_prompts/trace_edit_api.json
+          test -f /tmp/pc-host/custom_nodes/comfyui_pixelcanvas/LICENSE
 
       - uses: actions/upload-artifact@v4
         with:

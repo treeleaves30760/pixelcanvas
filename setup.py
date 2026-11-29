@@ -1,11 +1,11 @@
 """Package discovery for setuptools; all metadata lives in pyproject.toml.
 
-Finds pixelcanvas and adds pixelcanvas.skill: the skill folder skills/pixelcanvas, mapped
-into the package in [tool.setuptools.package-dir] of pyproject.toml so the wheel carries SKILL.md for
-`pixelcanvas install-skill`.
+The skill and ComfyUI adapter live beside the checkout's Python package. Map them into
+its wheel so the two install commands can copy the same files without a source tree.
 """
 from setuptools import find_packages, setup
 
-SKILL = ["pixelcanvas.skill"]
+# The ComfyUI adapter is copied into the host on request; importing pixelcanvas does not load it.
+PACKS = ["pixelcanvas.skill", "pixelcanvas._comfyui"]
 
-setup(packages=find_packages(include=["pixelcanvas", "pixelcanvas.*"]) + SKILL)
+setup(packages=find_packages(include=["pixelcanvas", "pixelcanvas.*"]) + PACKS)

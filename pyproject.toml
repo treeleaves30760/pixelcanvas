@@ -51,10 +51,12 @@ pixelcanvas = "pixelcanvas.cli:main"
 # `pixelcanvas install-skill` copies it from; a checkout keeps using skills/pixelcanvas unchanged.
 [tool.setuptools.package-dir]
 "pixelcanvas.skill" = "skills/pixelcanvas"
+"pixelcanvas._comfyui" = "integrations/comfyui_pixelcanvas"
 
 [tool.setuptools.package-data]
 "pixelcanvas" = ["*.json"]
 "pixelcanvas.skill" = ["*.md", "**/*.md", "**/*.json"]
+"pixelcanvas._comfyui" = ["README.md", "LICENSE", "example_workflows/*.json", "api_prompts/*.json"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["__pycache__/*", "*.pyc", "**/__pycache__/*"]

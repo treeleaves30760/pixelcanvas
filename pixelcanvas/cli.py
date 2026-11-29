@@ -743,7 +743,8 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
             "fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   "
             "text \"<string>\" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts")
     rep.add("other:   layer  export <file.png> [--psd] [--ora] [--timelapse film.gif|film.mp4] [--stages dir]   "
-            "do \"<cmd>; <cmd>\" | do @steps.txt   help [command,command]   install-skill [--opencode | --to DIR] [--force]")
+            "do \"<cmd>; <cmd>\" | do @steps.txt   help [command,command]   install-skill [--opencode | --to DIR] [--force]   "
+            "install-comfyui --to CUSTOM_NODES")
     if args:
         c = args[0].lower()
         if c in USAGE:
@@ -3496,6 +3497,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             v = "dev"
         print(f"pixelcanvas {v}")
         return 0
+    if args and args[0] == "install-comfyui":
+        from .comfy_install import main as install_comfyui
+        return install_comfyui(args[1:])
     if args and args[0] == "install-skill":
         from .skill_install import main as install_skill
         return install_skill(args[1:])
