@@ -24,6 +24,8 @@ EXAMPLES = {
     "from-step": "pixelcanvas strokes from-step pic.pixelcanvas --step 1 --geometry-only --out step1.json",
     "list": "pixelcanvas strokes list drawing.json --box 0,0,500,1000",
     "edit": 'pixelcanvas strokes edit drawing.json --box 0,0,500,1000 --color "#963d50" --out rose.json',
+    "pick": "pixelcanvas strokes pick drawing.json --near 500,500 --radius 8 --json",
+    "split": "pixelcanvas strokes split drawing.json --id p0001 --new-id tail --at 0.5 --out split.json",
     "render": "pixelcanvas strokes render rose.json --out rose.png",
 }
 
@@ -31,8 +33,10 @@ EXAMPLES = {
 def _spec(verb, names, flags=()):
     opts = dict.fromkeys(names.split(), "value")
     opts.update(dict.fromkeys(flags, "flag"))
-    return Spec(EXAMPLES[verb], ["input"], opts, min_pos=1,
-                alias={"output": "out", "to": "out", "id": "ids"})
+    alias = {"output": "out", "to": "out"}
+    if "ids" in opts:
+        alias["id"] = "ids"
+    return Spec(EXAMPLES[verb], ["input"], opts, min_pos=1, alias=alias)
 
 
 SPECS = {
@@ -40,6 +44,8 @@ SPECS = {
     "from-step": _spec("from-step", "out preview step", ["geometry-only"]),
     "list": _spec("list", "ids box mask offset limit preview", ["json"]),
     "edit": _spec("edit", "out preview ids box mask color width-scale move bend at radius", ["all", "hide", "show", "delete"]),
+    "pick": _spec("pick", "near radius limit", ["json"]),
+    "split": _spec("split", "id new-id at out preview"),
     "render": _spec("render", "out overlay background"),
 }
 
@@ -48,6 +54,8 @@ SYNTAX = {
     "from-step": "from-step PROJECT.pixelcanvas --step N --geometry-only --out FILE.json [--preview FILE.png]",
     "list": "list FILE.json [--ids ID,ID | --box X0,Y0,X1,Y1 | --mask MASK.png] [--offset N --limit N] [--preview IDs.png] [--json]",
     "edit": "edit IN.json --out NEW.json (--ids ID,ID | --box X0,Y0,X1,Y1 | --mask MASK.png | --all) [edits] [--preview FILE.png]",
+    "pick": "pick FILE.json --near X,Y [--radius PX] [--limit N] [--json]",
+    "split": "split IN.json --id ID --new-id TAIL_ID --at FRACTION --out NEW.json [--preview FILE.png]",
     "render": "render FILE.json --out FILE.png [--overlay IMAGE | --background transparent|#rrggbb]",
 }
 
@@ -71,6 +79,14 @@ def help_lines(sub):
         lines.append("  --bend DX,DY [--at FRACTION --radius FRACTION] pulls the path locally with its endpoints pinned. "
                      "Both are fractions of path length: 0 < at < 1 (default .5), 0 < radius <= 1 (default .3).")
         lines.append("  --move and --bend deltas use 1000 units per canvas axis (right, down); JSON points/widths use source pixels.")
+    if "pick" in verbs:
+        lines.append("  Find nearby visible centerlines without editing. --near uses 0..1000 on each canvas axis; "
+                     "--radius is in source pixels (default 8). Return up to --limit hits (default 8).")
+        lines.append("  --json returns {\"hits\":[...]} with unrounded point_px, distance_px and at; "
+                     "use id and at with split only if can_split is true.")
+    if "split" in verbs:
+        lines.append("  Cut one path at a fraction of its length (0 < at < 1). The head keeps its ID; "
+                     "the tail takes an unused ID and paints next. Separate strokes can antialias differently.")
     lines.append(f"  EXAMPLE: {EXAMPLES[verbs[0]]}")
     return lines
 
@@ -360,6 +376,40 @@ def _edit(src, doc, a):
     return out, rep
 
 
+def _pick(src, doc, a):
+    from .stroke_pick import nearest_paths
+
+    if "near" not in a:
+        raise ValueError("pick requires --near X,Y in 0..1000 canvas units")
+    x, y = _numbers(a["near"], 2, "near")
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        raise ValueError("--near requires 0..1000 on each canvas axis")
+    point = (x * doc.width / 1000, y * doc.height / 1000)
+    radius = _num(a.get("radius", 8), "radius")
+    hits = nearest_paths(doc, point=point, radius=radius, limit=_integer(a.get("limit", 8), "limit", 1))
+    if a.get("json"):
+        return _JSONReport({"hits": hits})
+    rep = Report([f"pick: {len(hits)} hits within {radius:g} source px of {point[0]:g},{point[1]:g}",
+                  "id  projected(x,y px)  distance(px)  at  can_split"], next=_next("list", src), max_lines=len(hits) + 3)
+    for h in hits:
+        px, py = h["point_px"]
+        rep.add(f"{h['id']}  {px:.3f},{py:.3f}  {h['distance_px']:.3f}  {h['at']!r}  "
+                f"{'yes' if h['can_split'] else 'no'}")
+    return rep
+
+
+def _split(src, doc, a):
+    from .stroke_sculpt import split_path
+
+    if not all(k in a for k in ("id", "new-id", "at")):
+        raise ValueError("split requires --id ID, --new-id TAIL_ID and --at FRACTION")
+    at = _num(a["at"], "at")
+    out = split_path(doc, path_id=a["id"], new_id=a["new-id"], at=at)
+    rep = Report([f"split: head {a['id']}, tail {a['new-id']} at {at!r} of path length; input {src} kept",
+                  f"before: {_summary(doc)}", f"after:  {_summary(out)}"])
+    return out, rep
+
+
 def _outside_project(path, project):
     """Guard both the directory entry replaced by rename and any aliased target.
 
@@ -421,7 +471,7 @@ def cmd_strokes(ctx, args):
         if "mask" in a:
             a["mask"] = _input(a["mask"])
             inputs.append(a["mask"])
-        if verb in ("trace", "edit"):
+        if verb in ("trace", "edit", "split"):
             dest = _output(a, "out", ".json", inputs)
             inputs.append(dest)
         preview = _output(a, "preview", ".png", inputs) if "preview" in a else None
@@ -435,8 +485,10 @@ def cmd_strokes(ctx, args):
             doc = flow.loads_paths(f.read(flow.MAX_JSON_BYTES + 1))
         if verb == "list":
             return _list(src, doc, a, preview)
-        if verb == "edit":
-            edited, rep = _edit(src, doc, a)
+        if verb == "pick":
+            return _pick(src, doc, a)
+        if verb in ("edit", "split"):
+            edited, rep = _edit(src, doc, a) if verb == "edit" else _split(src, doc, a)
             before = flow.render_paths(doc) if preview is not None else None
             return _save_doc(edited, dest, preview, rep, before, "input drawing")
         ref = _input(a["overlay"]) if "overlay" in a else None
