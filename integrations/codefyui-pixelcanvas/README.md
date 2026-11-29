@@ -51,6 +51,10 @@ To edit just one stroke, run the example, copy an ID from **Upper-half path IDs*
 
 Already using a **text-to-image** node? Connect its RGB `IMAGE` output to `pixelcanvas:TraceStrokes.image`, or read a previously saved result using `ImageReader` so repeated edits don't run generation again. None of these offline examples requires a provider.
 
+### Return the whole drawing to another tool
+
+The Inspector shows a summary; long strings in its preview may be shortened. To get the actual document, work on a copy of your **offline** graph. Connect `EditStrokes.document` (or `TraceStrokes.document` for the original) to the stock `GraphOutput.value`; set its `name` to `drawing`. Save the graph under a new name. A client using CodefyUI's normal authenticated graph-as-a-function API can check `GET /api/graph/contract/{name}`, then call `POST /api/graph/run/{name}` with `{"inputs":{},"device":"cpu"}` for a graph without required inputs. On success, save the returned `outputs.drawing` **string itself** to a new `.json` file, not the surrounding HTTP response or the inspection report. `pixelcanvas strokes render drawing.json --out replay.png` should work with no original photo. Calling this endpoint **runs** the graph; replace any paid generator with an approved saved image before doing so.
+
 ## Node reference
 
 Use the qualified IDs below in saved graphs. All `document` inputs and outputs are **STRING** ports carrying `pixelcanvas.stroke-paths` v1 JSON. IDs, paint order, geometry, per-vertex diameters, colors and hidden state survive transport through a graph. Do not wire an inspection report into a document port.
