@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Trace a reference, or take Stroke/Streak geometry from an applied project step, into a portable document of editable paths. Inspect stable IDs; recolor, widen, move, hide or remove selected strokes; render on paper, on the source photo or with transparency. See [the mug study](examples/stroke-flow/).
+- Trace a reference, or take Stroke/Streak geometry from an applied project step, into a portable document of editable paths. Inspect stable IDs; recolor, widen, move, hide or remove selected strokes; render on paper, on the source photo or with transparency. Use a binary mask to select whole paths by their anchors, or bend the middle of a path while keeping its endpoints fixed. See [the mug study](examples/stroke-flow/) and the [pinned-cord example](examples/bend-stroke/).
 - Install [ComfyUI custom nodes](integrations/comfyui_pixelcanvas/) into an existing host with `pixelcanvas install-comfyui --to CUSTOM_NODES`; drag in a workflow to edit linework or change a seed-selected photo region.
 - The [CodefyUI pack](integrations/codefyui-pixelcanvas/) brings the same documents to graphs, includes an agent skill, and generates scenes from local kits. Offline editing needs neither a provider key nor network access.
 

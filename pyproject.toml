@@ -34,7 +34,7 @@ requires-python = ">=3.9"
 dependencies = ["numpy>=1.22", "Pillow>=9.1", "opencv-python-headless", "scikit-image", "scipy"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist"]
+test = ["pytest", "pytest-xdist", "jsonschema>=4.18"]
 
 [project.urls]
 Homepage = "https://github.com/treeleaves30760/pixelcanvas"

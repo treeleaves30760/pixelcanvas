@@ -81,6 +81,8 @@ jobs:
           /tmp/v/bin/python -m pixelcanvas install-comfyui --to /tmp/pc-host/custom_nodes
           test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Trace and edit strokes.json'
           test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Recolor a photo region.json'
+          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Re-ink the mug glaze.json'
+          /tmp/v/bin/python -c "from importlib.resources import files; assert files('pixelcanvas').joinpath('stroke_paths.v1.schema.json').is_file()"
           test -f /tmp/pc-host/custom_nodes/comfyui_pixelcanvas/api_prompts/trace_edit_api.json
           test -f /tmp/pc-host/custom_nodes/comfyui_pixelcanvas/LICENSE
 
