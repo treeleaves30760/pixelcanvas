@@ -8,7 +8,9 @@ Render or serialize ``bent`` with pixelcanvas.stroke_flow, just like ``doc``.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from dataclasses import replace
+from fractions import Fraction
 from itertools import accumulate
 
 import numpy as np
@@ -16,7 +18,7 @@ import numpy as np
 from . import stroke_flow_doc as schema
 from .stroke_flow import StrokeDocument, path_anchor, select_paths
 
-__all__ = ["select_mask", "bend_paths"]
+__all__ = ["select_mask", "bend_paths", "split_path"]
 
 
 def select_mask(doc: StrokeDocument, mask: np.ndarray) -> tuple:
@@ -130,3 +132,78 @@ def bend_paths(doc: StrokeDocument, *, ids, delta, at=.5, radius=.3) -> StrokeDo
         paths.append(q)
     # v1 validates the final length and raster-work budgets as well as the counts.
     return StrokeDocument(doc.width, doc.height, paths) if changed else doc
+
+
+def _split_station(path, at):
+    """Return prefix stop, suffix start, and the point/width to join onto both."""
+    pts, widths = path.points, path.widths
+    if len(pts) < 2:
+        raise ValueError("cannot split a zero-length path")
+    arc = list(accumulate(_ticks(math.dist(a, b) for a, b in zip(pts, pts[1:])), initial=0))
+    total = arc[-1]
+    if not total:
+        raise ValueError("cannot split a zero-length path")
+    num, den = at.as_integer_ratio()
+    target = num * total
+    hi = next(i for i, s in enumerate(arc) if s * den >= target)
+    lo = hi - 1
+
+    if arc[hi] * den == target:
+        return hi, hi + 1, pts[hi], widths[hi]  # first station at that exact distance
+    # A normalized vertex fraction need not be binary-exact (e.g. 1/3).
+    # Reuse a matching endpoint, unless both ends of a tiny segment round to
+    # `at`: then only the exact arc target distinguishes the requested position.
+    matches = [i for i in (lo, hi) if arc[i] / total == at]
+    if len(matches) == 1:
+        j = bisect_left(arc, arc[matches[0]])
+        return j, j + 1, pts[j], widths[j]
+
+    t = Fraction(target - arc[lo] * den, (arc[hi] - arc[lo]) * den)
+
+    def lerp(a, b):
+        return float((1 - t) * Fraction(a) + t * Fraction(b))
+
+    cut = tuple(lerp(a, b) for a, b in zip(pts[lo], pts[hi]))
+    width = lerp(widths[lo], widths[hi])
+    for j in (lo, hi):
+        if (cut, width) == (pts[j], widths[j]):  # no extra identical station after rounding
+            return j, j + 1, cut, width
+    return hi, hi, cut, width
+
+
+def split_path(doc: StrokeDocument, *, path_id, new_id, at) -> StrokeDocument:
+    """Split one path at ``0 < at < 1`` of its current Euclidean arclength.
+
+    The prefix keeps ``path_id``; the suffix takes the unused ``new_id`` immediately
+    after it in paint order. Both share a cut point and diameter, interpolated on
+    the containing segment. At an existing normalized station, reuse its point and
+    diameter. If both ends of the cut segment round to the requested fraction,
+    exact accumulated distance decides the cut. In a co-located run the first
+    station is shared; subsequent width changes stay on the suffix. All other
+    stations retain order and widths.
+    Invalid IDs, zero-length input or output halves, and over-budget documents raise
+    ValueError without changing the source. Geometry is split, not raster coverage.
+    """
+    schema._document(doc)
+    path_id, new_id = schema._id(path_id), schema._id(new_id)
+    at = schema._number(at, 0., 1., "at")
+    if not 0 < at < 1:
+        raise ValueError("split requires 0 < at < 1")
+    indices = {p.id: i for i, p in enumerate(doc.paths)}
+    if path_id not in indices:
+        raise ValueError(f"unknown path id: {path_id}")
+    if new_id in indices:
+        raise ValueError(f"path id already in use: {new_id}")
+    if len(doc.paths) >= schema.MAX_PATHS:
+        raise ValueError("split exceeds path budget")
+
+    i = indices[path_id]
+    p = doc.paths[i]
+    stop, start, cut, width = _split_station(p, at)
+    prefix = p.points[:stop] + (cut,)
+    suffix = (cut,) + p.points[start:]
+    if all(pt == cut for pt in prefix) or all(pt == cut for pt in suffix):
+        raise ValueError("split would produce a zero-length path")
+    a = replace(p, points=prefix, widths=p.widths[:stop] + (width,))
+    b = replace(p, id=new_id, points=suffix, widths=(width,) + p.widths[start:])
+    return StrokeDocument(doc.width, doc.height, doc.paths[:i] + (a, b) + doc.paths[i + 1:])
