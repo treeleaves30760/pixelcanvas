@@ -705,13 +705,15 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
         rep.max_lines = 200
         rep.next = "run the EXAMPLE with your values"
         return rep
-    rep.add("pixelcanvas: a paint program. Coordinates are 0-1000 on each axis (x right, y down).")
+    rep.add("pixelcanvas: a paint program. Coordinates default to 0-1000 on each axis (x right, y down); "
+            "--window-px uses source pixels.")
     rep.add("after each command: read the report, open VIEW (the canvas) and, to compare, VIEW-REF (the reference)")
     rep.add("setup:   new  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo")
     rep.add("look:    look [region|box] [--show both|canvas|ref|diff|marks|layers] [--grid]   marks   pick   "
             "palette   score")
     rep.add("regions: region add <name> --marks 3,4 | --box x0,y0,x1,y1 | --poly \"x,y ...\" | --wand x,y  "
             "[--focus 1-3]; region rest background; region focus <name> 3; region list; region remove <name>")
+    rep.add("files (regional detail):  strokes trace --window-px X0,Y0,X1,Y1   strokes append (add detail paths)")
     rep.add("stages:  sketch  ink  flat  shade  paint [--size N]  airbrush  detail [--level 2|1]  dot  retouch <region>   "
             "(each takes a region, default all; no options = the engine's own settings for the style)")
     rep.add("hand:    stroke  fill  shape  gradient  erase  smooth  adjust   (act on the stage's layer or --layer)")
@@ -3395,7 +3397,8 @@ def run(argv: List[str]) -> Tuple[int, str]:
         if argv[1:2] == ["help"]:
             argv = ["help", "strokes", *argv[2:]]
         elif any(t in ("--help", "-h", "-?") for t in argv[1:]):
-            argv = ["help", "strokes", *[v for v in argv[1:2] if v in HELP_SUBWORDS["strokes"]]]
+            from .cli_strokes import SPECS as stroke_actions
+            argv = ["help", "strokes", *[v.lower() for v in argv[1:2] if v.lower() in stroke_actions]]
     elif len(argv) > 1 and any(t in ("--help", "-h", "-?", "help") for t in argv[1:]) and argv[0] != "text":
         argv = ["help", argv[0]]
     if argv[0].lower() in ("pose", "block", "dress", "prop", "hair3d", "scene") and argv[1:2] == ["list"]             and not _has_project(proj):

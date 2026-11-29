@@ -21,6 +21,7 @@ from .project import load_image_rgb
 
 EXAMPLES = {
     "trace": "pixelcanvas strokes trace reference.png --out drawing.json",
+    "append": "pixelcanvas strokes append base.json --detail patch.json --prefix detail- --out combined.json",
     "from-step": "pixelcanvas strokes from-step pic.pixelcanvas --step 1 --geometry-only --out step1.json",
     "list": "pixelcanvas strokes list drawing.json --box 0,0,500,1000",
     "edit": 'pixelcanvas strokes edit drawing.json --box 0,0,500,1000 --color "#963d50" --out rose.json',
@@ -36,7 +37,8 @@ def _spec(verb, names, flags=()):
 
 
 SPECS = {
-    "trace": _spec("trace", "out preview max-paths"),
+    "trace": _spec("trace", "out preview max-paths window-px"),
+    "append": _spec("append", "detail prefix out preview"),
     "from-step": _spec("from-step", "out preview step", ["geometry-only"]),
     "list": _spec("list", "ids box mask offset limit preview", ["json"]),
     "edit": _spec("edit", "out preview ids box mask color width-scale move bend at radius", ["all", "hide", "show", "delete"]),
@@ -44,7 +46,8 @@ SPECS = {
 }
 
 SYNTAX = {
-    "trace": "trace IMAGE --out FILE.json [--max-paths N] [--preview FILE.png]",
+    "trace": "trace IMAGE --out FILE.json [--window-px X0,Y0,X1,Y1] [--max-paths N] [--preview FILE.png]",
+    "append": "append BASE.json --detail PATCH.json --prefix PREFIX --out NEW.json [--preview FILE.png]",
     "from-step": "from-step PROJECT.pixelcanvas --step N --geometry-only --out FILE.json [--preview FILE.png]",
     "list": "list FILE.json [--ids ID,ID | --box X0,Y0,X1,Y1 | --mask MASK.png] [--offset N --limit N] [--preview IDs.png] [--json]",
     "edit": "edit IN.json --out NEW.json (--ids ID,ID | --box X0,Y0,X1,Y1 | --mask MASK.png | --all) [edits] [--preview FILE.png]",
@@ -59,6 +62,12 @@ def help_lines(sub):
         if verb not in SPECS:
             raise UsageError(f"unknown strokes action {verb!r}", "pixelcanvas help strokes")
         lines.append("  " + SYNTAX[verb])
+    if "trace" in verbs:
+        lines.append("  --window-px traces inside integer source-pixel bounds [x0,x1) x [y0,y1); "
+                     "the document keeps the full image size and coordinate frame.")
+    if "append" in verbs:
+        lines.append("  Keep the base, then paint the detail paths in order on the same-size canvas. "
+                     "--prefix is added to each detail ID; resulting IDs must be valid and unused.")
     if "from-step" in verbs:
         lines.append("  Read Stroke/Streak paths from one applied step, not its brush appearance or composite. "
                      "Write both outputs outside the source project.")
@@ -122,6 +131,11 @@ def _output(a, key, ext, inputs):
     return dest
 
 
+def _load_doc(path):
+    with path.open("rb") as f:
+        return flow.loads_paths(f.read(flow.MAX_JSON_BYTES + 1))
+
+
 def _num(text, name):
     try:
         value = float(text)
@@ -174,9 +188,46 @@ def _image(path):
         return load_image_rgb(f)
 
 
+def _publish_pair(json_tmp, png_tmp, dest, preview):
+    """Publish a staged pair; on error restore the old JSON directory entry."""
+    backup = None
+    staged = json_tmp.stat()
+    try:
+        if os.path.lexists(dest):
+            # Same-filesystem rename preserves symlinks and avoids copying an
+            # arbitrarily large previous output. Never discard it on rollback failure.
+            backup = Path(tempfile.mkdtemp(dir=dest.parent)) / "previous"
+            dest.replace(backup)
+        json_tmp.replace(dest)
+        png_tmp.replace(preview)
+    except (OSError, KeyboardInterrupt):
+        # Do not follow a replacement symlink or undo a later writer's save.
+        try:
+            current = dest.lstat()
+        except FileNotFoundError:
+            current = None
+        ours = current is not None and os.path.samestat(current, staged)
+        if backup is not None and os.path.lexists(backup):
+            if current is not None and not ours:
+                raise OSError(f"{dest} changed during publication; original is at {backup}")
+            try:
+                os.replace(backup, dest)
+            except OSError as e:
+                raise OSError(f"could not restore {dest}; original is at {backup}: {e}") from e
+        elif ours:
+            dest.unlink(missing_ok=True)
+        raise
+    else:
+        if backup is not None:
+            backup.unlink()
+    finally:
+        if backup is not None and not os.path.lexists(backup):
+            backup.parent.rmdir()
+
+
 @contextmanager
-def _outputs(*dests):
-    """Encode all outputs before publishing any. Each rename is atomic; JSON goes first."""
+def _outputs(*dests, rollback=False):
+    """Stage all encodings. Optionally restore the JSON if publishing a pair fails."""
     with ExitStack() as cleanup:
         files = []
         for dest in dests:
@@ -188,6 +239,9 @@ def _outputs(*dests):
         yield files
         for f in files:
             f.close()
+        if rollback and len(dests) == 2:
+            _publish_pair(Path(files[0].name), Path(files[1].name), *dests)
+            return
         for i, (f, dest) in enumerate(zip(files, dests)):
             try:
                 Path(f.name).replace(dest)
@@ -217,8 +271,8 @@ def _png(doc, output, rep, background, reference=None, comparison="reference"):
     Image.fromarray(img).save(output, format="PNG")
 
 
-def _save_doc(doc, dest, preview, rep, reference=None, comparison="reference"):
-    with _outputs(*([dest, preview] if preview is not None else [dest])) as files:
+def _save_doc(doc, dest, preview, rep, reference=None, comparison="reference", *, rollback=False):
+    with _outputs(*([dest, preview] if preview is not None else [dest]), rollback=rollback) as files:
         files[0].write(flow.dumps_paths(doc).encode("utf-8"))
         if preview is not None:
             _png(doc, files[1], rep, (255, 255, 255), reference, comparison)
@@ -384,6 +438,21 @@ def _outside_project(path, project):
     return parent / path.name
 
 
+def _append(a):
+    from .stroke_region import append_paths
+
+    if not a.get("detail") or not a.get("prefix"):
+        raise ValueError("append requires --detail PATCH.json and --prefix PREFIX")
+    base, patch = _input(a["input"]), _input(a["detail"])
+    dest = _output(a, "out", ".json", [base, patch])
+    preview = _output(a, "preview", ".png", [base, patch, dest]) if "preview" in a else None
+    detail = _load_doc(patch)
+    doc = append_paths(_load_doc(base), detail, prefix=a["prefix"])
+    rep = Report([f"appended {len(detail.paths)} paths from {patch} with prefix {a['prefix']!r}; "
+                  f"base {base} kept", _summary(doc)])
+    return _save_doc(doc, dest, preview, rep, rollback=True)
+
+
 def _from_step(a):
     from .stroke_flow_native import from_step
 
@@ -414,6 +483,8 @@ def cmd_strokes(ctx, args):
         raise UsageError(f"unknown strokes action {verb!r}", "pixelcanvas help strokes")
     a = parse(args[1:], SPECS[verb])
     try:
+        if verb == "append":
+            return _append(a)
         if verb == "from-step":
             return _from_step(a)
         src = _input(a["input"])
@@ -428,11 +499,21 @@ def cmd_strokes(ctx, args):
         if verb == "trace":
             limit = _integer(a.get("max-paths", 1000), "max-paths", 1)
             rgb = _image(src)
+            if "window-px" in a:
+                from .stroke_region import trace_region
+
+                edges = a["window-px"].split(",")
+                if len(edges) != 4:
+                    raise ValueError("--window-px needs four comma-separated integer source pixels: X0,Y0,X1,Y1")
+                box = tuple(_integer(edge, "window-px", 0) for edge in edges)
+                doc = trace_region(rgb, box=box, max_paths=limit)
+                rep = Report([f"traced {src}, window {box} in source px: {_summary(doc)}"])
+                rep.view_note = "full-size placement preview"
+                return _save_doc(doc, dest, preview, rep, rollback=True)
             doc = flow.trace_paths(rgb, max_paths=limit)
             rep = Report([f"traced {src}: {_summary(doc)}"])
             return _save_doc(doc, dest, preview, rep, rgb)
-        with src.open("rb") as f:
-            doc = flow.loads_paths(f.read(flow.MAX_JSON_BYTES + 1))
+        doc = _load_doc(src)
         if verb == "list":
             return _list(src, doc, a, preview)
         if verb == "edit":
