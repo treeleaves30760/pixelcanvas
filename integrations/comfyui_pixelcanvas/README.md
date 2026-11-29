@@ -38,7 +38,17 @@ To re-ink **lines on the mug, not the pixels of the glaze**, open **[Re-ink the 
 
 For the API, **[trace_edit_api.json](api_prompts/trace_edit_api.json)** is a complete `POST /prompt` body for a running local server. Set `prompt["1"].inputs.image` to the name of a file already in the host's input list. From this directory, `curl --json @api_prompts/trace_edit_api.json http://127.0.0.1:8188/prompt` queues it. Use `GET /history/<prompt_id>`: `outputs["5"].images` identifies the host preview and `outputs["6"].text[0]` is the portable JSON. Render's outputs also connect to Comfy's normal Save Image and mask-processing nodes.
 
-Load Image is replaceable: feed an upstream generator's `IMAGE` directly into Trace or Recolor. For example, a host offering **OpenAI GPT Image** (`OpenAIGPTImageNodeV2`) can supply its output to either node. The provided workflow uses only local image loading; it does not require a model, API credentials, network, or a generation service. PixelCanvas nodes run on the CPU and do not open projects, write files, call subprocesses, or download anything.
+### Use a generated image
+
+The examples start with **Load Image** and need no model, credentials or service. An existing local generator that returns **RGB** can feed `Trace.image` or `Recolor.image` directly (use the decoded `IMAGE`, not a `LATENT`). With no local checkpoint, generate an RGB PNG with PixelCanvas's procedural scene kit, then load it in the same workflow. For example, using the Python environment above:
+
+```sh
+"$HOST_PYTHON" -c "from PIL import Image; from pixelcanvas.scene_flow import generate_scene; Image.fromarray(generate_scene(kit='corridor', time='sunset')).save('corridor.png')"
+```
+
+**Optional partner-node wiring (ComfyUI v0.46.4):** On a host where the operator has separately authorized generation, **OpenAI GPT Image** (`OpenAIGPTImageNodeV2`) outputs **RGBA** even for `background=opaque`. For an opaque result, connect its `IMAGE` (output 0) → **Split Image with Alpha** (`SplitImageWithAlpha`). Connect the splitter's **IMAGE** (output 0), *not* its MASK (output 1), to `Trace.image` or `Recolor.image`. Start with `n=1`, `size=1024x1024`. The [pinned node definition](https://github.com/Comfy-Org/ComfyUI/blob/4fcb66254e833ef1f22a81f8bcdd033b57579618/comfy_api_nodes/nodes_openai.py#L588-L653) offers `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2` and `gpt-image-1.5`; there is no bare `gpt-image-2.5` choice. This is a billed partner node, not a local model or a required dependency. No provided workflow calls it.
+
+[Split Image with Alpha](https://github.com/Comfy-Org/ComfyUI/blob/4fcb66254e833ef1f22a81f8bcdd033b57579618/comfy_extras/nodes_compositing.py#L165-L186) **drops** alpha; it does not composite onto paper. For a transparent image, first composite onto the intended opaque background and pass the resulting RGB. To iterate offline without regenerating, save the approved RGB image once, then use **Load Image** in the shipped graph. Copy `Inspect.json` to give an agent editable paths without transferring the source image. PixelCanvas nodes run on the CPU and do not open projects, write files, call subprocesses, or download anything.
 
 ## Node reference
 
