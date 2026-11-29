@@ -130,14 +130,34 @@ def _stroke(p):
 
 
 def path_anchor(path: StrokePath) -> tuple:
-    """Return the point halfway along the current path, in pixels, used by box selection."""
+    """Return the half-arclength point in source pixels, independent of traversal direction."""
+    from fractions import Fraction
+    from math import dist
+
     if type(path) is not StrokePath:
         raise ValueError("expected a StrokePath")
-    # Same half-arclength rule as ops.op_anchor, measured on the document's coordinates
-    # before the raster engine converts them to float32.
-    points = np.asarray(path.points, np.float64)
-    lengths = np.r_[0., np.cumsum(np.hypot(*np.diff(points, axis=0).T))]
-    return tuple(float(np.interp(lengths[-1] / 2, lengths, axis)) for axis in points.T)
+    pts = path.points
+    if len(pts) == 1:
+        return pts[0]
+
+    # Measured lengths are binary64, so their denominators are powers of two.
+    # A common tick unit lets us sum them exactly, without direction-dependent
+    # prefix rounding or a tolerance that could move a genuine subpixel anchor.
+    ratios = [dist(a, b).as_integer_ratio() for a, b in zip(pts, pts[1:])]
+    unit = max(d for _, d in ratios)
+    ticks = [n * (unit // d) for n, d in ratios]
+    remaining = sum(ticks)  # distance to the midpoint, in half-ticks
+    for i, length in enumerate(ticks):
+        if remaining == 0:
+            return pts[i]
+        if remaining < 2 * length:
+            # Round once per output coordinate. Swapping endpoints and weights
+            # gives the same float even if the midpoint is near a pixel edge.
+            t = Fraction(remaining, 2 * length)
+            return tuple(float((1 - t) * Fraction(a) + t * Fraction(b))
+                         for a, b in zip(pts[i], pts[i + 1]))
+        remaining -= 2 * length
+    return pts[-1]
 
 
 def select_paths(doc: StrokeDocument, *, ids=None, box=None) -> tuple:
