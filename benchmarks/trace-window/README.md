@@ -1,0 +1,25 @@
+# Trace-window benchmark
+
+[Findings and decision](RESULTS.md) · [prespecified protocol](PROTOCOL.md) · [288 case/method measurements](reference.csv) · [96 actual append measurements](reference-append.csv) · [reference versions and checksums](reference-meta.json)
+
+**Question:** can a human-selected window recover source detail lost in a full-frame trace? The suite uses six scene families, eight layouts each at two canvas sizes. It includes false positives on grain/fibers, missed dots, crossings at crop borders and broad-line controls; it is not a gallery of selected winners. No network, downloaded images, models, camera files, OS fonts, or user configuration are used. The source is deterministic RGB; targets are independently specified drawn segments and dot centres, not labels inferred from PixelCanvas output. These are *geometric* annotations, not a visual quality rating.
+
+## Reproduce from any directory
+
+Use Python with this project’s dependencies (including NumPy, OpenCV and SciPy). `B` below points to **this directory**; use new CSV filenames. The script does not create output files until it has checked the implementation. An ordinary working run writes only the output CSVs you request. `-B` suppresses Python bytecode files.
+
+```sh
+# Set B to the absolute directory containing this README, then:
+python -B "$B/test_metrics.py" -v
+python -B "$B/benchmark.py" --out run.csv --append-out run-append.csv
+```
+
+The default is the PixelCanvas package installed in this Python environment. To select a checkout explicitly without rebuilding an installed wheel, use `--engine "$B/../.."` (or point `--engine` at another checkout root). This also works when the package is **not** installed, provided its runtime dependencies are. `--append-out` is optional and runs the actual `append_paths` followed by normal compositing, not a binary approximation. Do not supply a raster to the engine via some other resize stage before this benchmark.
+
+**Which version counts?** Recorded run: `cd4abe581143baa0eeb0fb8b0b07c653a16c3431`, the first `stroke_region` commit; Git blob `9ed0da97cfa5c698e62bd108a18eb380c9766b74`. See the [production region API](../../pixelcanvas/stroke_region.py) and the [full-frame extractor](../../pixelcanvas/stroke_flow.py). `benchmark.py` verifies the LF-normalized source hashes in `reference-meta.json`; this also accepts the same implementation on a later branch. `--allow-engine-drift` is an **exploratory comparison**, not a reproduction of those source bytes. The metadata records dependency versions; different native-library builds may shift skeletons, counts, or exact pixel hits. Wall time is machine-dependent; do not use a millisecond cutoff or demand bit-identical hashes across machines. The crop and final method should agree **within each run**. Test geometry uses a 1.5-source-pixel primary tolerance and the original outcome gates, not a platform-tuned image snapshot.
+
+## Audit the inputs, labels and numbers
+
+- `fixtures.make(side, seed, family)` returns the full image, a literal half-open source-coordinate box, and the independent centre and ink masks with an 8-pixel collar. Input pixel `i` has physical centre `i+0.5`. `family ∈ {glyphs,dots,wires,broad,blank,noise}`, `seed ∈ [101,108]`, `side ∈ {1536,2048}`. The odd/even seeds have different window widths; do not mistake them for an independently randomized crop-width effect. Original source pixels and masks can be regenerated on demand; binary assets are not needed in the repository.
+- In `reference.csv`, `global`, `reference`, `region` correspond to full-frame, explicit crop→trace→translate, and the public API. For tolerance 1.5 px: predicted true centres = `pred_px − fp15`, recovered true centres = `target_px − fn15`. Precision and recall then divide by their respective totals. `p0/r0`, `p3/r3` are sensitivity checks at 0/3 px. Empty denominators are blank cells. `neg_fp` counts predicted centres more than 3 px from any labelled centre. Densities use the corresponding area. `paint_extra` and `paint_missing` compare alpha ≥128 to the independently specified footprint at ≥50% coverage. These are **not** centreline FP/FN. `spill` counts painted collar pixels outside the box; `spill_unmatched` discounts labelled continuation. `edge_area` and `edge_fp` use the 4-pixel inside rim. `overlap_painted_global_region` is the number of common painted pixels for the pair, repeated on all three method rows: **count it once per case, not three times**.
+- Public rows use seven decimal places; bootstrap summaries in the report use unrounded values. To reproduce the descriptive intervals: take one paired region-minus-global recall change per case; average both sizes within each seed, then resample eight seed-level means with replacement 20,000 times. RNG `np.random.default_rng(50117)` is consumed in `glyphs, dots, wires, broad` order; use the 2.5th/97.5th percentiles. The means and gates are case-macro, not pooled micropixel fractions. Layout—not pixel count—is the independent experimental unit. A positive result supports an **opt-in** detail pass on known ink, not default automatic refinement.

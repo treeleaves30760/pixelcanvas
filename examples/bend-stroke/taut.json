@@ -1,0 +1,12 @@
+{
+  "format": "pixelcanvas.stroke-paths", "version": 1, "width": 256, "height": 112,
+  "paths": [
+    {"id":"left-foot", "points":[[12,91],[36,91]], "widths":[4,4], "color":[48,69,81], "hidden":false},
+    {"id":"right-foot", "points":[[220,91],[244,91]], "widths":[4,4], "color":[48,69,81], "hidden":false},
+    {"id":"left-post", "points":[[24,91],[24,21]], "widths":[6,4], "color":[48,69,81], "hidden":false},
+    {"id":"right-post", "points":[[232,91],[232,21]], "widths":[6,4], "color":[48,69,81], "hidden":false},
+    {"id":"cord", "points":[[24,34],[50,34],[76,34],[102,34],[128,34],[154,34],[180,34],[206,34],[232,34]], "widths":[3,3.25,3.5,3.75,4,3.75,3.5,3.25,3], "color":[193,74,39], "hidden":false},
+    {"id":"left-pin", "points":[[24,34]], "widths":[9], "color":[48,69,81], "hidden":false},
+    {"id":"right-pin", "points":[[232,34]], "widths":[9], "color":[48,69,81], "hidden":false}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "prompt": {
+    "1": {"class_type": "LoadImage", "inputs": {"image": "mug.png"}},
+    "2": {"class_type": "PixelCanvasRecolorRegion", "inputs": {"image": ["1", 0], "seed_x": 440, "seed_y": 520, "target": "#8546A8", "tolerance": 48.0, "contiguous": true}},
+    "3": {"class_type": "SaveImage", "inputs": {"images": ["2", 0], "filename_prefix": "region-mug"}},
+    "4": {"class_type": "MaskToImage", "inputs": {"mask": ["2", 1]}},
+    "5": {"class_type": "SaveImage", "inputs": {"images": ["4", 0], "filename_prefix": "region-mask"}}
+  }
+}

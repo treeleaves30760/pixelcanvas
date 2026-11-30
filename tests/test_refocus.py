@@ -11,7 +11,7 @@ from PIL import Image
 from pixelcanvas import refocus
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cli_strokes import pic, picture, proj, run, visible  # noqa: F401  (fixtures)
+from test_cli_decompose import pic, picture, proj, run, visible  # noqa: F401  (fixtures)
 
 NOCUT = {"box_cut": False}
 

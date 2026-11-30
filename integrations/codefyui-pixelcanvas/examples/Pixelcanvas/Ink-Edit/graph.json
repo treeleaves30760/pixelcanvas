@@ -1,0 +1,26 @@
+{
+  "name": "Re-ink the upper half of a digit",
+  "description": "Trace a sample image, inspect path IDs, and recolor only strokes anchored above its midpoint. Save the result as a PNG.",
+  "gallery": {"main_tag": "concepts", "tags": ["image", "strokes"], "order": 10},
+  "nodes": [
+    {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
+    {"id":"reader","type":"ImageReader","position":{"x":300,"y":0},"data":{"params":{"path":"test_digit.png","mode":"RGB","resize":128,"add_batch_dim":false}}},
+    {"id":"trace","type":"pixelcanvas:TraceStrokes","position":{"x":620,"y":0},"data":{"params":{"max_paths":400}}},
+    {"id":"inspect","type":"pixelcanvas:InspectStrokes","position":{"x":960,"y":-370},"data":{"params":{"selection":"box","box":"0,0,128,64","offset":0,"limit":10}}},
+    {"id":"report","type":"Print","position":{"x":1320,"y":-370},"data":{"params":{"label":"Upper-half path IDs"}}},
+    {"id":"edit","type":"pixelcanvas:EditStrokes","position":{"x":960,"y":100},"data":{"params":{"selection":"box","box":"0,0,128,64","operation":"recolor","color":"#bf284b"}}},
+    {"id":"render","type":"pixelcanvas:RenderStrokes","position":{"x":1320,"y":100},"data":{"params":{"paper":"#fff8ea"}}},
+    {"id":"write","type":"ImageWriter","position":{"x":1680,"y":100},"data":{"params":{"path":"pixelcanvas/ink-edit.png","format":"PNG"}}},
+    {"id":"view","type":"Visualize","position":{"x":1680,"y":-230},"data":{"params":{"title":"Edited linework","plot_type":"image"}}}
+  ],
+  "edges": [
+    {"id":"run","source":"start","sourceHandle":"trigger","target":"reader","type":"trigger"},
+    {"id":"pixels","source":"reader","sourceHandle":"image","target":"trace","targetHandle":"image"},
+    {"id":"summary","source":"trace","sourceHandle":"document","target":"inspect","targetHandle":"document"},
+    {"id":"ids","source":"inspect","sourceHandle":"report","target":"report","targetHandle":"value"},
+    {"id":"original","source":"trace","sourceHandle":"document","target":"edit","targetHandle":"document"},
+    {"id":"edited","source":"edit","sourceHandle":"document","target":"render","targetHandle":"document"},
+    {"id":"png","source":"render","sourceHandle":"image","target":"write","targetHandle":"image"},
+    {"id":"preview","source":"render","sourceHandle":"image","target":"view","targetHandle":"data"}
+  ]
+}

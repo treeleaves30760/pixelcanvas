@@ -127,7 +127,7 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
     every pixel that differs from the original; the drawing layers above it are merged into it.
 
     ``snapshot``: more project files the step changes (undo restores them); ``on_write(out, changed)`` runs inside the
-    step before the layer is written. With a stroke decomposition (``cli_strokes``) and ``pin`` the changed pixels
+    step before the layer is written. With a stroke decomposition (``cli_decompose``) and ``pin`` the changed pixels
     are pinned, so a later re-render keeps them."""
     from .cli import paint_step
     p = ctx.project
@@ -142,11 +142,11 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
         out = pic + (out - pic) * w[..., None]
     pin_fn = None
     if pin:
-        from . import cli_strokes
-        if cli_strokes.has_decomp(p):
-            snapshot = tuple(snapshot) + (cli_strokes.PINS,)
+        from . import cli_decompose
+        if cli_decompose.has_decomp(p):
+            snapshot = tuple(snapshot) + (cli_decompose.PINS,)
             pw = (np.abs(out - pic).max(-1) > 1e-6).astype(np.float32) if w is None else w
-            pin_fn = (lambda: cli_strokes.pin_after_bake(p, out, pw))
+            pin_fn = (lambda: cli_decompose.pin_after_bake(p, out, pw))
     paper = p.layer("paper")[..., :3]
     clear = merged_layers(p)
     changed = np.abs(out - pic).max(-1) > 0.5 / 255

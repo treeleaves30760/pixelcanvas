@@ -46,11 +46,14 @@ pixelcanvas/
                                pixel command (paintout, clone, nudge, straighten, cel, grade ..., smooth, adjust) reads
                                the visible picture and bakes its result into the one edit layer paint (bake_step),
                                merging the drawing layers above; over_ops holds the pure repair operations
+  strokes.py, strokes_fit.py, refocus.py   over mode's stroke decomposition (brush strokes, lines, residual) and
+                               the focus map; cli_decompose.py: `decompose`, `focus`, `refocus`, `show`
+  stroke_flow.py, cli_strokes.py   portable stroke JSON (`pixelcanvas strokes trace|list|pick|split|edit|render`)
   export.py                    PNG, layered PSD / ORA, time-lapse GIF / MP4, stage pictures
   fx.py, text.py, fonts.py     finishing effects; lettering; font lookup with CJK fallback
 skills/pixelcanvas/SKILL.md    the skill agents read (shipped in the wheel as pixelcanvas/skill/): the loop, rules and
                                a job table; each mode in its own file beside it, read on entering the mode: trace.md,
-                               change.md, refocus.md, hand.md, free.md, new-picture.md (the plugin's coarse-to-fine run)
+                               change.md, refocus.md, hand.md, free.md, new-picture.md (the plugin's coarse-to-fine run), portable-strokes.md
 agents/, commands/             the plugin's subagents (director, blocker, painter, critic) and /pixelcanvas:draw
 tests/                         pytest
 .claude-plugin/                plugin.json, marketplace.json and icon.png

@@ -10,9 +10,7 @@ from pixelcanvas import skill_install as si
 
 from .shell_helpers import install_fake_engine, run, write_ref
 
-MODE_FILES = ["trace.md", "change.md", "refocus.md", "hand.md", "free.md", "new-picture.md"]
-# TODO(merge): portable-strokes.md arrives with the incoming portable-strokes PR; drop this allowance after the merge.
-NOT_YET_HERE = {"portable-strokes.md"}
+MODE_FILES = ["trace.md", "change.md", "refocus.md", "hand.md", "free.md", "new-picture.md", "portable-strokes.md"]
 
 
 def _table_files():
@@ -27,7 +25,7 @@ def test_core_is_small():
 def test_every_file_in_the_table_exists():
     names = _table_files()
     assert set(MODE_FILES) <= set(names), names
-    missing = [n for n in names if not (si.skill_source() / n).is_file() and n not in NOT_YET_HERE]
+    missing = [n for n in names if not (si.skill_source() / n).is_file()]
     assert not missing, missing
 
 

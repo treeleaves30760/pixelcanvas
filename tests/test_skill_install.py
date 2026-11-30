@@ -18,6 +18,9 @@ def test_install_writes_skill_and_prints_it(tmp_path, capsys):
     assert skill.is_file()
     assert skill.read_text(encoding="utf-8") == (si.skill_source() / "SKILL.md").read_text(encoding="utf-8")
     assert "wrote" in out and "SKILL.md" in out
+    # An installed agent sees this entry point, not the repository's AGENTS.md.
+    assert "`portable-strokes.md`" in skill.read_text(encoding="utf-8")
+    assert "pixelcanvas strokes trace" in (skill.parent / "portable-strokes.md").read_text(encoding="utf-8")
 
 
 def test_refuses_to_overwrite_without_force(tmp_path, capsys):
