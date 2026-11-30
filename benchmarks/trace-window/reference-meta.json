@@ -1,0 +1,22 @@
+{
+  "git_head_at_start": "cd4abe581143baa0eeb0fb8b0b07c653a16c3431",
+  "api": "pixelcanvas.stroke_region.trace_region",
+  "sources": {
+    "stroke_region.py": "1fac4831e8b07e3f2a2611a4106336aeff95261ec735c6c803151915779dd97d",
+    "stroke_flow.py": "d4d5dc8855ac56e0a474c84f54461f1f7667f1680302ea6d4d1521bf07e8a4d4",
+    "stroke_flow_doc.py": "5185796fdd12379463d079c40f2560902cece734e5c4590a12d63944550853e1",
+    "trace.py": "19b626f4c820c394075d86ef67c7118ed014e1f82afa310b94cb1fc2d888ec84",
+    "lines.py": "a38fb2d60d3e8bbbc416dd9270b09cadc280c8191c432b6bfb93a49ed2fb368d",
+    "ops.py": "3fe93f4c61295c317556dbbc9a85913f407f98114a944865d7f368900dd3407b",
+    "brush.py": "80d8b554cd7a176a161d88a3c336e4278c56567c1fb4879959d91c6475d19e9d"
+  },
+  "protocol_sha256": "fe10a27072e05bc2ec2d3f87acd11c50c022de2eb314d387b6047ee47fe714c6",
+  "fixtures_sha256": "a8a72221647c65e1a3272b9908ea8ac8ead24196b1b185791dfe534bc4740004",
+  "metrics_sha256": "4d9f9b3747dbb9ba9d700261ad588eaa6a9defe7c8745621bf0d86de1a81c889",
+  "numpy": "2.5.5",
+  "opencv": "5.1.0",
+  "scipy": "1.18.1",
+  "python": "3.12.6 (main, Sep  6 2024, 19:03:47) [Clang 15.0.0 (clang-1500.3.9.4)]",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "cap": 1000
+}

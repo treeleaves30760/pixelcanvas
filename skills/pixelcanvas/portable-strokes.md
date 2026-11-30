@@ -2,6 +2,18 @@
 
 Use `pixelcanvas strokes` when the deliverable is **editable line paths** rather than a finished, layered painting. Each call names its input and output. No current project, stages or session state are needed. `pixelcanvas help strokes edit` shows the edit syntax. `NEXT:` uses POSIX shell quoting on Unix and Windows `cmd.exe` quoting for ordinary paths (including spaces). For names with `cmd.exe` expansion or operator characters, `NEXT:` offers the command's help instead of interpolating the name. Scripts can pass an argument list without a shell.
 
+## Add detail from a source-pixel window
+
+Keep your base drawing and spend a second trace budget on a small area. For an image at least 160×96 pixels:
+
+```bash
+pixelcanvas strokes trace reference.png --out base.json
+pixelcanvas strokes trace reference.png --window-px 80,32,160,96 --max-paths 80 --out patch.json
+pixelcanvas strokes append base.json --detail patch.json --prefix detail- --out combined.json --preview combined.png
+```
+
+`--window-px` takes **integer source pixels**, left/top inclusive and right/bottom exclusive. Unlike a `list --box` selection, this traces only the pixels inside the window. `patch.json` still has the full image dimensions and its paths are already in place. `append` keeps all base strokes, then paints the patch strokes above them; it does not replace overlapping lines. Use an unused prefix for the added IDs. Both JSON inputs are kept.
+
 ## From a picture to an edited ink layer
 
 ```bash

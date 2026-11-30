@@ -606,7 +606,7 @@ HELP_NOTES = {
 HELP_SYNTAX = {"figure": "figure <who>   options: --wear --color --hair --face --expression --eyes --gaze, and every pose "
                          "option (--pose <preset> --at --heads --yaw --lean --twist --look --arm-r --hand-shape-r ...)",
                "face": "face <who>   options: --expression --eyes --gaze --weight --keep-eyes   (a 3D figure's face)"}
-HELP_SUBWORDS = {"strokes": ("trace", "from-step", "list", "pick", "split", "edit", "render"), "line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
+HELP_SUBWORDS = {"strokes": ("trace", "append", "from-step", "list", "pick", "split", "edit", "render"), "line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
                  "dress": ("list",), "block": ("list",), "stage": ("done",), "region": ("add", "list", "rest"),
                  "change": ("add", "list", "drop", "none"), "palette": ("make", "pick", "set", "map")}
 
@@ -705,7 +705,8 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
         rep.max_lines = 200
         rep.next = "run the EXAMPLE with your values"
         return rep
-    rep.add("pixelcanvas: a paint program. Coordinates are 0-1000 on each axis (x right, y down).")
+    rep.add("pixelcanvas: a paint program. Coordinates default to 0-1000 on each axis (x right, y down); "
+            "--window-px uses source pixels.")
     rep.add("after each command: read the report, open VIEW (the canvas) and, to compare, VIEW-REF (the reference)")
     rep.add("setup:   new  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo")
     rep.add("look:    look [region|box] [--show both|canvas|ref|diff|marks|layers] [--grid]   marks   pick   "
@@ -715,7 +716,7 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
     rep.add("stages:  sketch  ink  flat  shade  paint [--size N]  airbrush  detail [--level 2|1]  dot  retouch <region>   "
             "(each takes a region, default all; no options = the engine's own settings for the style)")
     rep.add("hand:    stroke  fill  shape  gradient  erase  smooth  adjust   (act on the stage's layer or --layer)")
-    rep.add("files:   strokes trace|from-step|list|pick|split|edit|render   (portable stroke JSON; see pixelcanvas help strokes)")
+    rep.add("files:   strokes trace|append|from-step|list|pick|split|edit|render   (portable stroke JSON; see pixelcanvas help strokes)")
     rep.add("changes: change add <kind> ...  change list  change drop <n>  change none   (state what the request changes "
             "from the reference; kinds: canvas recolor palette graphic cutout background light shadow text shape)")
     rep.add("         recolor <region> --to \"#hex\"   region refine <region> --by lines|hue   "
@@ -3395,7 +3396,8 @@ def run(argv: List[str]) -> Tuple[int, str]:
         if argv[1:2] == ["help"]:
             argv = ["help", "strokes", *argv[2:]]
         elif any(t in ("--help", "-h", "-?") for t in argv[1:]):
-            argv = ["help", "strokes", *[v for v in argv[1:2] if v in HELP_SUBWORDS["strokes"]]]
+            from .cli_strokes import SPECS as stroke_actions
+            argv = ["help", "strokes", *[v.lower() for v in argv[1:2] if v.lower() in stroke_actions]]
     elif len(argv) > 1 and any(t in ("--help", "-h", "-?", "help") for t in argv[1:]) and argv[0] != "text":
         argv = ["help", argv[0]]
     if argv[0].lower() in ("pose", "block", "dress", "prop", "hair3d", "scene") and argv[1:2] == ["list"]             and not _has_project(proj):

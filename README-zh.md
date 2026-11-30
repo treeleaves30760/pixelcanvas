@@ -14,6 +14,8 @@
 
 若桌沿和杯身被描成**同一筆**，不用刪整筆，也不用手寫 JSON。先用 `pixelcanvas strokes pick drawing.json --near 500,500 --radius 8 --json` 找附近的線和分段位置，再用 `strokes split` 取一個新的 ID 給後半段；只改或隱藏這個 ID 即可。`--near` 是各軸 0–1000 的座標，`--radius` 是來源像素。交叉點可能有多筆候選，請先檢查。[可重做的分段範例](examples/split-stroke/)。
 
+大圖整張描線時，細線可能擠成一條。若知道細節在哪裡，用 `strokes trace 圖片.png --window-px 左,上,右,下 --out 局部.json` 對該區重新描線；座標是**原圖像素**，右、下界不包含。結果已在原圖位置。先看圖，再用 `strokes append` 疊回同尺寸的筆畫稿。這不是 OCR，也不會自動刪除舊線；紙紋可能被誤描。[放大比較三條細線](examples/detail-window/)・[量測方法與負例](benchmarks/trace-window/)。
+
 這些工作流要用含有 `pixelcanvas help strokes` 的版本；公開的 `0.8.0` 沒有這些節點。測試本分支時，請從 checkout 根目錄用執行 CLI 或宿主的 Python 跑 `python -m pip install .`。ComfyUI 接著用同一個 Python 跑 `python -m pixelcanvas install-comfyui --to CUSTOM_NODES`；CodefyUI 用自己的 backend Python 裝 core，再透過 Plugin Center 安裝 `integrations/codefyui-pixelcanvas` 子資料夾。載入既有圖片與編輯筆畫不需要金鑰。詳見[筆畫指令與單位](skills/pixelcanvas/portable-strokes.md)。
 
 pixelcanvas 是一個 Python 套件，只有一個指令 `pixelcanvas`，並附帶 Agent Skill（[`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md)）。
