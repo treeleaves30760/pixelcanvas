@@ -12,7 +12,7 @@ figure), or describe a picture in words.**
 
 [繁體中文](README-zh.md) · [ComfyUI nodes](integrations/comfyui_pixelcanvas/) · [CodefyUI nodes and agent skill](integrations/codefyui-pixelcanvas/)
 
-**Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source photograph. Install **this checkout** in the host's Python environment to use the workflows; the published `0.8.0` does not include these adapters.
+**Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source picture, a mug pixelcanvas drew from [its own commands](examples/stroke-flow/make_source.sh). Install **this checkout** in the host's Python environment to use the workflows; the published `0.8.0` does not include these adapters.
 
 pixelcanvas ships as one Python package with one command, `pixelcanvas`, and its Agent Skill,
 [`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md).

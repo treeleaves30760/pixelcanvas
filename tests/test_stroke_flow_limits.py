@@ -30,7 +30,8 @@ def test_v1_minimal_golden_json_and_half_open_precision():
 
 @pytest.mark.parametrize("data", ["", b"\xff", "[]", 12, '{"format":"x","format":"y"}',
                                   '{"number":NaN}', '{"v":-Infinity}', '{"v":1e999}', '[' * 2000 + ']' * 2000,
-                                  '{"v":' + '5' * 8192 + '}', b' ' * (MAX_JSON_BYTES + 1)])
+                                  '{"v":' + '5' * 8192 + '}', b' ' * (MAX_JSON_BYTES + 1)],
+                         ids=lambda v: repr(v)[:40])
 def test_rejects_malformed_and_oversize_serialized_data(data):
     with pytest.raises(ValueError):
         loads_paths(data)
