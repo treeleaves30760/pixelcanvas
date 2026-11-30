@@ -220,9 +220,9 @@ def _publish_pair(json_tmp, png_tmp, dest, preview):
             # Same-filesystem rename preserves symlinks and avoids copying an
             # arbitrarily large previous output. Never discard it on rollback failure.
             backup = Path(tempfile.mkdtemp(dir=dest.parent)) / "previous"
-            dest.replace(backup)
-        json_tmp.replace(dest)
-        png_tmp.replace(preview)
+            os.replace(dest, backup)
+        os.replace(json_tmp, dest)
+        os.replace(png_tmp, preview)
     except (OSError, KeyboardInterrupt):
         # Do not follow a replacement symlink or undo a later writer's save.
         try:
@@ -269,7 +269,7 @@ def _outputs(*dests):
             _publish_pair(Path(files[0].name), Path(files[1].name), *dests)
         else:
             (dest,) = dests
-            Path(files[0].name).replace(dest)
+            os.replace(files[0].name, dest)
 
 
 def _stats(doc):
