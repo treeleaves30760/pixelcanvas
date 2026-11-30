@@ -223,7 +223,7 @@ def test_glaze_gui_graph_uses_photo_mask_to_edit_whole_lines():
         out, inp = nodes[src]['outputs'][slot], nodes[dst]['inputs'][inlet]
         assert link in out['links'] and inp['link'] == link and inp['type'] == out['type'] == port_type
     # Drive the actual nodes from the GUI's saved links and positional widget values.
-    mug = Image.open(ROOT.parents[1] / 'examples/stroke-flow/mug.jpg').convert('RGB')
+    mug = Image.open(ROOT.parents[1] / 'examples/stroke-flow/mug.png').convert('RGB')
     values = {1: (torch.from_numpy(np.array(mug))[None],)}
     wires = {link: (src, slot) for link, src, slot, *_ in graph['links']}
     for i in (2, 3, 4, 5):

@@ -337,3 +337,40 @@ def test_help_and_invalid_files(tmp_path, monkeypatch):
     Path("bad.json").write_text("{oops", encoding="utf8")
     bad("list", "bad.json")
     assert not Path("drawing.json").exists()
+
+
+@pytest.mark.parametrize("dest", ["pic.pixelcanvas/state.json", "PIC.PixelCanvas/new/lines.json",
+                                  "pic.pixelcanvas/../pic.pixelcanvas/x.json"])
+def test_outputs_refuse_a_pixelcanvas_project_folder(ink, dest):
+    project = Path("pic.pixelcanvas")
+    project.mkdir()
+    (project / "state.json").write_text("{}", encoding="utf-8")
+    png = dest[:-5] + ".png"
+    for args in (["trace", "source.png", "--out", dest], ["trace", "source.png", "--out", "ok.json", "--preview", png],
+                 ["edit", ink, "--all", "--hide", "--out", dest], ["edit", ink, "--all", "--hide", "--out", "ok.json",
+                                                                   "--preview", png],
+                 ["render", ink, "--out", png],
+                 ["split", ink, "--id", "p0001", "--new-id", "tail", "--at", ".5", "--out", dest],
+                 ["split", ink, "--id", "p0001", "--new-id", "tail", "--at", ".5", "--out", "ok.json",
+                  "--preview", png],
+                 ["append", ink, "--detail", ink, "--prefix", "d-", "--out", dest],
+                 ["append", ink, "--detail", ink, "--prefix", "d-", "--out", "ok.json", "--preview", png]):
+        assert "pixelcanvas project" in bad(*args)
+    assert (project / "state.json").read_text(encoding="utf-8") == "{}"
+    assert sorted(p.name for p in project.iterdir()) == ["state.json"] and not Path("ok.json").exists()
+
+
+def test_failed_preview_publish_keeps_the_previous_json(ink, monkeypatch):
+    ok("edit", ink, "--all", "--hide", "--out", "out.json")
+    previous = Path("out.json").read_bytes()
+    real = os.replace
+
+    def refuse_png(src, target):
+        if str(target).endswith(".png"):
+            raise PermissionError("preview locked")
+        return real(src, target)
+
+    monkeypatch.setattr(os, "replace", refuse_png)
+    assert "preview locked" in bad("edit", ink, "--all", "--color", "#ff0000", "--out", "out.json",
+                                   "--preview", "out.png")
+    assert Path("out.json").read_bytes() == previous and not Path("out.png").exists()

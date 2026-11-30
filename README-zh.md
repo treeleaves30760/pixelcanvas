@@ -10,7 +10,7 @@
 
 [English](README.md) · [ComfyUI 節點與範本](integrations/comfyui_pixelcanvas/) · [CodefyUI 節點與 agent skill](integrations/codefyui-pixelcanvas/)
 
-**只改幾筆，不必重畫。** 給 agent 一張已經生成的底圖，先描成可保存的筆畫 JSON，再讓它依 ID、區域或遮罩改色、改寬、移動，或固定兩端拉動中段。在[橘杯範例](examples/stroke-flow/)中，只有杯把上的 33 筆暖色線改成鈷藍並加粗，其餘 79 筆不變。想改照片的釉色而非線條，請看[區域換色範例](examples/recolor-region/)。
+**只改幾筆，不必重畫。** 給 agent 一張已經生成的底圖，先描成可保存的筆畫 JSON，再讓它依 ID、區域或遮罩改色、改寬、移動，或固定兩端拉動中段。在[橘杯範例](examples/stroke-flow/)（杯子由 pixelcanvas 依[自己的指令](examples/stroke-flow/make_source.sh)畫成）中，只有杯把上的 3 筆暖色線改成鈷藍並加粗，其餘 63 筆不變。想改圖上的釉色而非線條，請看[區域換色範例](examples/recolor-region/)。
 
 若桌沿和杯身被描成**同一筆**，不用刪整筆，也不用手寫 JSON。先用 `pixelcanvas strokes pick drawing.json --near 500,500 --radius 8 --json` 找附近的線和分段位置，再用 `strokes split` 取一個新的 ID 給後半段；只改或隱藏這個 ID 即可。`--near` 是各軸 0–1000 的座標，`--radius` 是來源像素。交叉點可能有多筆候選，請先檢查。[可重做的分段範例](examples/split-stroke/)。
 
