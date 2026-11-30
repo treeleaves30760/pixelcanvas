@@ -1,12 +1,12 @@
 {
   "name": "Re-ink only the mug's glaze lines",
-  "description": "Choose examples/stroke-flow/mug.jpg in ImageReader. Trace the original photo and use the glaze selection to change whole strokes to violet on paper. Compare the original trace with the edited one.",
+  "description": "Choose examples/stroke-flow/mug.png in ImageReader. Trace the original picture and use the glaze selection to change whole strokes to violet on paper. Compare the original trace with the edited one.",
   "gallery": {"main_tag":"concepts","tags":["image","strokes","mask"],"order":35},
   "nodes": [
     {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
-    {"id":"reader","type":"ImageReader","position":{"x":300,"y":0},"data":{"params":{"path":"mug.jpg","mode":"RGB","resize":512,"add_batch_dim":false}}},
+    {"id":"reader","type":"ImageReader","position":{"x":300,"y":0},"data":{"params":{"path":"mug.png","mode":"RGB","resize":512,"add_batch_dim":false}}},
     {"id":"trace","type":"pixelcanvas:TraceStrokes","position":{"x":640,"y":-250},"data":{"params":{"max_paths":400}}},
-    {"id":"region","type":"pixelcanvas:RecolorRegion","position":{"x":640,"y":140},"data":{"params":{"seed_x":440,"seed_y":520,"target":"#8546a8","tolerance":72.0,"contiguous":true}}},
+    {"id":"region","type":"pixelcanvas:RecolorRegion","position":{"x":640,"y":140},"data":{"params":{"seed_x":440,"seed_y":520,"target":"#8546a8","tolerance":48.0,"contiguous":true}}},
     {"id":"original","type":"pixelcanvas:RenderStrokes","position":{"x":1000,"y":-360},"data":{"params":{"paper":"#fff8ea"}}},
     {"id":"before_thumb","type":"AdaptiveAvgPool2d","position":{"x":1360,"y":-360},"data":{"params":{"output_width":96,"output_height":96}}},
     {"id":"before","type":"Visualize","position":{"x":1720,"y":-360},"data":{"params":{"title":"Original linework","plot_type":"image"}}},

@@ -37,14 +37,14 @@ def comparison(rgb, traced, edited, proof):
     draw.line((24, 119, width - 25, 119), fill=INK, width=2)
     count = len(proof['selected_ids'])
     headings = ['01    SOURCE', '02    TRACE', '03    RESTYLE']
-    captions = [('Orange enamel', 'Generated reference  /  512 x 512 RGB'),
-                ('Source-colour contours', f"{proof['trace_paths']} editable paths  /  no photo beneath the ink"),
+    captions = [('Orange enamel', 'Drawn by pixelcanvas  /  512 x 512 RGB'),
+                ('Source-colour contours', f"{proof['trace_paths']} editable paths  /  no picture beneath the ink"),
                 ('Cobalt handle', f"{count} warm paths  /  {proof['width_scale']}x diameter  /  same geometry")]
     for i, arr in enumerate((rgb, traced, edited)):
         x = 24 + i * 524
         label(x, 137, headings[i], 18, BLUE if i == 2 else MUTED)
         # Identical 1:1 crops. The four standalone raster outputs are full canvas.
-        canvas.paste(Image.fromarray(arr).crop((0, 88, 512, 444)), (x, 171))
+        canvas.paste(Image.fromarray(arr).crop((0, 110, 512, 466)), (x, 171))
         label(x, 543, captions[i][0], 30)
         label(x, 582, captions[i][1], 18, MUTED)
     draw.line((24, 619, width - 25, 619), fill=RULE)
