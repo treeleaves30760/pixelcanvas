@@ -33,6 +33,23 @@ This pulls the middle of `p0001` up by 10% of the canvas height. `--bend DX,DY`,
 
 The source checkout includes a two-command example with a pinned cord in `examples/bend-stroke/`.
 
+## Pick a point on a path, then split it into two editable pieces
+
+```bash
+pixelcanvas strokes pick ink.json --near 500,300 --radius 8 --json
+```
+
+`pick` measures distance to each **visible centerline**, not its ink edge or list anchor. `--near X,Y` uses **0–1000 on each canvas axis** (right, down); `--radius` uses **source pixels** (default 8). It reports the nearest hits first, up to `--limit` (default 8), without changing the drawing. `--json` returns `{"hits":[...]}` with an ID, projected `point_px`, `distance_px`, unrounded `at` fraction of path length, and `can_split` for each hit. No matches gives `{"hits":[]}`. Use hits with `can_split: true`: the split must produce two nonzero pieces and reproduce the picked position and diameter within `1e-10` source pixels. Endpoints and dots return `false`, as can distinct stations so close that the same `at` would cut at a different width.
+
+Choose a hit and pass its **exact `id` and `at`** to `split`, or choose a fraction yourself. For example, if `p0001` is the chosen path and the cut is halfway along it:
+
+```bash
+pixelcanvas strokes split ink.json --id p0001 --new-id tail --at 0.5 --out pieces.json --preview split.png
+pixelcanvas strokes edit pieces.json --ids tail --color "#147d87" --out tinted.json --preview tinted.png
+```
+
+`--at` must be strictly between 0 and 1. The head keeps `p0001`, and the tail gets the unused ID `tail` immediately after it in paint order. Both share the cut point and its diameter; a cut between stations interpolates the diameter. Both keep the original colour and visibility. The source JSON stays unchanged. A split preserves the centerline, **not necessarily identical pixels**: two independently rasterized strokes can change antialiasing, even before either piece is edited. The split preview report measures those differences against the input drawing.
+
 ## Start from a recorded painting step instead
 
 To work with the **original trajectories**, not lines detected in a PNG, use an applied step number from the project's history. For a project named `pic.pixelcanvas` whose step 7 recorded paint strokes:

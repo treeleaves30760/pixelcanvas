@@ -11,7 +11,8 @@ NAME = "comfyui_pixelcanvas"
 FILES = (
     "__init__.py", "bridge.py", "nodes.py", "photo_node.py", "README.md", "LICENSE",
     "example_workflows/Trace and edit strokes.json", "example_workflows/Recolor a photo region.json",
-    "example_workflows/Re-ink the mug glaze.json", "api_prompts/trace_edit_api.json",
+    "example_workflows/Re-ink the mug glaze.json", "example_workflows/Split one stroke.json",
+    "api_prompts/trace_edit_api.json",
 )
 
 

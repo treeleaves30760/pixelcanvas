@@ -349,7 +349,10 @@ def test_outputs_refuse_a_pixelcanvas_project_folder(ink, dest):
     for args in (["trace", "source.png", "--out", dest], ["trace", "source.png", "--out", "ok.json", "--preview", png],
                  ["edit", ink, "--all", "--hide", "--out", dest], ["edit", ink, "--all", "--hide", "--out", "ok.json",
                                                                    "--preview", png],
-                 ["render", ink, "--out", png]):
+                 ["render", ink, "--out", png],
+                 ["split", ink, "--id", "p0001", "--new-id", "tail", "--at", ".5", "--out", dest],
+                 ["split", ink, "--id", "p0001", "--new-id", "tail", "--at", ".5", "--out", "ok.json",
+                  "--preview", png]):
         assert "pixelcanvas project" in bad(*args)
     assert (project / "state.json").read_text(encoding="utf-8") == "{}"
     assert sorted(p.name for p in project.iterdir()) == ["state.json"] and not Path("ok.json").exists()

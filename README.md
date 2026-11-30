@@ -79,6 +79,8 @@ To start from a recorded painting step instead of detecting lines in an image, r
 
 `list --json` gives scriptable summaries. Use `--box 0,0,500,1000` to select strokes anchored in the left half, or `--mask selection.png` to select whole paths by their anchor pixels. Each edit writes a different JSON file, so the source stays ready for another variation. To change geometry rather than ink style, [bend the middle of a pinned cord](examples/bend-stroke/). See the [portable stroke recipes](skills/pixelcanvas/portable-strokes.md) for units, mask format and replay, or the [v1 format and JSON Schema](docs/STROKE-FORMAT.md) to read and write these files in another tool.
 
+**If two features were traced as one line, split it before hiding or recoloring it.** `strokes pick ink.json --near 500,500 --radius 8 --json` lists nearby centerlines, nearest point and fraction of path length. Inspect the candidates: a crossing can have more than one answer. Pass the chosen ID and interior `at` fraction to `strokes split`; the first half keeps its ID and the second gets a new ID you choose. [Try cutting a cup contour away from a tabletop](examples/split-stroke/) without editing JSON by hand.
+
 ## A redraw, command by command
 
 The trace-mode session the skill teaches, for an anime picture with dark outlines (style `cel`). One command per

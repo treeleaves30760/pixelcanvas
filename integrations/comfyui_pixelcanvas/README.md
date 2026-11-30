@@ -2,6 +2,8 @@
 
 Turn an `IMAGE` into individually editable lines. Branch the drawing, recolor or move a few strokes, and render an `IMAGE` and a paint-coverage `MASK`. The drawing itself is portable JSON: it has points, widths and colors, not a reference to an input image. For a color change on the original photo rather than its extracted lines, use **Recolor Photo Region**.
 
+For a Git plugin checkout, use [ComfyUI-PixelCanvas](https://github.com/treeleaves30760/ComfyUI-PixelCanvas). Its `requirements.txt` pins the compatible core revision. Use **either** that repository **or** the copy method below, not both in the same `custom_nodes` directory.
+
 ## Install from this checkout
 
 Stop ComfyUI. Keep the PixelCanvas checkout **outside** `custom_nodes`. From the root of the PixelCanvas checkout, use **the Python that starts ComfyUI**, not a system `pip`:
@@ -50,12 +52,16 @@ The examples start with **Load Image** and need no model, credentials or service
 
 [Split Image with Alpha](https://github.com/Comfy-Org/ComfyUI/blob/4fcb66254e833ef1f22a81f8bcdd033b57579618/comfy_extras/nodes_compositing.py#L165-L186) **drops** alpha; it does not composite onto paper. For a transparent image, first composite onto the intended opaque background and pass the resulting RGB. To iterate offline without regenerating, save the approved RGB image once, then use **Load Image** in the shipped graph. Copy `Inspect.json` to give an agent editable paths without transferring the source image. PixelCanvas nodes run on the CPU and do not open projects, write files, call subprocesses, or download anything.
 
+To separate two parts of one connected line, load **[Split one stroke](example_workflows/Split%20one%20stroke.json)**. It starts with an embedded document; no image upload or checkpoint is required. Split a nonzero-length path by its ID and give the suffix a new ID. Edit that ID without re-tracing the input.
+
 ## Node reference
 
 | Node | Input → output | What to set |
 |---|---|---|
 | Trace to Strokes | `IMAGE` → `PIXELCANVAS_DOCUMENT` | `max_paths` caps paths **per frame** (1–4096). Blank frames are valid empty drawings. |
 | Select Strokes | documents → documents | Isolate all paths, specific IDs, a box, or IDs in a box. Preserves canvas, IDs and paint order. Useful to render just the selection's mask. |
+| Pick Stroke (`PixelCanvasPick`) | one document → report, path ID, `at` | Query centerlines near `(x,y)` in **source pixels**. Inspect the candidate report at crossings. The ID names the closest candidate (empty on a miss); the `at` socket returns 0 on a miss or an ineligible cut. The report includes the measured fraction. Picking never edits. |
+| Split Stroke (`PixelCanvasSplit`) | one document → documents | `path_id`, an unused `new_id`, and `at` (fraction of path length, strictly between 0 and 1). Preserves prefix ID, and puts the suffix immediately after it. Splitting is a geometry edit, not a promise of pixel-identical antialiasing. |
 | Edit Strokes | documents, optional `mask` MASK → documents | `bend` moves the middle by (`move_x`, `move_y`) pixels with fixed endpoints.  `style` applies `color` (`#RRGGBB`, blank preserves color), `width_scale` (multiplier), `move_x`, `move_y` (pixels) together. `hide`, `show`, `delete` ignore style widgets. Hide preserves the record; delete removes it from the new drawing. |
 | Render Strokes | documents → `IMAGE`, `MASK` | Set a `#RRGGBB` background, or connect the source `IMAGE` to the optional `reference` port to paint over the original. Reference must match the document batch count and canvas exactly; no resize or broadcast. Coverage is zero on paper and positive on visible strokes, even if their color matches the background. |
 | Inspect Strokes | documents → `STRING` json, `STRING` summary | First 16 IDs per frame in the summary; all IDs in JSON. The node also returns the JSON in the host execution history. |
