@@ -99,7 +99,7 @@ def _input(value):
     return path
 
 
-def _output(a, key, ext, inputs):
+def _output(a, key, ext, inputs, *, project_guard=True):
     if not a.get(key):
         raise ValueError(f"--{key} needs a {ext} output path")
     dest = _path(a[key])
@@ -109,6 +109,11 @@ def _output(a, key, ext, inputs):
         resolved = dest.resolve()
     except RuntimeError as e:
         raise ValueError(f"cannot resolve --{key} path {dest}") from e
+    if project_guard:
+        # Portable stroke files never go inside a painting project (<name>.pixelcanvas/).
+        for node in (*Path(os.path.abspath(dest)).parents, *resolved.parents):
+            if node.name.lower().endswith(".pixelcanvas"):
+                raise ValueError(f"--{key} must be outside a pixelcanvas project folder: {node}")
     if dest.is_symlink() and not dest.exists():
         raise ValueError(f"--{key} must not replace a broken or looping symlink: {dest}")
     for src in inputs:
@@ -393,10 +398,10 @@ def _from_step(a):
     if not a.get("geometry-only") or "step" not in a:
         raise ValueError("from-step requires --step N and --geometry-only")
     step = _integer(a["step"], "step", 1)
-    dest = _outside_project(_output(a, "out", ".json", []), project)
+    dest = _outside_project(_output(a, "out", ".json", [], project_guard=False), project)
     preview = None
     if "preview" in a:
-        preview = _outside_project(_output(a, "preview", ".png", [dest]), project)
+        preview = _outside_project(_output(a, "preview", ".png", [dest], project_guard=False), project)
     doc, info = from_step(project, step, geometry_only=True)
     rep = Report([f"geometry only: {project}, applied step {step}; {_summary(doc)}"])
     for key in ("included", "omitted"):
