@@ -1,8 +1,8 @@
 # Installing pixelcanvas
 
 pixelcanvas runs anywhere Python 3.9+ runs. Two pieces: the `pixelcanvas` command (the Python package) and the
-skill `pixelcanvas` (one `SKILL.md` your agent reads). The agent needs both: the skill tells it how to paint, the command
-does the painting.
+skill `pixelcanvas` (one `SKILL.md` your agent reads, with one file per mode beside it). The agent needs both: the
+skill tells it how to paint, the command does the painting.
 
 ## With pip (quickest)
 
@@ -50,7 +50,7 @@ pixelcanvas install-skill
 ```
 
 An editable install keeps `pixelcanvas` in step with the clone; `pixelcanvas install-skill --force` copies a changed
-`skills/pixelcanvas/SKILL.md` again.
+`skills/pixelcanvas/` again.
 
 ## Local models
 

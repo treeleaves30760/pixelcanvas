@@ -859,6 +859,14 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
 
 # ---------------------------------------------------------------------------------------- new / style
 
+SKILL_FILES = {"trace": "trace.md", "hand": "hand.md", "free": "free.md", "over": "refocus.md"}
+
+
+def _skill_line(mode: str) -> str:
+    """The skill file the agent reads for this mode (progressive disclosure: SKILL.md is only the core)."""
+    return f"SKILL: read {SKILL_FILES.get(mode, 'trace.md')} (beside SKILL.md)"
+
+
 def cmd_new(ctx: Ctx, args: List[str]) -> Report:
     sp = Spec(USAGE["new"], ["dir"], {"ref": "value", "size": "value", "request": "value", "n": "value",
                                       "mode": "value", "scale": "value", "fine": "value"},
@@ -941,6 +949,7 @@ def cmd_new(ctx: Ctx, args: List[str]) -> Report:
         rep = Report(mutated=True)
         rep.add(f"project {p.rel(p.root)}  canvas {p.W}x{p.H}  mode over: the canvas is the picture (layer paper); "
                 "repairs go on layer paint, drawing on detail (or --layer), export writes the retouched picture")
+        rep.add(_skill_line("over"))
         rep.add("repair: paintout <box|region|polygon>   clone <src box> --to <dst box|x,y> [--flip h] [--keep dark]   "
                 "nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten \"x0,y0 x1,y1\"")
         rep.add("draw:   stroke, fill, shape, gradient, erase, line, eye, highlight, rim, shadow, blush, crease, fold, "
@@ -962,6 +971,7 @@ def cmd_new(ctx: Ctx, args: List[str]) -> Report:
     rep.add(f"project {p.rel(p.root)}  canvas {p.W}x{p.H}  reference {'yes' if p.ref is not None else 'none'}"
             + (f"  (working canvas {p.state['work_scale']}x the {dw}x{dh} picture you export; coordinates stay "
                "0-1000)" if p.state.get("work_scale", 1) > 1 else ""))
+    rep.add(_skill_line(mode or ("trace" if p.ref is not None else "free")))
     if local_line:
         rep.add(local_line)
     if mode == "free":
