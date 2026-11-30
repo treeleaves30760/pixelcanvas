@@ -136,14 +136,14 @@ def test_failed_preview_publication_rolls_back_json(monkeypatch, old_json):
         except OSError as e:
             pytest.skip(f'symlink unavailable: {e}')
     before = {p: p.read_bytes() for p in Path('.').iterdir()}
-    replace = Path.replace
+    replace = os.replace
 
-    def fail_preview(self, dest):
-        if dest == Path('keep.png'):
+    def fail_preview(src, dest):
+        if Path(dest) == Path('keep.png'):
             raise PermissionError('preview locked')
-        return replace(self, dest)
+        return replace(src, dest)
 
-    monkeypatch.setattr(Path, 'replace', fail_preview)
+    monkeypatch.setattr(os, 'replace', fail_preview)
     run('strokes', 'append', 'base.json', '--detail', 'patch.json', '--prefix', 'd-',
         '--out', 'keep.json', '--preview', 'keep.png', code=2)
     assert {p: p.read_bytes() for p in Path('.').iterdir()} == before
@@ -161,15 +161,15 @@ def test_rollback_does_not_write_through_replacement_symlink(monkeypatch):
         Path('incoming-link').symlink_to('other.json')
     except OSError as e:
         pytest.skip(f'symlink unavailable: {e}')
-    replace = Path.replace
+    replace = os.replace
 
-    def late_conflict(self, dest):
-        if dest == Path('keep.png'):
-            os.replace('incoming-link', 'keep.json')
+    def late_conflict(src, dest):
+        if Path(dest) == Path('keep.png'):
+            replace('incoming-link', 'keep.json')
             raise PermissionError('preview locked')
-        return replace(self, dest)
+        return replace(src, dest)
 
-    monkeypatch.setattr(Path, 'replace', late_conflict)
+    monkeypatch.setattr(os, 'replace', late_conflict)
     report = run('strokes', 'append', 'base.json', '--detail', 'patch.json', '--prefix', 'd-',
                  '--out', 'keep.json', '--preview', 'keep.png', code=2)
     assert 'original is at' in report
