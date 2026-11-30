@@ -606,7 +606,7 @@ HELP_NOTES = {
 HELP_SYNTAX = {"figure": "figure <who>   options: --wear --color --hair --face --expression --eyes --gaze, and every pose "
                          "option (--pose <preset> --at --heads --yaw --lean --twist --look --arm-r --hand-shape-r ...)",
                "face": "face <who>   options: --expression --eyes --gaze --weight --keep-eyes   (a 3D figure's face)"}
-HELP_SUBWORDS = {"line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
+HELP_SUBWORDS = {"strokes": ("trace", "from-step", "list", "edit", "render"), "line": ("redo", "weight", "delete", "list", "close", "move"), "pose": ("list",),
                  "dress": ("list",), "block": ("list",), "stage": ("done",), "region": ("add", "list", "rest"),
                  "change": ("add", "list", "drop", "none"), "palette": ("make", "pick", "set", "map")}
 
@@ -664,6 +664,9 @@ def _help_one(ctx: Ctx, name: str, sub: List[str]) -> List[str]:
         import difflib
         close = difflib.get_close_matches(name, list(COMMANDS), n=1, cutoff=0.5)
         return [f"{name}: no such command" + (f" (did you mean {close[0]}?)" if close else "")]
+    if name == "strokes":
+        from .cli_strokes import help_lines
+        return help_lines(sub)
     sp = None if name in HELP_SYNTAX and not sub else _probe_spec(ctx, name, sub)
     head = " ".join([name] + list(sub))
     out = []
@@ -712,6 +715,7 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
     rep.add("stages:  sketch  ink  flat  shade  paint [--size N]  airbrush  detail [--level 2|1]  dot  retouch <region>   "
             "(each takes a region, default all; no options = the engine's own settings for the style)")
     rep.add("hand:    stroke  fill  shape  gradient  erase  smooth  adjust   (act on the stage's layer or --layer)")
+    rep.add("files:   strokes trace|from-step|list|edit|render   (portable stroke JSON; see pixelcanvas help strokes)")
     rep.add("changes: change add <kind> ...  change list  change drop <n>  change none   (state what the request changes "
             "from the reference; kinds: canvas recolor palette graphic cutout background light shadow text shape)")
     rep.add("         recolor <region> --to \"#hex\"   region refine <region> --by lines|hue   "
@@ -739,7 +743,8 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
             "fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   "
             "text \"<string>\" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts")
     rep.add("other:   layer  export <file.png> [--psd] [--ora] [--timelapse film.gif|film.mp4] [--stages dir]   "
-            "do \"<cmd>; <cmd>\" | do @steps.txt   help [command,command]   install-skill [--opencode | --to DIR] [--force]")
+            "do \"<cmd>; <cmd>\" | do @steps.txt   help [command,command]   install-skill [--opencode | --to DIR] [--force]   "
+            "install-comfyui --to CUSTOM_NODES")
     if args:
         c = args[0].lower()
         if c in USAGE:
@@ -3221,6 +3226,12 @@ def _cmd_figure(ctx, args):
     return cmd_figure(ctx, args)
 
 
+def _cmd_strokes(ctx, args):
+    from .cli_strokes import cmd_strokes
+    return cmd_strokes(ctx, args)
+
+
+COMMANDS["strokes"] = _cmd_strokes
 COMMANDS["figure"] = _cmd_figure
 USAGE["figure"] = ('pixelcanvas figure girl --pose run --at 500,900 --yaw 30 --wear "blouse:white,skirt:#2c3460:pleated,'
                    'shoes:brown" --hair "twintails,blunt,#f09ac0" --face "smile,#3a78c8"')
@@ -3380,7 +3391,12 @@ def run(argv: List[str]) -> Tuple[int, str]:
     ctx.exit_code = 0  # type: ignore[attr-defined]
     if not argv:
         argv = ["next"] if _has_project(proj) else ["help"]
-    if len(argv) > 1 and any(t in ("--help", "-h", "-?", "help") for t in argv[1:]) and argv[0] != "text":
+    if argv[0].lower() == "strokes":
+        if argv[1:2] == ["help"]:
+            argv = ["help", "strokes", *argv[2:]]
+        elif any(t in ("--help", "-h", "-?") for t in argv[1:]):
+            argv = ["help", "strokes", *[v for v in argv[1:2] if v in HELP_SUBWORDS["strokes"]]]
+    elif len(argv) > 1 and any(t in ("--help", "-h", "-?", "help") for t in argv[1:]) and argv[0] != "text":
         argv = ["help", argv[0]]
     if argv[0].lower() in ("pose", "block", "dress", "prop", "hair3d", "scene") and argv[1:2] == ["list"]             and not _has_project(proj):
         sp = _scratch_project()          # the lists need no project of yours
@@ -3416,8 +3432,10 @@ def run(argv: List[str]) -> Tuple[int, str]:
     except KeyboardInterrupt:
         return 130, "ERROR: interrupted\nNEXT: pixelcanvas status"
     except Exception as e:  # noqa: BLE001
-        log = _log_error(ctx, argv)
         msg = str(e).splitlines()[0] if str(e) else ""
+        if argv[0].lower() == "strokes":  # Standalone commands must not write logs into an ambient input project.
+            return 1, f"ERROR: internal problem in strokes: {type(e).__name__}: {msg[:160]}\nNEXT: pixelcanvas help strokes"
+        log = _log_error(ctx, argv)
         return 1, (f"ERROR: internal problem in '{argv[0]}': {type(e).__name__}: {msg[:160]}"
                    + (f" (details in {log})" if log else "")
                    + "\nNEXT: pixelcanvas status   (the project was left as it was before this command)")
@@ -3479,6 +3497,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             v = "dev"
         print(f"pixelcanvas {v}")
         return 0
+    if args and args[0] == "install-comfyui":
+        from .comfy_install import main as install_comfyui
+        return install_comfyui(args[1:])
     if args and args[0] == "install-skill":
         from .skill_install import main as install_skill
         return install_skill(args[1:])

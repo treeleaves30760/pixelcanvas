@@ -1,0 +1,11 @@
+[plugin]
+id = "pixelcanvas"
+name = "Pixelcanvas Strokes"
+version = "0.1.0"
+schema_version = 1
+requires_codefyui = ">=3.5.0,<3.6"
+description = "Trace images to editable stroke JSON, inspect path IDs, change selected paths and render the result."
+license = "MIT"
+
+# This pack uses the shared stroke_flow API from the matching local pixelcanvas
+# checkout. See README.md. No public-index dependency, capabilities or trust grant.

@@ -1,0 +1,14 @@
+{
+  "prompt": {
+    "1": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+    "2": {"class_type": "PixelCanvasTrace", "inputs": {"image": ["1", 0], "max_paths": 400}},
+    "3": {"class_type": "PixelCanvasEdit", "inputs": {
+      "documents": ["2", 0], "selection": "all", "path_ids": "", "box": "0,0,512,512",
+      "operation": "style", "color": "#186e79", "width_scale": 1.2, "move_x": 3.0, "move_y": 0.0
+    }},
+    "4": {"class_type": "PixelCanvasRender", "inputs": {"documents": ["3", 0], "background": "#fff8eb"}},
+    "5": {"class_type": "PreviewImage", "inputs": {"images": ["4", 0]}},
+    "6": {"class_type": "PixelCanvasInspect", "inputs": {"documents": ["3", 0]}},
+    "7": {"class_type": "PreviewAny", "inputs": {"source": ["6", 1]}}
+  }
+}

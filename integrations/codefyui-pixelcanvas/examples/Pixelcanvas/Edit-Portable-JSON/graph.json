@@ -1,0 +1,20 @@
+{
+  "name": "Edit one path from portable JSON",
+  "description": "Use a TextInput as the drawing. Translate the sun without moving the ridge, then render the result without the original image.",
+  "gallery": {"main_tag": "concepts", "tags": ["image", "strokes"], "order": 20},
+  "nodes": [
+    {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
+    {"id":"json","type":"TextInput","position":{"x":310,"y":0},"data":{"params":{"value":"{\"format\":\"pixelcanvas.stroke-paths\",\"version\":1,\"width\":160,\"height\":96,\"paths\":[{\"id\":\"ridge\",\"points\":[[8,78],[52,34],[71,54],[88,41],[150,82]],\"widths\":[2,4,3,4,2],\"color\":[28,87,85],\"hidden\":false},{\"id\":\"sun\",\"points\":[[105,45]],\"widths\":[20],\"color\":[218,119,44],\"hidden\":false}]}"}}},
+    {"id":"edit","type":"pixelcanvas:EditStrokes","position":{"x":660,"y":0},"data":{"params":{"selection":"ids","ids":"sun","operation":"translate","dx":12,"dy":-22}}},
+    {"id":"render","type":"pixelcanvas:RenderStrokes","position":{"x":1020,"y":0},"data":{"params":{"paper":"#fff3d8"}}},
+    {"id":"write","type":"ImageWriter","position":{"x":1370,"y":0},"data":{"params":{"path":"pixelcanvas/moved-sun.png","format":"PNG"}}},
+    {"id":"view","type":"Visualize","position":{"x":1370,"y":310},"data":{"params":{"title":"Edited portable drawing","plot_type":"image"}}}
+  ],
+  "edges": [
+    {"id":"run","source":"start","sourceHandle":"trigger","target":"json","type":"trigger"},
+    {"id":"doc","source":"json","sourceHandle":"text","target":"edit","targetHandle":"document"},
+    {"id":"ink","source":"edit","sourceHandle":"document","target":"render","targetHandle":"document"},
+    {"id":"pixels","source":"render","sourceHandle":"image","target":"write","targetHandle":"image"},
+    {"id":"preview","source":"render","sourceHandle":"image","target":"view","targetHandle":"data"}
+  ]
+}

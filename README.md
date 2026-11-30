@@ -10,7 +10,9 @@ figure), or describe a picture in words.**
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-8A2BE2)
 
-[繁體中文](README-zh.md)
+[繁體中文](README-zh.md) · [ComfyUI nodes](integrations/comfyui_pixelcanvas/) · [CodefyUI nodes and agent skill](integrations/codefyui-pixelcanvas/)
+
+**Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source picture, a mug pixelcanvas drew from [its own commands](examples/stroke-flow/make_source.sh). Install **this checkout** in the host's Python environment to use the workflows; the published `0.8.0` does not include these adapters.
 
 pixelcanvas ships as one Python package with one command, `pixelcanvas`, and its Agent Skill,
 [`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md).
@@ -60,6 +62,22 @@ whole work list; the agent copies it into its own todo tool and ticks off each l
 | trace | `pixelcanvas new pic --ref reference.jpg --mode trace` | the stage commands follow the reference and take their colours from it; the agent plans regions, orders the work, checks each command and decides where to refine |
 | hand | `pixelcanvas new pic --ref reference.jpg --mode hand` | the agent, mark by mark, with the reference beside it (experimental) |
 | free | `pixelcanvas new pic --mode free --request "..."` | the agent, with construction tools, from a text request; it plans subjects and their parts, then goes through the same stages |
+
+## Trace to editable stroke JSON
+
+For a portable line drawing rather than a staged painting, use `pixelcanvas strokes`. The JSON contains ordered paths with stable IDs, variable widths and colours. It renders without the original image or a `.pixelcanvas` project.
+
+```bash
+pixelcanvas strokes trace reference.png --out ink.json --preview traced.png
+pixelcanvas strokes list ink.json --limit 12 --preview ids.png               # IDs pinned on the drawing
+pixelcanvas strokes edit ink.json --ids p0001 --color "#175d76" --out blue.json  # choose an ID from the list
+pixelcanvas strokes render blue.json --out ink-layer.png --background transparent
+pixelcanvas strokes render blue.json --out proof.png --overlay reference.png
+```
+
+To start from a recorded painting step instead of detecting lines in an image, run `pixelcanvas strokes from-step pic.pixelcanvas --step 7 --geometry-only --out step7.json`. It copies the recorded Stroke/Streak trajectories of that applied step, not its brush rendering or full raster. Choose an output outside the project.
+
+`list --json` gives scriptable summaries. Use `--box 0,0,500,1000` to select strokes anchored in the left half, or `--mask selection.png` to select whole paths by their anchor pixels. Each edit writes a different JSON file, so the source stays ready for another variation. To change geometry rather than ink style, [bend the middle of a pinned cord](examples/bend-stroke/). See the [portable stroke recipes](skills/pixelcanvas/portable-strokes.md) for units, mask format and replay, or the [v1 format and JSON Schema](docs/STROKE-FORMAT.md) to read and write these files in another tool.
 
 ## A redraw, command by command
 

@@ -34,7 +34,7 @@ requires-python = ">=3.9"
 dependencies = ["numpy>=1.22", "Pillow>=9.1", "opencv-python-headless", "scikit-image", "scipy"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist"]
+test = ["pytest", "pytest-xdist", "jsonschema>=4.18"]
 
 [project.urls]
 Homepage = "https://github.com/treeleaves30760/pixelcanvas"
@@ -51,10 +51,12 @@ pixelcanvas = "pixelcanvas.cli:main"
 # `pixelcanvas install-skill` copies it from; a checkout keeps using skills/pixelcanvas unchanged.
 [tool.setuptools.package-dir]
 "pixelcanvas.skill" = "skills/pixelcanvas"
+"pixelcanvas._comfyui" = "integrations/comfyui_pixelcanvas"
 
 [tool.setuptools.package-data]
 "pixelcanvas" = ["*.json"]
 "pixelcanvas.skill" = ["*.md", "**/*.md", "**/*.json"]
+"pixelcanvas._comfyui" = ["README.md", "LICENSE", "example_workflows/*.json", "api_prompts/*.json"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["__pycache__/*", "*.pyc", "**/__pycache__/*"]

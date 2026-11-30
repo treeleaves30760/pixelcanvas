@@ -1,0 +1,28 @@
+{
+  "name": "Night Corridor: from scene to ink study",
+  "description": "Draw a corridor from a pinhole camera, trace its architecture, and re-ink the paths in petrol blue on cream. Compare the two thumbnails, then open the full-size PNG. No reference file or provider needed.",
+  "gallery": {"main_tag": "concepts", "tags": ["image", "strokes"], "order": 12},
+  "nodes": [
+    {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
+    {"id":"scene","type":"pixelcanvas:GenerateScene","position":{"x":260,"y":0},"data":{"params":{"kit":"corridor","time":"night","framing":"eye-level","width":288,"height":180}}},
+    {"id":"source_thumb","type":"AdaptiveAvgPool2d","position":{"x":600,"y":-350},"data":{"params":{"output_width":96,"output_height":60}}},
+    {"id":"source_view","type":"Visualize","position":{"x":940,"y":-350},"data":{"params":{"title":"01 / Night corridor","plot_type":"image"}}},
+    {"id":"trace","type":"pixelcanvas:TraceStrokes","position":{"x":600,"y":0},"data":{"params":{"max_paths":320}}},
+    {"id":"edit","type":"pixelcanvas:EditStrokes","position":{"x":940,"y":0},"data":{"params":{"selection":"all","operation":"recolor","color":"#195768"}}},
+    {"id":"render","type":"pixelcanvas:RenderStrokes","position":{"x":1280,"y":0},"data":{"params":{"paper":"#f9eac8"}}},
+    {"id":"ink_thumb","type":"AdaptiveAvgPool2d","position":{"x":1620,"y":-350},"data":{"params":{"output_width":96,"output_height":60}}},
+    {"id":"ink_view","type":"Visualize","position":{"x":1960,"y":-350},"data":{"params":{"title":"02 / Ink study","plot_type":"image"}}},
+    {"id":"write","type":"ImageWriter","position":{"x":1620,"y":0},"data":{"params":{"path":"pixelcanvas/night-corridor-ink.png","format":"PNG"}}}
+  ],
+  "edges": [
+    {"id":"run","source":"start","sourceHandle":"trigger","target":"scene","type":"trigger"},
+    {"id":"sample-source","source":"scene","sourceHandle":"image","target":"source_thumb","targetHandle":"tensor"},
+    {"id":"preview-source","source":"source_thumb","sourceHandle":"tensor","target":"source_view","targetHandle":"data"},
+    {"id":"pixels","source":"scene","sourceHandle":"image","target":"trace","targetHandle":"image"},
+    {"id":"linework","source":"trace","sourceHandle":"document","target":"edit","targetHandle":"document"},
+    {"id":"edited","source":"edit","sourceHandle":"document","target":"render","targetHandle":"document"},
+    {"id":"sample-ink","source":"render","sourceHandle":"image","target":"ink_thumb","targetHandle":"tensor"},
+    {"id":"preview-ink","source":"ink_thumb","sourceHandle":"tensor","target":"ink_view","targetHandle":"data"},
+    {"id":"png","source":"render","sourceHandle":"image","target":"write","targetHandle":"image"}
+  ]
+}

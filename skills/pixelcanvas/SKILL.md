@@ -5,12 +5,14 @@ description: >-
   work stage by stage like a painter (sketch, line, colour, shade, detail, finish) and look at the canvas after
   every command. Use whenever the user asks to draw, paint, illustrate, sketch, copy or redraw a picture, with or
   without a reference image: an anime character, a landscape, a poster, a portrait, "redraw reference.jpg".
+  Also use it to trace a reference into editable paths, change selected strokes, or replay a saved drawing JSON.
 ---
 
 # pixelcanvas
 
-You paint with `pixelcanvas` commands in the shell. The picture lives in a project folder `<name>.pixelcanvas`; every
-command changes it, reports numbers and writes a picture of the result.
+**Choose the deliverable first.** If the user wants editable paths, a targeted line change, or to render an existing stroke JSON, read [portable-strokes.md](portable-strokes.md) beside this skill. Use `pixelcanvas strokes trace|list|edit|render`: inspect IDs before editing and write a new file. Don't retrace an existing JSON or start a painting project for this route. The JSON stores geometry in source pixels; CLI box and movement controls use 0–1000 per axis.
+
+For a **layered painting**, use the project workflow below. The picture lives in a folder `<name>.pixelcanvas`; drawing commands report what changed and write a picture of the result.
 
 ## The loop: do this after EVERY command
 
@@ -25,7 +27,7 @@ Undo at once when a score fell or the picture looks worse: `pixelcanvas undo` (o
 Never run a second command before you have looked at the first one's VIEW. A new picture with posed figures is the
 exception: there you look once per level (the guide, the drawing, the finish), as `new-picture.md` says.
 `pixelcanvas help pose,figure,scene` prints the options and values of several commands in one call.
-Coordinates are always 0-1000 on each axis (x right, y down), read off the rulers of the views. Never pixels.
+Project painting coordinates are 0–1000 on each axis (x right, y down), read off the rulers of the views.
 Colours: always quote them, `--color "#202020"`. In the shell an unquoted `#` starts a comment.
 
 ## Which mode

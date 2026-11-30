@@ -29,6 +29,10 @@ Tools without skill support: put `skills/pixelcanvas/SKILL.md` in their rules or
 
 Coordinates are 0-1000 on each axis, read off the rulers of the views. Quote colours: `--color "#202020"`.
 
+## Portable line paths
+
+For an editable line drawing in standalone JSON, see [`skills/pixelcanvas/portable-strokes.md`](skills/pixelcanvas/portable-strokes.md). Use `pixelcanvas strokes trace|list|edit|render` directly; `list --json` gives the IDs, and `--preview` on a list pins them on the drawing. To export original Stroke/Streak geometry from one applied painting step, use `strokes from-step pic.pixelcanvas --step N --geometry-only --out paths.json`; keep output and preview outside the project. These commands never modify the source project.
+
 ## Start
 
 ```bash
