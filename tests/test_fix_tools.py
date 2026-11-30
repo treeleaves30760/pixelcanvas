@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 import numpy as np
+from scipy import ndimage
 import pytest
 from PIL import Image
 
@@ -116,6 +117,8 @@ def test_look_scale_one_shows_the_box_pixel_for_pixel(run, tmp_path):
     path = re.search(r"VIEW: (\S+)", out).group(1)
     v = np.asarray(Image.open(path).convert("RGB"))
     grey = (np.abs(v.astype(int) - 200).max(-1) == 0)
+    lab, n = ndimage.label(grey)                       # the canvas patch, not stray antialiased label pixels
+    grey = lab == 1 + int(np.argmax(ndimage.sum(grey, lab, range(1, n + 1))))
     rows = np.nonzero(grey.any(1))[0]
     cols = np.nonzero(grey.any(0))[0]
     x0, y0, x1, y1 = coords.pad_box_px(coords.box_to_px((400, 400, 600, 600), 300, 200), 300, 200, 0.05, 24)
