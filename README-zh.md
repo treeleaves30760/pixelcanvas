@@ -2,13 +2,49 @@
 
 **pixelcanvas 是一個由 AI agent 操作的命令列繪圖程式。給它一張參考圖，agent 就像畫家一樣重畫：先規劃畫面的區域，再分階段作畫
 （草稿、線稿、平塗、陰影、細節、完稿）。每個指令之後，pixelcanvas 用數字回報改變了什麼，並輸出一張結果圖；agent 打開它、判斷，然後
-繼續或復原。也可以要求「重畫，但是……」（薄荷綠的頭髮、做成海報、人物身後換成湖泊），或只用文字描述一張圖。**
+繼續或復原。也可以要求「重畫，但是……」（薄荷綠的頭髮、做成海報、人物身後換成湖泊），或只用文字描述一張圖。給它一張 AI 生成圖，它會重新安排主次：故事所在處保留完整細節，其他地方用更少、更清楚的形狀。**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-8A2BE2)
 
 [English](README.md)
+
+## 一眼看懂
+
+**讓生成圖有主次。** AI 生成的插圖每一處都一樣銳利，視線不知道該落在哪裡。`refocus` 讓臉和角色的動作保留完整細節，
+其餘部分用更少、更清楚的形狀重畫，就像插畫師會做的那樣。
+
+![生成圖、焦點圖、refocus 之後；背景近看](docs/images/refocus-neon.jpg)
+
+```bash
+pixelcanvas new pic --ref gen.png --mode over
+pixelcanvas decompose
+pixelcanvas refocus config.json --mask person.png --show     # 焦點圖：藍色 = 簡化
+pixelcanvas refocus config.json --mask person.png
+```
+
+<details><summary>風景：城堡和瀑布仍然清楚，雜訊般的紋理不見了</summary>
+
+![山谷：生成圖、焦點圖、refocus 之後](docs/images/refocus-valley.jpg)
+</details>
+
+**每個指令都用數字和圖片回答。** 報告為這一步打分、框出最差的位置，並把最差的一處放大、和參考圖並排（`VIEW-SPOT`），
+agent 因此看得到整張圖裡看不出的缺口（例如少了花莖）。
+
+![一份報告、整張畫面、最差位置的特寫](docs/images/agent-loop.jpg)
+
+**編輯筆觸，而不是像素。** `pixelcanvas strokes` 把圖描成有編號的路徑，agent 可以選取、改色、彎曲、重播，
+在 shell、ComfyUI 或 CodefyUI 中都能用。
+
+![原圖、描出的路徑、改了把手](examples/stroke-flow/comparison.jpg)
+
+**用文字描述畫一張圖。** 場景套件、當作隱藏參考的 3D 姿勢人物、在上面畫的 2D 動漫線稿：
+[作品集與步驟](#依文字需求作畫)。
+
+| | |
+|---|---|
+| ![corridor](docs/images/corridor.png) | ![field](docs/images/field.png) |
 
 pixelcanvas 是一個 Python 套件，只有一個指令 `pixelcanvas`，並附帶 Agent Skill（[`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md)）。
 它可在 Claude Code、opencode，或任何有 shell 並能開啟圖檔的 agent 中執行，搭配雲端模型或小型本地模型皆可。
@@ -219,7 +255,7 @@ pixelcanvas 指令。
 ```text
 pixelcanvas: a paint program. Coordinates are 0-1000 on each axis (x right, y down).
 after each command: read the report, open VIEW (the canvas) and, to compare, VIEW-REF (the reference)
-setup:   new  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo
+setup:   new [--mode hand|trace|over|free]  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo
 look:    look [region|box] [--show both|canvas|ref|diff|marks|layers] [--grid]   marks   pick   palette   score
 regions: region add <name> --marks 3,4 | --box x0,y0,x1,y1 | --poly "x,y ..." | --wand x,y  [--focus 1-3]; region rest background; region focus <name> 3; region list; region remove <name>
 stages:  sketch  ink  flat  shade  paint [--size N]  airbrush  detail [--level 2|1]  dot  retouch <region>   (each takes a region, default all; no options = the engine's own settings for the style)
@@ -227,10 +263,15 @@ hand:    stroke  fill  shape  gradient  erase  smooth  adjust   (act on the stag
 changes: change add <kind> ...  change list  change drop <n>  change none   (state what the request changes from the reference; kinds: canvas recolor palette graphic cutout background light shadow text shape)
          recolor <region> --to "#hex"   region refine <region> --by lines|hue   canvas --size WxH --place x0,y0,x1,y1 [--color "#hex"]   palette map --to "dark,...,light" [--accent "region=#hex"]   graphic disc|rect|ring|frame <box> --color "#hex"
          cutout <subject> --regions a,b,c   background --from <pixelcanvas project|picture> | --gradient "#a,#b" | --color "#hex"   light [--tint "#hex"] [--rim left|right]   shadow <subject>
+over:    new pic --ref gen.png --mode over (retouch the picture itself; the draw tools below work on it at 0-1000 coordinates, colours pick@x,y; every pixel command reads the whole visible picture and writes the one edit layer paint, the original stays on paper for look --show ref|diff)   paintout <box|region|"x,y x,y x,y ..."> [--from <box>] [--method patch|smooth|texture|telea|ns]   smooth|adjust <region> [--feather px]   clone <src box> --to <x,y|box|"4 corners"> [--flip h] [--keep all|dark|light|detail]   nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten "x0,y0 x1,y1" [--width units]
 free:    no reference: plan  palette make|pick|set  sketch figure|head|ellipse|box|curve  line  band  face  eye  hair  locks  blush  hand  wear  fold  crease  tufts  mark  pattern  scatter  surface  highlight  rim  shadow --from <part> --onto <part>  reflect  wet  haze  atmosphere  glow  cloud  ground  foliage  window  linestyle
+scene:   camera --horizon <y> --eye-height <m>   scene corridor|room|classroom|street|platform|outdoor|field|beach|rooftop|stairs|... [--time day|sunset|night]   figure <who> --pose <preset> --at x,y --wear "blouse,skirt:navy" --hair "twintails,pink" --face "smile,blue"   (scene list, pose list)
 3D:      camera --horizon <y> --eye-height <m>   pose <subject> --preset run --at x,y --yaw <deg> --set "arm-r: raise 90; knee-l: 60" [--on <block>] [--hand-r <block|x,y>]   pose list   block <name> box|stairs|cylinder|plane|railing --at x,y --size w,d,h   prop <name> --kind sword --hand r   form <subject>   dress <subject> blouse,skirt,shoes --color navy   dress list   hair3d <subject> --style long|twintails|... --bangs blunt --color pink   render (the 3D guide)   draw <subject>|all|scene [--part hair|face|arm-r|...]   shade <subject>|all (cel shadows)   face <subject> --expression crying
-finish:  polish (one finishing pass over a drawn picture; --no-<part> leaves a part out)   sharpen (the finishing sharpen, fitted to the reference)   fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   text "<string>" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts
-other:   layer  export <file.png> [--psd] [--ora] [--timelapse film.gif|film.mp4] [--stages dir]   do "<cmd>; <cmd>"   help [command]
+retouch: (a finished picture, e.g. an image model's) grade [--amount]   simplify [region] [--amount] [--focus x,y]   matte <region>   cel <region> [--tiers 2|3]   reink <region> [--weight]   deai --figure <box> --focus <x,y> (all of them); each: --feather px (soft region edge, default 8% of its short side)
+strokes (over mode): decompose [--levels 5]   focus <area|all> --level 0..1 [--feather px] | focus clear   refocus <config.json> [--mask m.png] [--show]   show strokes|level <k>|residual|lines|focus|pins [area]
+repaint: (over mode) flatten <area> [--values N]   unshadow <area>   castshadow <area> [--from x,y]   hairmass <area>   folds <area> --calm   hand2d <box> --shape --facing --angle --side   finger "knuckle .. tip" --width [--remove]
+finish:  polish (one finishing pass over a drawn picture; --no-<part> leaves a part out)   check (the clean-up audit: slivers, holes, strays, open ends, doubled contours, boxed on a VIEW)   sharpen (the finishing sharpen, fitted to the reference)   fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   text "<string>" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts
+other:   layer  export <file.png> [--psd] [--ora] [--timelapse film.gif|film.mp4] [--stages dir]   do "<cmd>; <cmd>" | do @steps.txt   help [command,command]   install-skill [--opencode | --to DIR] [--force]
 NEXT: pixelcanvas next
 ```
 
