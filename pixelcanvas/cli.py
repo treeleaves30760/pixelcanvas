@@ -35,6 +35,9 @@ class Report:
     view: Optional[str] = None
     view_note: str = ""
     view_ref: Optional[str] = None
+    view_spot: Optional[str] = None      # the worst spot up close, under a whole-canvas VIEW
+    view_spot_note: str = ""
+    view_spot_ref: Optional[str] = None
     summary: str = ""        # short measured effect ("lines 30 -> 52") for batch reports
     worse: str = ""          # set when the step lowered its stage's key score
     step: Optional[int] = None
@@ -53,6 +56,10 @@ class Report:
             tail.append(f"VIEW: {self.view}" + (f"   ({self.view_note})" if self.view_note else ""))
         if self.view_ref:
             tail.append(f"VIEW-REF: {self.view_ref}   (the reference over the same area)")
+        if self.view_spot:
+            tail.append(f"VIEW-SPOT: {self.view_spot}" + (f"   ({self.view_spot_note})" if self.view_spot_note else ""))
+        if self.view_spot_ref:
+            tail.append(f"VIEW-SPOT-REF: {self.view_spot_ref}   (the reference there)")
         tail.append("NEXT: " + (self.next or "pixelcanvas next"))
         room = self.max_lines - len(tail)
         if len(body) > room:
@@ -292,6 +299,46 @@ def _show(ctx: Ctx, rep: "Report", panel: "view.Panel", area, tag: str, note: st
     rep.view_note = f"{note}, area {_area_note(p, area)}" + (f", scale {zoom:g}:1" if zoom else "")
     if with_ref:
         rep.view_ref = _ref_view(ctx, area, zoom)
+    _spot_view(ctx, rep, panel, area, tag, with_ref)
+
+
+SPOT_MIN_SIDE = 0.08     # VIEW-SPOT: each side of the close-up at least this share of the canvas side
+SPOT_WIDE_AREA = 0.25    # a VIEW over at least this share of the canvas gets a VIEW-SPOT
+
+
+def _spot_box(p: Project, box_px) -> Tuple[int, int, int, int]:
+    """The worst spot's box padded like a panel, each side at least 8% of the canvas side, inside the canvas."""
+    x0, y0, x1, y1 = _panel_box(p, box_px)
+    out = []
+    for a, b, side in ((x0, x1, p.W), (y0, y1, p.H)):
+        need = min(side, int(np.ceil(SPOT_MIN_SIDE * side)))
+        if b - a < need:
+            c = (a + b) / 2.0
+            a = int(round(c - need / 2.0))
+            a = max(0, min(side - need, a))
+            b = a + need
+        out.append((a, b))
+    return out[0][0], out[1][0], out[0][1], out[1][1]
+
+
+def _spot_view(ctx: Ctx, rep: "Report", panel: "view.Panel", area, tag: str, with_ref: bool = True) -> None:
+    """Under a whole-canvas (or large-area) VIEW with worst spots boxed, the first spot up close as ``VIEW-SPOT:``
+    (rendered at the normal view side, same rulers) and, with a reference, the reference there as
+    ``VIEW-SPOT-REF:``. A small error (an eye, a finger, a seam) shows here when the whole view hides it."""
+    p = ctx.project
+    if not panel.spots:
+        return
+    x0, y0, x1, y1 = (int(v) for v in area)
+    if (x1 - x0) * (y1 - y0) < SPOT_WIDE_AREA * p.W * p.H:
+        return
+    box = _spot_box(p, panel.spots[0][0])
+    if (box[2] - box[0]) * (box[3] - box[1]) >= 0.5 * (x1 - x0) * (y1 - y0):
+        return             # the spot is most of the view already: the close-up would show nothing new
+    path = p.view_path(f"{tag}-spot")
+    save_png(path, view.render([panel], box, max_side=view.VIEW_SIDE))
+    rep.view_spot = p.rel(path)
+    rep.view_spot_note = f"worst spot 1 up close: {_area_note(p, box)}"
+    rep.view_spot_ref = _ref_view(ctx, box) if with_ref else None
 
 
 def _region_map_panel(p: Project, title: str, highlight: Optional[str] = None) -> "view.Panel":
@@ -1354,6 +1401,7 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
                                                    max_side=view.MAX_SIDE if zoom else view.VIEW_SIDE), tag)
             rep.view_note = f"the canvas with a grid, area {_area_note(p, area)}"
             rep.view_ref = _ref_view(ctx, area, zoom) if show == "both" else None
+            _spot_view(ctx, rep, cp, area, tag, with_ref=(show == "both"))
         else:
             _show(ctx, rep, cp, area, tag, "the canvas" + (", worst spots boxed" if spot_list else ""),
                   with_ref=(show == "both"), zoom=zoom)

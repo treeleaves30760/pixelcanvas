@@ -18,6 +18,8 @@ command changes it, reports numbers and writes a picture of the result.
    with `&&` or `;` in the shell: you would miss the VIEW of the first one.
 2. Read the text report: scores `before -> after`, `WARNING`, `worst spots`.
 3. Open the `VIEW:` file with your file-read tool (Read / read). Open `VIEW-REF:` too when you compare details.
+   When the report gives `VIEW-SPOT:` (the worst spot up close), open it and `VIEW-SPOT-REF:` (the reference
+   there): small errors (an eye, a finger, a seam) show there.
 4. Write ONE sentence: what changed, and did it help (numbers up, picture closer to the reference)?
 5. Follow `NEXT:`, or do something else and say why in one sentence.
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A whole-canvas view with worst spots also writes `VIEW-SPOT:`, the worst spot up close at the normal view size
+  with the 0-1000 rulers, and `VIEW-SPOT-REF:`, the reference there.
+
 ## 0.8.0 (2026-11-21)
 
 A new picture is a place, figures set up in one line each, and a 2D anime drawing over the 3D guide, in about ten
