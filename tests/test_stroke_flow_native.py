@@ -120,7 +120,8 @@ def test_invalid_records_never_render_or_expand(step, op):
 @pytest.mark.parametrize('raw', [b'not gzip', gzip.compress(b'{"ops":[],"ops":[]}'),
                                   gzip.compress(b'{"ops":[],"filter":"smooth"}'),
                                   gzip.compress(b'{}') + gzip.compress(b'{}'), gzip.compress(b'{}')[:-3],
-                                  gzip.compress(b'{"ops":NaN}'), gzip.compress(b"\x80\x04N.")])
+                                  gzip.compress(b'{"ops":NaN}'), gzip.compress(b"\x80\x04N.")],
+                         ids=['not-gzip', 'duplicate-key', 'filter', 'two-members', 'truncated', 'nan', 'pickle'])
 def test_gzip_and_json(step, raw):
     p, n = step
     (p.root / 'ops' / f'{n:04d}.json.gz').write_bytes(raw)
