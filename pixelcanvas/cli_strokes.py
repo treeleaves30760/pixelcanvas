@@ -181,7 +181,8 @@ def _image(path):
 
 @contextmanager
 def _outputs(*dests):
-    """Encode all outputs before publishing any. Each rename is atomic; JSON goes first."""
+    """Encode all outputs before publishing any. Each rename is atomic; the JSON goes last,
+    so a preview that cannot be published leaves the previous JSON in place."""
     with ExitStack() as cleanup:
         files = []
         for dest in dests:
@@ -193,12 +194,12 @@ def _outputs(*dests):
         yield files
         for f in files:
             f.close()
-        for i, (f, dest) in enumerate(zip(files, dests)):
+        for i, (f, dest) in reversed(list(enumerate(zip(files, dests)))):
             try:
                 Path(f.name).replace(dest)
             except OSError as e:
-                if i:
-                    raise OSError(f"saved {dests[0]}, but could not publish {dest}: {e}") from e
+                if i == 0 and len(dests) > 1:
+                    raise OSError(f"saved {dests[1]}, but could not publish {dest}: {e}") from e
                 raise
 
 
