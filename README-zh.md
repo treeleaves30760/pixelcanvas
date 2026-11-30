@@ -10,7 +10,7 @@
 
 [English](README.md) · [ComfyUI 節點與範本](integrations/comfyui_pixelcanvas/) · [CodefyUI 節點與 agent skill](integrations/codefyui-pixelcanvas/)
 
-**只改幾筆，不必重畫。** 給 agent 一張已經生成的底圖，先描成可保存的筆畫 JSON，再讓它依 ID、區域或遮罩改色、改寬、移動，或固定兩端拉動中段。在[橘杯範例](examples/stroke-flow/)中，只有杯把上的 33 筆暖色線改成鈷藍並加粗，其餘 79 筆不變。想改照片的釉色而非線條，請看[區域換色範例](examples/recolor-region/)。
+**只改幾筆，不必重畫。** 給 agent 一張已經生成的底圖，先描成可保存的筆畫 JSON，再讓它依 ID、區域或遮罩改色、改寬、移動，或固定兩端拉動中段。在[橘杯範例](examples/stroke-flow/)（杯子由 pixelcanvas 依[自己的指令](examples/stroke-flow/make_source.sh)畫成）中，只有杯把上的 3 筆暖色線改成鈷藍並加粗，其餘 63 筆不變。想改圖上的釉色而非線條，請看[區域換色範例](examples/recolor-region/)。
 
 這些工作流要用含有 `pixelcanvas help strokes` 的版本；公開的 `0.8.0` 沒有這些節點。測試本分支時，請從 checkout 根目錄用執行 CLI 或宿主的 Python 跑 `python -m pip install .`。ComfyUI 接著用同一個 Python 跑 `python -m pixelcanvas install-comfyui --to CUSTOM_NODES`；CodefyUI 用自己的 backend Python 裝 core，再透過 Plugin Center 安裝 `integrations/codefyui-pixelcanvas` 子資料夾。載入既有圖片與編輯筆畫不需要金鑰。詳見[筆畫指令與單位](skills/pixelcanvas/portable-strokes.md)。
 

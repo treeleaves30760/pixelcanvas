@@ -58,20 +58,20 @@ def test_too_narrow_global_match_can_be_empty():
     np.testing.assert_array_equal(out, rgb)
 
 
-def test_glaze_study_keeps_rim_handle_opening_shadow_and_highlight():
-    photo = Path(__file__).resolve().parents[1] / "examples/stroke-flow/mug.jpg"
-    rgb = np.array(Image.open(photo).convert("RGB"))
-    out, mask = recolor_seed(rgb, (440, 520), "#8546A8", 72)
-    for x, y in [(260, 255), (161, 211), (425, 245)]:  # body, specular glint, handle
+def test_glaze_study_keeps_interior_glint_opening_and_shadow():
+    picture = Path(__file__).resolve().parents[1] / "examples/stroke-flow/mug.png"
+    rgb = np.array(Image.open(picture).convert("RGB"))
+    out, mask = recolor_seed(rgb, (440, 520), "#8546A8", 48)
+    for x, y in [(260, 255), (121, 307), (300, 300), (425, 245)]:  # body, highlight, dark side, handle
         assert mask[y, x]
-    for x, y in [(350, 158), (370, 256), (40, 420), (442, 355)]:  # rim, opening, table, shadow
+    for x, y in [(220, 150), (131, 230), (370, 256), (40, 420), (435, 420)]:  # interior, glint, opening, table, shadow
         assert not mask[y, x]
     assert rgb[255, 260, 0] > rgb[255, 260, 2] and out[255, 260, 2] > out[255, 260, 0]
     np.testing.assert_array_equal(rgb[~mask], out[~mask])
     L0 = change_ops.to_lab(rgb)[..., 0]
     L1 = change_ops.to_lab(out)[..., 0]
     assert np.percentile(np.abs(L0[mask] - L1[mask]), 99) < 1
-    assert L1[211, 161] > L1[255, 260] + 20
+    assert L1[307, 121] > L1[255, 260] + 20
 
 
 @pytest.mark.parametrize("host", ["comfy", "codefy"])

@@ -337,3 +337,35 @@ def test_help_and_invalid_files(tmp_path, monkeypatch):
     Path("bad.json").write_text("{oops", encoding="utf8")
     bad("list", "bad.json")
     assert not Path("drawing.json").exists()
+
+
+@pytest.mark.parametrize("dest", ["pic.pixelcanvas/state.json", "PIC.PixelCanvas/new/lines.json",
+                                  "pic.pixelcanvas/../pic.pixelcanvas/x.json"])
+def test_outputs_refuse_a_pixelcanvas_project_folder(ink, dest):
+    project = Path("pic.pixelcanvas")
+    project.mkdir()
+    (project / "state.json").write_text("{}", encoding="utf-8")
+    png = dest[:-5] + ".png"
+    for args in (["trace", "source.png", "--out", dest], ["trace", "source.png", "--out", "ok.json", "--preview", png],
+                 ["edit", ink, "--all", "--hide", "--out", dest], ["edit", ink, "--all", "--hide", "--out", "ok.json",
+                                                                   "--preview", png],
+                 ["render", ink, "--out", png]):
+        assert "pixelcanvas project" in bad(*args)
+    assert (project / "state.json").read_text(encoding="utf-8") == "{}"
+    assert sorted(p.name for p in project.iterdir()) == ["state.json"] and not Path("ok.json").exists()
+
+
+def test_failed_preview_publish_keeps_the_previous_json(ink, monkeypatch):
+    ok("edit", ink, "--all", "--hide", "--out", "out.json")
+    previous = Path("out.json").read_bytes()
+    real = Path.replace
+
+    def refuse_png(self, target):
+        if str(target).endswith(".png"):
+            raise PermissionError("preview locked")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", refuse_png)
+    assert "preview locked" in bad("edit", ink, "--all", "--color", "#ff0000", "--out", "out.json",
+                                   "--preview", "out.png")
+    assert Path("out.json").read_bytes() == previous and not Path("out.png").exists()

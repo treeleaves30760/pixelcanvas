@@ -99,7 +99,7 @@ def _input(value):
     return path
 
 
-def _output(a, key, ext, inputs):
+def _output(a, key, ext, inputs, *, project_guard=True):
     if not a.get(key):
         raise ValueError(f"--{key} needs a {ext} output path")
     dest = _path(a[key])
@@ -109,6 +109,11 @@ def _output(a, key, ext, inputs):
         resolved = dest.resolve()
     except RuntimeError as e:
         raise ValueError(f"cannot resolve --{key} path {dest}") from e
+    if project_guard:
+        # Portable stroke files never go inside a painting project (<name>.pixelcanvas/).
+        for node in (*Path(os.path.abspath(dest)).parents, *resolved.parents):
+            if node.name.lower().endswith(".pixelcanvas"):
+                raise ValueError(f"--{key} must be outside a pixelcanvas project folder: {node}")
     if dest.is_symlink() and not dest.exists():
         raise ValueError(f"--{key} must not replace a broken or looping symlink: {dest}")
     for src in inputs:
@@ -176,7 +181,8 @@ def _image(path):
 
 @contextmanager
 def _outputs(*dests):
-    """Encode all outputs before publishing any. Each rename is atomic; JSON goes first."""
+    """Encode all outputs before publishing any. Each rename is atomic; the JSON goes last,
+    so a preview that cannot be published leaves the previous JSON in place."""
     with ExitStack() as cleanup:
         files = []
         for dest in dests:
@@ -188,12 +194,12 @@ def _outputs(*dests):
         yield files
         for f in files:
             f.close()
-        for i, (f, dest) in enumerate(zip(files, dests)):
+        for i, (f, dest) in reversed(list(enumerate(zip(files, dests)))):
             try:
                 Path(f.name).replace(dest)
             except OSError as e:
-                if i:
-                    raise OSError(f"saved {dests[0]}, but could not publish {dest}: {e}") from e
+                if i == 0 and len(dests) > 1:
+                    raise OSError(f"saved {dests[1]}, but could not publish {dest}: {e}") from e
                 raise
 
 
@@ -393,10 +399,10 @@ def _from_step(a):
     if not a.get("geometry-only") or "step" not in a:
         raise ValueError("from-step requires --step N and --geometry-only")
     step = _integer(a["step"], "step", 1)
-    dest = _outside_project(_output(a, "out", ".json", []), project)
+    dest = _outside_project(_output(a, "out", ".json", [], project_guard=False), project)
     preview = None
     if "preview" in a:
-        preview = _outside_project(_output(a, "preview", ".png", [dest]), project)
+        preview = _outside_project(_output(a, "preview", ".png", [dest], project_guard=False), project)
     doc, info = from_step(project, step, geometry_only=True)
     rep = Report([f"geometry only: {project}, applied step {step}; {_summary(doc)}"])
     for key in ("included", "omitted"):

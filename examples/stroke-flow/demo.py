@@ -1,4 +1,4 @@
-"""Trace mug.jpg, change just the warm handle marks, and verify the saved result."""
+"""Trace mug.png, change just the warm handle marks, and verify the saved result."""
 import argparse
 import hashlib
 import json
@@ -20,7 +20,7 @@ WIDTH = 1.8
 # Coordinates for this 512px input. The CLI uses 0..1000 instead: 690,360,870,680.
 ANCHOR_BOX = (353.28, 184.32, 445.44, 348.16)
 # A separate test window around the handle, including the ends of strokes and AA.
-HANDLE_WINDOW = (340, 180, 447, 358)
+HANDLE_WINDOW = (340, 180, 452, 366)
 
 
 def verify(ok, message):
@@ -30,7 +30,7 @@ def verify(ok, message):
 
 def main(out):
     out.mkdir(parents=True, exist_ok=True)
-    source = HERE / 'mug.jpg'
+    source = HERE / 'mug.png'
     with Image.open(source) as image:
         rgb = np.array(image.convert('RGB'))
     doc = trace_paths(rgb)
@@ -83,7 +83,7 @@ def main(out):
 
     y, x = np.nonzero(changed)
     proof = dict(
-        input='mug.jpg', input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        input='mug.png', input_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
         canvas_px=[doc.width, doc.height], trace_paths=len(doc.paths),
         trace_points=sum(len(p.points) for p in doc.paths), anchor_box_px=ANCHOR_BOX,
         box_matches=len(candidates), selection='half-arclength anchor in box AND source R > max(G, B)',

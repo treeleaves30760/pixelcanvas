@@ -1,4 +1,4 @@
-"""Rebuild the enamel glaze study from the shared 512 px JPEG."""
+"""Rebuild the enamel glaze study from the shared 512 px drawing."""
 import argparse
 from pathlib import Path
 
@@ -6,10 +6,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pixelcanvas.photo_flow import recolor_seed
 
-SOURCE = Path(__file__).resolve().parents[1] / "stroke-flow" / "mug.jpg"
+SOURCE = Path(__file__).resolve().parents[1] / "stroke-flow" / "mug.png"
 SEED = (440, 520)
 TARGET = "#8546A8"
-TOLERANCE = 72
+TOLERANCE = 48
 
 
 def font(size):
@@ -36,17 +36,17 @@ def proof(panels, count):
     label(1230, 22, "PLATE   02     /     COLOR REGION", 16, muted)
     label(1230, 60, "Tangerine to violet", 26, TARGET)
     draw.line((24, 119, 1583, 119), fill=ink, width=2)
-    labels = [("01   /   SOURCE", "Tangerine enamel", "Generated photo reference  /  512 x 512 RGB"),
-              ("02   /   RECOLOR", "Violet enamel", "Same light, rim, handle opening and cast shadow"),
+    labels = [("01   /   SOURCE", "Tangerine enamel", "Drawn by pixelcanvas  /  512 x 512 RGB"),
+              ("02   /   RECOLOR", "Violet enamel", "Same shading, handle opening and cast shadow"),
               ("03   /   SELECTION", "The wand's patch", "White = selected    /    Black = source RGB retained")]
     for i, (panel, (key, title, caption)) in enumerate(zip(panels, labels)):
         x = 24 + i * 524
         label(x, 138, key, 17, TARGET if i == 1 else muted)
-        sheet.paste(panel.crop((0, 88, 512, 444)), (x, 171))
+        sheet.paste(panel.crop((0, 110, 512, 466)), (x, 171))
         label(x, 542, title, 30)
         label(x, 585, caption, 17, muted)
     draw.line((24, 619, 1583, 619), fill="#a8b0a5")
-    label(24, 637, "SEED  440, 520      /      LAB TOLERANCE  72      /      8-CONNECTED", 16, TARGET)
+    label(24, 637, "SEED  440, 520      /      LAB TOLERANCE  48      /      8-CONNECTED", 16, TARGET)
     label(940, 635, f"{count:,} pixels selected; zero changed outside the mask.", 19)
     return sheet
 
