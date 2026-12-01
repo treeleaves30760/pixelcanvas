@@ -30,7 +30,7 @@ Undo at once when a score fell or the picture looks worse: `pixelcanvas undo` (o
 Never run a second command before you have looked at the first one's VIEW. A new picture with posed figures is the
 exception: there you look once per level (the guide, the drawing, the finish), as `new-picture.md` says.
 `pixelcanvas help pose,figure,scene` prints the options and values of several commands in one call.
-Project painting coordinates are 0–1000 on each axis (x right, y down), read off the rulers of the views.
+Project painting coordinates are 0–1000 on each axis (x right, y down), read off the rulers of the views. Never pixels.
 Colours: always quote them, `--color "#202020"`. In the shell an unquoted `#` starts a comment.
 
 ## Which job: read which file

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `pixelcanvas help` opens with "Coordinates are 0-1000" again; the pixel note stays in `help strokes trace`.
+- `strokes` staging files and the rollback backup use `.pixelcanvas-tmp-` / `.pixelcanvas-backup-` prefixes, so a
+  folder left by a killed run is easy to recognise and delete.
+- CI runs the ComfyUI node tests on CPU torch.
 - The skill is split for progressive disclosure: `SKILL.md` keeps the loop, the rules and a job table (about 4.5 KB,
   down from 32 KB); each mode lives in its own file beside it (`trace.md`, `change.md`, `refocus.md`, `hand.md`,
   `free.md`), read only on entering that mode. `pixelcanvas new` prints `SKILL: read <file> (beside SKILL.md)`.
