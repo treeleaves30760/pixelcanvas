@@ -1,0 +1,22 @@
+{
+  "name": "Generate then ink (requires both packs; paid OFF)",
+  "description": "Save the untouched generated image, then trace its contours and overlay them in cobalt ink. Requires pixelcanvas-openai and the offline pixelcanvas pack. Paid requests are disabled by default.",
+  "nodes": [
+    {"id":"start","type":"Start","position":{"x":0,"y":0},"data":{"params":{}}},
+    {"id":"generate","type":"pixelcanvas-openai:GenerateImage","position":{"x":300,"y":0},"data":{"params":{"prompt":"Product photograph of a cream ceramic tile with a hand-painted geometric sun and striped blue hills, on a warm neutral tabletop in soft window light.","model":"gpt-image-2.5-flare","allow_paid_request":false}}},
+    {"id":"source","type":"ImageWriter","position":{"x":660,"y":-220},"data":{"params":{"path":"pixelcanvas/generated-source.png","format":"PNG"}}},
+    {"id":"trace","type":"pixelcanvas:TraceStrokes","position":{"x":660,"y":140},"data":{"params":{"max_paths":400}}},
+    {"id":"edit","type":"pixelcanvas:EditStrokes","position":{"x":1000,"y":140},"data":{"params":{"selection":"all","operation":"recolor","color":"#2247b4"}}},
+    {"id":"render","type":"pixelcanvas:RenderStrokes","position":{"x":1340,"y":0},"data":{"params":{}}},
+    {"id":"ink","type":"ImageWriter","position":{"x":1680,"y":0},"data":{"params":{"path":"pixelcanvas/generated-ink.png","format":"PNG"}}}
+  ],
+  "edges": [
+    {"id":"begin","source":"start","sourceHandle":"trigger","target":"generate","type":"trigger"},
+    {"id":"original","source":"generate","sourceHandle":"image","target":"source","targetHandle":"image"},
+    {"id":"pixels","source":"generate","sourceHandle":"image","target":"trace","targetHandle":"image"},
+    {"id":"base","source":"generate","sourceHandle":"image","target":"render","targetHandle":"background"},
+    {"id":"paths","source":"trace","sourceHandle":"document","target":"edit","targetHandle":"document"},
+    {"id":"edited_paths","source":"edit","sourceHandle":"document","target":"render","targetHandle":"document"},
+    {"id":"inked_pixels","source":"render","sourceHandle":"image","target":"ink","targetHandle":"image"}
+  ]
+}
