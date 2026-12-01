@@ -4,7 +4,7 @@ name = "PixelCanvas — OpenAI Images (opt-in)"
 version = "0.1.0"
 description = "Generate one image on a credentialed worker for ImageWriter or PixelCanvas stroke editing."
 schema_version = 1
-requires_codefyui = ">=3.5.0,<4"
+requires_codefyui = ">=3.5.0,<3.6"
 license = "MIT"
 
 [security]
