@@ -47,6 +47,28 @@ jobs:
       - name: Tests
         run: python -m pytest tests -q -n auto
 
+  comfyui:
+    name: ComfyUI nodes (CPU torch)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[test]"
+
+      - name: Tests
+        run: python -m pytest integrations/comfyui_pixelcanvas/tests -q
+
   build:
     name: build (sdist + wheel, clean venv, installed commands)
     runs-on: ubuntu-latest

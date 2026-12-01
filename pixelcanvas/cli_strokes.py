@@ -224,7 +224,7 @@ def _publish_pair(json_tmp, png_tmp, dest, preview):
                 raise PermissionError(f"--out is read-only: {dest}")
             # Same-filesystem rename preserves symlinks and avoids copying an
             # arbitrarily large previous output. Never discard it on rollback failure.
-            backup = Path(tempfile.mkdtemp(dir=dest.parent)) / "previous"
+            backup = Path(tempfile.mkdtemp(prefix=".pixelcanvas-backup-", dir=dest.parent)) / "previous"
             os.replace(dest, backup)
         os.replace(json_tmp, dest)
         os.replace(png_tmp, preview)
@@ -263,7 +263,7 @@ def _outputs(*dests):
         files = []
         for dest in dests:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            f = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+            f = tempfile.NamedTemporaryFile(prefix=".pixelcanvas-tmp-", dir=dest.parent, delete=False)
             cleanup.callback(Path(f.name).unlink, missing_ok=True)
             cleanup.callback(f.close)
             files.append(f)

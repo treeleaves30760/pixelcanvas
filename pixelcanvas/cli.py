@@ -804,8 +804,7 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
         rep.max_lines = 200
         rep.next = "run the EXAMPLE with your values"
         return rep
-    rep.add("pixelcanvas: a paint program. Coordinates default to 0-1000 on each axis (x right, y down); "
-            "--window-px uses source pixels.")
+    rep.add("pixelcanvas: a paint program. Coordinates are 0-1000 on each axis (x right, y down).")
     rep.add("after each command: read the report, open VIEW (the canvas) and, to compare, VIEW-REF (the reference)")
     rep.add("setup:   new [--mode hand|trace|over|free]  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo")
     rep.add("look:    look [region|box] [--show both|canvas|ref|diff|marks|layers] [--grid]   marks   pick   "
