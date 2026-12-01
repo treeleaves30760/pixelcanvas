@@ -47,28 +47,6 @@ jobs:
       - name: Tests
         run: python -m pytest tests -q -n auto
 
-  comfyui:
-    name: ComfyUI nodes (CPU torch)
-    runs-on: ubuntu-latest
-    env:
-      PYTHONIOENCODING: utf-8
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e ".[test]"
-
-      - name: Tests
-        run: python -m pytest integrations/comfyui_pixelcanvas/tests -q
-
   build:
     name: build (sdist + wheel, clean venv, installed commands)
     runs-on: ubuntu-latest
@@ -103,15 +81,9 @@ jobs:
           /tmp/v/bin/pixelcanvas help strokes append | grep -F -- '--detail PATCH.json'
           /tmp/v/bin/pixelcanvas help strokes trace | grep -F -- '--window-px'
           /tmp/v/bin/python -c 'from pixelcanvas.stroke_region import trace_region, append_paths'
-          mkdir -p /tmp/pc-host/custom_nodes
-          /tmp/v/bin/python -m pixelcanvas install-comfyui --to /tmp/pc-host/custom_nodes
-          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Trace and edit strokes.json'
-          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Recolor a photo region.json'
-          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Re-ink the mug glaze.json'
-          test -f '/tmp/pc-host/custom_nodes/comfyui_pixelcanvas/example_workflows/Split one stroke.json'
           /tmp/v/bin/python -c "from importlib.resources import files; assert files('pixelcanvas').joinpath('stroke_paths.v1.schema.json').is_file()"
-          test -f /tmp/pc-host/custom_nodes/comfyui_pixelcanvas/api_prompts/trace_edit_api.json
-          test -f /tmp/pc-host/custom_nodes/comfyui_pixelcanvas/LICENSE
+          # The node repos import these core modules from the installed wheel.
+          /tmp/v/bin/python -c 'import pixelcanvas.stroke_flow, pixelcanvas.stroke_sculpt, pixelcanvas.stroke_pick, pixelcanvas.photo_flow, pixelcanvas.scene_flow'
 
       - uses: actions/upload-artifact@v4
         with:

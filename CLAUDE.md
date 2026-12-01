@@ -49,6 +49,8 @@ pixelcanvas/
   strokes.py, strokes_fit.py, refocus.py   over mode's stroke decomposition (brush strokes, lines, residual) and
                                the focus map; cli_decompose.py: `decompose`, `focus`, `refocus`, `show`
   stroke_flow.py, cli_strokes.py   portable stroke JSON (`pixelcanvas strokes trace|list|pick|split|edit|render`)
+  stroke_region.py, stroke_sculpt.py, stroke_pick.py, photo_flow.py, scene_flow.py   window trace, split/bend/mask,
+                               pick, photo recolor, procedural scenes: the APIs the node repos import
   export.py                    PNG, layered PSD / ORA, time-lapse GIF / MP4, stage pictures
   fx.py, text.py, fonts.py     finishing effects; lettering; font lookup with CJK fallback
 skills/pixelcanvas/SKILL.md    the skill agents read (shipped in the wheel as pixelcanvas/skill/): the loop, rules and
@@ -61,6 +63,11 @@ docs/INSTALL.md, docs/PYPI.md  install guide; the PyPI page
 docs/images/                   README pictures, drawn by pixelcanvas (their steps are in the README)
 README.md, README-zh.md, AGENTS.md, CHANGELOG.md
 ```
+
+Not in this repository: the ComfyUI nodes ([ComfyUI-PixelCanvas](https://github.com/treeleaves30760/ComfyUI-PixelCanvas)),
+the CodefyUI nodes ([codefyui-pixelcanvas](https://github.com/treeleaves30760/codefyui-pixelcanvas)) and the
+trace-window benchmark (private `pixelcanvas-trace-bench`). Each pins a full pixelcanvas commit SHA; after changing
+an API listed above, bump the pin there and run that repo's CI.
 
 Dependencies: numpy, Pillow, opencv-python-headless, scikit-image, scipy. Python 3.9+ syntax. No GPU, no ML models,
 no network.

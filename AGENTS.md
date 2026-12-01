@@ -64,4 +64,6 @@ Finish = `pixelcanvas export final.png` and `pixelcanvas stage done` in the fini
 ## In this repository
 
 The code is `pixelcanvas/`, the tests `tests/` (`python -m pytest tests -q`). See
-[CLAUDE.md](CLAUDE.md) for the project map and the release steps.
+[CLAUDE.md](CLAUDE.md) for the project map and the release steps. The ComfyUI and CodefyUI nodes live in
+[ComfyUI-PixelCanvas](https://github.com/treeleaves30760/ComfyUI-PixelCanvas) and
+[codefyui-pixelcanvas](https://github.com/treeleaves30760/codefyui-pixelcanvas).
