@@ -32,11 +32,6 @@ pixelcanvas refocus config.json --mask person.png --show     # 焦點圖：藍�
 pixelcanvas refocus config.json --mask person.png
 ```
 
-<details><summary>風景：城堡和瀑布仍然清楚，雜訊般的紋理不見了</summary>
-
-![山谷：生成圖、焦點圖、refocus 之後](docs/images/refocus-valley.jpg)
-</details>
-
 **每個指令都用數字和圖片回答。** 報告為這一步打分、框出最差的位置，並把最差的一處放大、和參考圖並排（`VIEW-SPOT`），
 agent 因此看得到整張圖裡看不出的缺口（例如少了花莖）。
 

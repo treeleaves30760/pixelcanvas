@@ -30,11 +30,6 @@ pixelcanvas refocus config.json --mask person.png --show     # the focus map: bl
 pixelcanvas refocus config.json --mask person.png
 ```
 
-<details><summary>A landscape: the castle and the waterfall stay readable, the texture goes</summary>
-
-![valley: generated, focus map, after refocus](docs/images/refocus-valley.jpg)
-</details>
-
 **Every command answers with numbers and pictures.** The report scores the change, boxes the worst spots, and
 zooms into the worst one beside the reference (`VIEW-SPOT`), so the agent sees the missing stem the whole view hides.
 
