@@ -1,9 +1,6 @@
 include LICENSE CHANGELOG.md README.md requirements.txt docs/PYPI.md
 recursive-include skills/pixelcanvas *.md *.json
 recursive-include pixelcanvas *.json
-include integrations/comfyui_pixelcanvas/*.py integrations/comfyui_pixelcanvas/README.md integrations/comfyui_pixelcanvas/LICENSE
-include integrations/comfyui_pixelcanvas/example_workflows/*.json integrations/comfyui_pixelcanvas/api_prompts/*.json
-prune integrations/comfyui_pixelcanvas/tests
 prune outputs
 prune tests
 global-exclude __pycache__ *.py[cod]

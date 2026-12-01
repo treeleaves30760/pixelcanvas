@@ -1,5 +1,4 @@
 """Photo recoloring changes only the wand selection, with no project or file state."""
-import importlib
 from pathlib import Path
 
 import numpy as np
@@ -72,44 +71,6 @@ def test_glaze_study_keeps_interior_glint_opening_and_shadow():
     L1 = change_ops.to_lab(out)[..., 0]
     assert np.percentile(np.abs(L0[mask] - L1[mask]), 99) < 1
     assert L1[307, 121] > L1[255, 260] + 20
-
-
-@pytest.mark.parametrize("host", ["comfy", "codefy"])
-def test_host_preserves_non_byte_source_samples_and_exact_mask(host):
-    torch = pytest.importorskip("torch")
-    rgb = islands()
-    # All samples lie between byte levels. A whole-frame byte round-trip
-    # would silently change the entire background even on an identity edit.
-    source = (torch.from_numpy(rgb).float() + 0.24) / 255
-    snapshot = source.clone()
-    if host == "comfy":
-        from integrations.comfyui_pixelcanvas.photo_node import PixelCanvasRecolorRegion
-
-        def run(target):
-            node = PixelCanvasRecolorRegion()
-            image, mask = node.recolor(source[None], 150, 500, target, 16, True)
-            assert image.shape == (1, *rgb.shape) and mask.shape == (1, *rgb.shape[:2])
-            return image[0], mask[0]
-    else:
-        pytest.importorskip("app.core.node_base", reason="requires CodefyUI backend")
-        cls = importlib.import_module("integrations.codefyui-pixelcanvas.nodes.recolor_region").RecolorRegion
-
-        def run(target):
-            result = cls().execute({"image": source.permute(2, 0, 1)[None]},
-                                   dict(seed_x=150, seed_y=500, target=target, tolerance=16, contiguous=True))
-            image, mask = result["image"], result["mask"]
-            assert image.shape == (3, *rgb.shape[:2]) and mask.shape == (1, *rgb.shape[:2])
-            return image.permute(1, 2, 0), mask[0]
-
-    for target in ("#79459a", "#d35720"):  # second target = sampled seed; exact no-op
-        image, mask = run(target)
-        expected, selected = recolor_seed(rgb, (150, 500), target, 16)
-        assert image.dtype == mask.dtype == torch.float32
-        np.testing.assert_array_equal(mask.numpy(), selected)
-        np.testing.assert_array_equal(torch.round(image * 255).numpy(), expected)
-        unchanged = torch.from_numpy(expected == rgb)
-        assert torch.equal(image[unchanged], source[unchanged])
-        assert torch.equal(source, snapshot)
 
 
 @pytest.mark.parametrize("overrides", [

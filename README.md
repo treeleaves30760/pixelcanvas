@@ -11,9 +11,9 @@ fewer and clearer shapes everywhere else.**
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-8A2BE2)
 
-[繁體中文](README-zh.md) · [ComfyUI nodes](integrations/comfyui_pixelcanvas/) · [CodefyUI nodes and agent skill](integrations/codefyui-pixelcanvas/) · [Optional paid image source for CodefyUI](integrations/codefyui-pixelcanvas-openai/)
+[繁體中文](README-zh.md) · [ComfyUI nodes](https://github.com/treeleaves30760/ComfyUI-PixelCanvas) · [CodefyUI nodes and agent skill](https://github.com/treeleaves30760/codefyui-pixelcanvas)
 
-**Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source picture, a mug pixelcanvas drew from [its own commands](examples/stroke-flow/make_source.sh). Install **this checkout** in the host's Python environment to use the workflows; the published `0.8.0` does not include these adapters.
+**Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source picture, a mug pixelcanvas drew from [its own commands](examples/stroke-flow/make_source.sh). The same edits run as node graphs: [ComfyUI-PixelCanvas](https://github.com/treeleaves30760/ComfyUI-PixelCanvas) and [codefyui-pixelcanvas](https://github.com/treeleaves30760/codefyui-pixelcanvas) each pin the pixelcanvas core they need (the published `0.8.0` predates these commands).
 
 ## At a glance
 
@@ -36,7 +36,7 @@ zooms into the worst one beside the reference (`VIEW-SPOT`), so the agent sees t
 ![a report, the whole view and the worst spot up close](docs/images/agent-loop.jpg)
 
 **Edit strokes, not pixels.** `pixelcanvas strokes` traces a picture into numbered paths an agent can select,
-recolour, bend and replay, in the shell, ComfyUI or CodefyUI.
+recolour, bend and replay, in the shell, [ComfyUI](https://github.com/treeleaves30760/ComfyUI-PixelCanvas) or [CodefyUI](https://github.com/treeleaves30760/codefyui-pixelcanvas).
 
 ![source, traced paths, handle restyled](examples/stroke-flow/comparison.jpg)
 
@@ -114,7 +114,7 @@ To start from a recorded painting step instead of detecting lines in an image, r
 
 **If two features were traced as one line, split it before hiding or recoloring it.** `strokes pick ink.json --near 500,500 --radius 8 --json` lists nearby centerlines, nearest point and fraction of path length. Inspect the candidates: a crossing can have more than one answer. Pass the chosen ID and interior `at` fraction to `strokes split`; the first half keeps its ID and the second gets a new ID you choose. [Try cutting a cup contour away from a tabletop](examples/split-stroke/) without editing JSON by hand.
 
-**If reducing a large image loses fine lines, trace a window instead.** `strokes trace reference.png --window-px 1200,350,1392,434 --out label.json` uses integer source pixels (left/top inclusive, right/bottom exclusive). The output stays on the original canvas. Inspect it on its own before adding it with `strokes append base.json --detail label.json --prefix label_ --out merged.json`. Adding is not replacing: existing ink is preserved, and paper texture can look like extra lines. [Compare the actual board and close-ups](examples/detail-window/) or [read the synthetic benchmark and its limits](benchmarks/trace-window/).
+**If reducing a large image loses fine lines, trace a window instead.** `strokes trace reference.png --window-px 1200,350,1392,434 --out label.json` uses integer source pixels (left/top inclusive, right/bottom exclusive). The output stays on the original canvas. Inspect it on its own before adding it with `strokes append base.json --detail label.json --prefix label_ --out merged.json`. Adding is not replacing: existing ink is preserved, and paper texture can look like extra lines. [Compare the actual board and close-ups](examples/detail-window/).
 
 ## A redraw, command by command
 
