@@ -33,7 +33,7 @@ pixelcanvas/
                                scene, surface, detail, text, checks, canvas, finish) and hand mode (draw_ref.py);
                                draw_finish.py is `pixelcanvas polish`, the finishing pass of a drawn picture
   cli_figure.py                `pixelcanvas figure`: one line that expands into pose, dress, hair3d and face
-  pose3d.py                    camera, ground plane, anime-proportioned figures, 73 pose presets, modifiers, balance,
+  pose3d.py                    camera, ground plane, anime-proportioned figures, 74 pose presets, modifiers, balance,
                                --check
   figure3d.py, render3d.py     the dressed 3D figure (body, clothes, hair, hands); ray-cast z-buffer rendering
   face3d.py, toon3d.py         anime faces on a 3D head (expressions, gaze); toon line art and cel shading of 3D parts
@@ -42,10 +42,18 @@ pixelcanvas/
   draw_figure2d.py, anime2d.py, shape2d.py, hand2d.py   `pixelcanvas draw`: 2D anime line art over the guide (body
                                template, clothes, hair locks, hands)
   detail_measure.py, detail_profiles.json   measures by scale and kind against professional pictures
+  over.py, over_ops.py         over mode (`new pic --ref gen.png --mode over`): the original on the paper layer; every
+                               pixel command (paintout, clone, nudge, straighten, cel, grade ..., smooth, adjust) reads
+                               the visible picture and bakes its result into the one edit layer paint (bake_step),
+                               merging the drawing layers above; over_ops holds the pure repair operations
+  strokes.py, strokes_fit.py, refocus.py   over mode's stroke decomposition (brush strokes, lines, residual) and
+                               the focus map; cli_decompose.py: `decompose`, `focus`, `refocus`, `show`
+  stroke_flow.py, cli_strokes.py   portable stroke JSON (`pixelcanvas strokes trace|list|pick|split|edit|render`)
   export.py                    PNG, layered PSD / ORA, time-lapse GIF / MP4, stage pictures
   fx.py, text.py, fonts.py     finishing effects; lettering; font lookup with CJK fallback
-skills/pixelcanvas/SKILL.md    the skill agents read (shipped in the wheel as pixelcanvas/skill/); new-picture.md: the
-                               plugin's coarse-to-fine run
+skills/pixelcanvas/SKILL.md    the skill agents read (shipped in the wheel as pixelcanvas/skill/): the loop, rules and
+                               a job table; each mode in its own file beside it, read on entering the mode: trace.md,
+                               change.md, refocus.md, hand.md, free.md, new-picture.md (the plugin's coarse-to-fine run), portable-strokes.md
 agents/, commands/             the plugin's subagents (director, blocker, painter, critic) and /pixelcanvas:draw
 tests/                         pytest
 .claude-plugin/                plugin.json, marketplace.json and icon.png

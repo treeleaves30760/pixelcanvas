@@ -283,7 +283,7 @@ class Raster:
         self.nrm[y0:y1, x0:x1][win] = nrm[win]
         return int(win.sum())
 
-    def add_tube(self, k: int, out: dict, bias: float = 0.0) -> int:
+    def add_tube(self, k: int, out: dict, bias: float = 0.0, hit: Optional[tuple] = None) -> int:
         mm = self.mask(out["poly"])
         if mm is None:
             return 0
@@ -316,6 +316,16 @@ class Raster:
         z = zc[j] - fr[j] * h
         dn = np.where(dist[..., None] > 1e-6, np.stack([ox, oy], -1) / np.maximum(dist, 1e-6)[..., None], 0.0)
         nrm = np.concatenate([dn * u[..., None], h[..., None]], -1).astype(np.float32)
+        if hit is not None:
+            # the polygon's pixels take the exact depth and normal of the solid where it covers them
+            (X0, Y0, X1, Y1), hm, hz, hn = hit
+            ax0, ay0, ax1, ay1 = max(x0, X0), max(y0, Y0), min(x1, X1), min(y1, Y1)
+            if ax1 > ax0 and ay1 > ay0:
+                sm = hm[ay0 - Y0:ay1 - Y0, ax0 - X0:ax1 - X0]
+                zs = z[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0]
+                zs[sm] = hz[ay0 - Y0:ay1 - Y0, ax0 - X0:ax1 - X0][sm]
+                ns = nrm[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0]
+                ns[sm] = hn[ay0 - Y0:ay1 - Y0, ax0 - X0:ax1 - X0][sm]
         return self._commit(k, box, m, z.astype(np.float32), nrm, bias)
 
     def add_blob(self, k: int, poly_px: np.ndarray, px: np.ndarray, z: np.ndarray, nrm: np.ndarray,
@@ -344,9 +354,10 @@ class Raster:
         j = ib[iy, ix]
         return self._commit(k, box, m, zb[iy, ix], nn[j].astype(np.float32), bias)
 
-    def hits(self, cam, prims: List[dict], box_px) -> Optional[tuple]:
+    def hits(self, cam, prims: List[dict], box_px, smooth=None) -> Optional[tuple]:
         """Exact ray hits of 3D primitives (round cones, ellipsoids, cylinders) over a canvas-px box: (label box,
-        hit mask, depth, screen normal)."""
+        hit mask, depth, screen normal). ``smooth`` = (centre, A): the normals of one smooth ellipsoid instead of
+        the primitives' own (a head made of several solids shades as one form, no creases where they meet)."""
         from .render3d import intersect
         x0, y0, x1, y1 = box_px
         X0 = max(0, int(math.floor(x0 * self.s)) - 2)
@@ -368,6 +379,13 @@ class Raster:
         m = np.isfinite(t).reshape(shape)
         if not m.any():
             return None
+        if smooth is not None:
+            c_, A_ = np.asarray(smooth[0], float), np.asarray(smooth[1], float)
+            ok = np.isfinite(t)
+            Pw = cam.C + D * np.where(ok, t, 0.0)[:, None]
+            Ai = np.linalg.inv(A_)
+            g = ((Pw - c_) @ Ai.T) @ Ai
+            nw = np.where(ok[:, None], g, nw)
         ns = np.stack([nw @ cam.right, -(nw @ cam.up), -(nw @ cam.fwd)], 1)
         return (X0, Y0, X1, Y1), m, t.reshape(shape).astype(np.float32), unit(ns).reshape(shape + (3,)).astype(np.float32)
 
@@ -497,6 +515,12 @@ def outline_strokes(poly: np.ndarray, k: int, R: Raster, keep_fn, step: float, m
     zin, zout = R.depth_at(Pin), R.depth_at(Pout)
     cls = np.array([keep_fn(int(q), P[i], float(zin[i]), float(zout[i])) if inside[i] == k else 0
                     for i, q in enumerate(outside)], np.int8)
+    # where the shape runs out of the picture its outline hugs the frame: no line there (the shape is cut by the
+    # frame, a contour along it reads as a box with notched corners)
+    edge = 6.0 / R.s
+    Wc, Hc = R.W / R.s, R.H / R.s
+    at_frame = (Pout[:, 0] < edge) | (Pout[:, 1] < edge) | (Pout[:, 0] > Wc - 1 - edge) | (Pout[:, 1] > Hc - 1 - edge)
+    cls[at_frame] = 0
     cls = _bridge(cls, bridge)
     out = []
     n = len(P)
@@ -506,7 +530,13 @@ def outline_strokes(poly: np.ndarray, k: int, R: Raster, keep_fn, step: float, m
             if len(pts) * step < min_len:
                 continue
             closed = len(r) == n
-            out.append({"pts": pts, "cls": c, "closed": closed})
+            # how each end stops (line weight): "under" where the outline goes under another part (full width),
+            # "turn" where it goes on as a stroke of another class, "merge" where it fades into its own material
+            ends = []
+            for j in ((r[0] - 1) % n, (r[-1] + 1) % n):
+                ends.append("under" if inside[j] != k else ("turn" if cls[j] else "merge"))
+            out.append({"pts": pts, "cls": c, "closed": closed, "nrm": Nn[r], "ends": tuple(ends),
+                        "i0": int(r[0]), "i1": int(r[-1]), "n": n})
     return out
 
 

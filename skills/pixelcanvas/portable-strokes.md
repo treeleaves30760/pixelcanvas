@@ -1,5 +1,8 @@
 # Extract, inspect and edit portable strokes
 
+You are here when the deliverable is editable stroke paths (a JSON file), not a layered painting. Look after
+every command as SKILL.md's loop says: open the `VIEW:` / preview before the next change.
+
 Use `pixelcanvas strokes` when the deliverable is **editable line paths** rather than a finished, layered painting. Each call names its input and output. No current project, stages or session state are needed. `pixelcanvas help strokes edit` shows the edit syntax. `NEXT:` uses POSIX shell quoting on Unix and Windows `cmd.exe` quoting for ordinary paths (including spaces). For names with `cmd.exe` expansion or operator characters, `NEXT:` offers the command's help instead of interpolating the name. Scripts can pass an argument list without a shell.
 
 ## Add detail from a source-pixel window

@@ -53,3 +53,14 @@ def test_do_file_and_alias(here):
     assert "[2]" in out and "FAILED" not in out
     code, out = cli.run(["do", "@missing.txt"])
     assert code == 2 and "no file" in out
+
+
+def test_figure_adds_the_preset_prop():
+    cmds = figure_cmds(["boy", "--pose", "run-cover", "--at", "500,900"])
+    assert "prop boy-bag --kind bag --hand both --of boy" in cmds
+    cmds = figure_cmds(["girl", "--pose", "umbrella"])
+    assert "prop girl-umbrella --kind umbrella --hand r --of girl" in cmds
+    assert not [c for c in figure_cmds(["girl", "--pose", "umbrella", "--prop", "none"]) if c.startswith("prop")]
+    assert "prop girl-book --kind book --hand l --of girl" in figure_cmds(["girl", "--pose", "stand",
+                                                                            "--prop", "book:l"])
+    assert not [c for c in figure_cmds(["girl", "--pose", "run"]) if c.startswith("prop")]

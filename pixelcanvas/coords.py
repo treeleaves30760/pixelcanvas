@@ -127,6 +127,22 @@ def looks_like_point(text) -> bool:
     return isinstance(text, str) and len(_numbers(text)) == 2 and not re.search(r"[a-zA-Z]{2,}", text)
 
 
+def parse_pick(text, notes: Optional[list] = None, example: str = "--color pick@420,310"):
+    """The place of an eyedropper: ``x,y`` (a small disc), ``x,y,r`` (a disc of radius r units of the long side) or
+    ``x0,y0,x1,y1`` (a box) -> ("point", (x, y), r or None) | ("box", (x0, y0, x1, y1), None), in units."""
+    nums = _numbers(text)
+    if len(nums) == 2:
+        return "point", parse_point(text, notes, example), None
+    if len(nums) == 3:
+        x, y = _to_units(nums[:2], notes, "the point")
+        r = max(0.5, float(nums[2][0]))
+        return "point", (x, y), r
+    if len(nums) == 4:
+        return "box", parse_box(text, notes, example), None
+    raise UsageError(f"pick@ takes x,y or x,y,r (radius in units) or x0,y0,x1,y1 (a box), got {_short(text)}",
+                     example)
+
+
 def parse_float(text, name: str, lo: Optional[float] = None, hi: Optional[float] = None,
                 notes: Optional[list] = None, example: str = "") -> float:
     nums = _numbers(text)

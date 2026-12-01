@@ -76,8 +76,8 @@ def test_polish_focus_and_toward_motion_keep_the_figure(girl):
     from pixelcanvas import draw_finish
     p = project()
     before = p.composite_u8("export").astype(float)
-    text = ok(girl("polish", "--focus", "girl", "--motion", "girl:toward", "--no-grade", "--no-rim", "--no-vignette",
-                   "--no-lines", "--no-clean", "--no-strays"))
+    text = ok(girl("polish", "--focus", "girl", "--motion", "girl:toward", "--no-grade", "--no-tone", "--no-rim",
+                   "--no-vignette", "--no-lines", "--no-clean", "--no-strays"))
     assert "dof:" in text and "radial" in text
     p = project()
     after = p.composite_u8("export").astype(float)

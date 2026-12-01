@@ -536,3 +536,99 @@ def test_pose_cli_fit(draw):
     _scene(draw)
     out = ok(draw("pose", "girl", "--preset", "float", "--fit", "300,150,700,700"))
     assert "fitted into --fit 300,150,700,700" in out
+
+
+# ============================================================================================ gesture (round 2)
+
+def _solve(name, yaw=None, blocks=None, on=None):
+    cam = P3.Camera(600, 800, 450, 1.2, 50)
+    spec = {"preset": name, "at": None if on else [300, 900], "yaw": yaw, "on": on}
+    return P3.solve_figure(spec, cam, blocks or {}, {})
+
+
+def _bend(J, a, b, c):
+    u, v = P3.unit(J[b] - J[a]), P3.unit(J[c] - J[b])
+    return float(np.degrees(np.arccos(np.clip(np.dot(u, v), -1, 1))))
+
+
+def test_ik_keeps_a_soft_elbow_at_full_reach():
+    J, F = P3.fk(P3.Body(1.6, 6.5), {}, 0.0)
+    body = P3.Body(1.6, 6.5)
+    gap = P3.ik_limb(body, J, F, "arm-r", J["shoulder-r"] + np.array([0, -3.0, 0]))
+    assert gap > 0
+    assert _bend(J, "shoulder-r", "elbow-r", "wrist-r") >= P3.ARM_MIN_BEND - 0.5
+    blocks = {"seat": P3.Block("seat", "box", [0, 0, 4.6], [1.6, 0.5, 0.45])}
+    res = _solve("sit-bench", blocks=blocks, on="seat")
+    for s in "rl":
+        assert _bend(res["J"], f"shoulder-{s}", f"elbow-{s}", f"wrist-{s}") >= 14, s
+
+
+def _tilt(J, F, a, b):
+    d = J[b] - J[a]
+    R = F["root"]
+    return float(np.degrees(np.arctan2(np.dot(d, R[:, 1]), abs(np.dot(d, R[:, 0])))))
+
+
+def test_standing_presets_tilt_the_shoulders_against_the_hips():
+    for name, pre in P3.PRESETS.items():
+        if pre["rest"] != "feet" or pre.get("lift") or pre.get("contact"):
+            continue
+        E = P3.gesture(pre["edits"], pre)
+        hip = E.get("pelvis", {}).get("side", 0)
+        if abs(hip) < 3 or abs(E.get("body", {}).get("lean", 0)) >= 60:
+            continue
+        sh = hip + E.get("spine", {}).get("side", 0) + E.get("chest", {}).get("side", 0)
+        assert sh * hip < 0 and abs(sh) >= 3, (name, hip, sh)
+    res = _solve("contrapposto")
+    J, F = res["J"], res["F"]
+    assert _tilt(J, F, "shoulder-l", "shoulder-r") * _tilt(J, F, "hip-l", "hip-r") < 0
+
+
+def test_wave_raises_the_forearm_beside_the_head():
+    J = _solve("wave")["J"]
+    assert J["elbow-r"][1] < J["shoulder-r"][1]                  # the elbow below the shoulder, not a right angle
+    assert J["hand-r"][1] > J["chin"][1]                          # the hand up at head height
+    assert 90 <= _bend(J, "shoulder-r", "elbow-r", "wrist-r") <= 130
+    assert _bend(J, "shoulder-l", "elbow-l", "wrist-l") >= 15     # the other arm loose, not straight
+
+
+def test_kick_guard_leaves_the_face_clear():
+    res = _solve("kick")
+    J, cam = res["J"], P3.Camera(600, 800, 450, 1.2, 50)
+    (hx, hy), (fx, fy) = cam.project(np.array([J["hand-l"], J["head"]]))[0]
+    head_r = cam.f * res["body"].h / 2 / float(cam.to_cam(J["head"])[0, 2])
+    assert np.hypot(hx - fx, hy - fy) > 1.2 * head_r             # the guard fist is in front of the chest, not the face
+    assert J["hand-l"][1] < J["head"][1] and J["head"][1] > J["hand-r"][1]
+
+
+def test_sit_ledge_rests_the_hands_on_the_ledge_and_lap():
+    blocks = {"ledge": P3.Block("ledge", "box", [0, 0, 4.6], [3, 0.5, 0.95])}
+    res = _solve("sit-ledge", blocks=blocks, on="ledge")
+    J = res["J"]
+    assert abs(J["hand-r"][1] - 0.95) < 0.15                     # on the ledge top beside the hip
+    assert J["hand-l"][1] < J["pelvis"][1] + 0.2                  # in the lap
+
+
+def test_run_cover_holds_both_hands_over_the_head():
+    res = _solve("run-cover")
+    J = res["J"]
+    for s in "rl":
+        assert J[f"hand-{s}"][1] > J["head-top"][1] - 0.05, s
+    assert P3.PRESETS["run-cover"]["prop"] == ("bag", "both")
+    assert P3.preset_key("hands-over-head") == "run-cover"
+    body = res["body"]
+    bag = P3.prop_prims("bag", "both", None, body, J, res["F"], "bag")[0]
+    assert bag["c"][1] > J["head-top"][1]                         # lying over the head, not hanging into it
+
+
+def test_looking_faces_are_cheated_toward_the_viewer():
+    # a look to the side or up turns the face no further than a three-quarter view from the camera: the eyes do
+    # the rest (draw_figure2d._look_gaze)
+    cam = P3.Camera(600, 800, 330, 1.2, 44)
+    for yaw, word in ((-30, "left"), (60, "right"), (0, "up"), (15, "down")):
+        res = P3.solve_figure({"preset": "stand", "at": [500, 900], "yaw": yaw, "mods": {"look": word}}, cam, {}, {})
+        hy, hp = P3.view_angles(cam, res["F"]["head"], res["J"]["head"])
+        assert abs(hy) <= P3.FACE_AWAY["turn"] + 8, (yaw, word, hy)
+        assert -P3.FACE_AWAY["down"] - 8 <= hp <= P3.FACE_AWAY["up"] + 8, (yaw, word, hp)
+    jump = P3.solve_figure({"preset": "jump", "at": [500, 900], "yaw": 15, "mods": {"look": "up"}}, cam, {}, {})
+    assert P3.view_angles(cam, jump["F"]["head"], jump["J"]["head"])[1] <= P3.FACE_AWAY["up"] + 8

@@ -1,0 +1,237 @@
+"""Over-mode repaint commands (overpaint.py, overhand.py): flatten, unshadow, castshadow, hairmass, folds, hand2d,
+finger.  Each takes a box, polygon or region (0-1000), works on the picture as it now looks under the paint layer
+and puts its result on the paint layer as one undoable step (like paintout and clone)."""
+from __future__ import annotations
+
+from typing import Dict, List, Optional
+
+import numpy as np
+
+from . import coords, overhand, overpaint
+
+USAGE = {
+    "flatten": 'pixelcanvas flatten "0,600 270,600 275,1000 0,1000" --values 3',
+    "unshadow": 'pixelcanvas unshadow "0,915 300,930 600,950 830,1000 0,1000"',
+    "castshadow": 'pixelcanvas castshadow "120,940 60,1000 160,1000" --strength 0.4 --softness 6 --from 140,930',
+    "hairmass": "pixelcanvas hairmass 300,40,600,250",
+    "folds": "pixelcanvas folds 300,450,650,800 --calm --keep 4",
+    "hand2d": "pixelcanvas hand2d 28,560,128,675 --shape fist --facing palm --angle 180 --side r",
+    "finger": 'pixelcanvas finger "250,610 262,640 266,662" --width 14',
+}
+
+OPTS = {
+    "flatten": {"values": "value", "radius": "value", "amount": "value", "feather": "value", "no-lines": "flag"},
+    "unshadow": {"amount": "value", "feather": "value", "texture": "value", "ring": "value", "grow": "value"},
+    "castshadow": {"strength": "value", "softness": "value", "color": "value", "from": "value", "fade": "value"},
+    "hairmass": {"merge": "value", "length": "value", "amount": "value", "gloss": "value", "keep": "value",
+                 "feather": "value"},
+    "folds": {"calm": "flag", "keep": "value", "amount": "value", "scale": "value", "depth": "value"},
+    "hand2d": {"shape": "value", "facing": "value", "angle": "value", "side": "value", "roll": "value",
+               "clear": "value", "skin": "value", "shadow": "value", "line": "value", "weight": "value",
+               "lines": "value", "soft": "value"},
+    "finger": {"width": "value", "tip": "value", "nail": "flag", "remove": "flag", "skin": "value",
+               "shadow": "value", "line": "value", "weight": "value"},
+}
+
+NOTES = {
+    "flatten": ["photographic grime, stains and speckle -> a few clean painted planes: mean-shift + edge-preserving "
+                "smoothing, the values grouped into --values N soft bands (default 3), each plane's hue kept; "
+                "--radius units: the largest stain it removes (default 8); long drawn lines and strong edges stay "
+                "(--no-lines paints over lines too); --amount 0-1 (0.9 leaves a whisper of texture). Draw the "
+                "polygon round the surface only (a wall, a floor, a road), not over the figure or a railing"],
+    "unshadow": ["lifts a wrong cast shadow inside the area to the lit colour around it and keeps the surface's "
+                 "texture and colour variation (divides out the shadow's smooth illumination); things darker than the "
+                 "shadow (shoes, lines) keep their darkness. Draw the area a little beyond the shadow's soft edge, "
+                 "round the surface only; --amount 0-1 softens instead of removing"],
+    "castshadow": ["paints a cast shadow: a soft multiply in a cool shadow tint (--color #hex for the picture's own "
+                   "shadow colour, e.g. pick@x,y of a shadow), --strength 0-1 (default 0.4), --softness units of edge "
+                   "blur, --from x,y the contact point (it fades away from it by --fade 0-1)"],
+    "hairmass": ["groups spaghetti strands into a few clean locks: gaps and glossy streaks thinner than --merge units "
+                 "close, the hair is smoothed along its own strand flow over --length units, the strongest lock "
+                 "separations stay as clean lines (--keep share, default 0.08); --gloss 0 keeps thin highlight "
+                 "streaks, 1 merges them. Box or polygon inside the hair mass: the outer silhouette and flyaways "
+                 "outside it stay"],
+    "folds": ["--calm: over-busy zigzag folds: the small fold wedges (dark and light, against the cloth's smooth "
+              "shading) are painted over with the cloth tone around each one, the --keep N biggest dark folds (and "
+              "N/2 light) stay; buttons, prints and other colours stay; --scale units of the cloth's base shading"],
+    "hand2d": ["redraws a malformed hand at the box in 2D, in the picture's style: the old hand (its skin past the "
+               "wrist) painted out, a new hand built from a posed 3D hand skeleton and drawn flat: skin base + one cel "
+               "shadow tier (lit from the side the old hand was lit from), a coloured outline at the picture's own "
+               "line weight, tapered inner lines. --shape fist|open|relaxed|point|peace|grip|spread|flat|cup|ledge|"
+               "wrap|drape  --facing palm|back|side (side = the thumb side)  --angle deg the fingers point to "
+               "(0 up, 90 right, 180 down, 270 left)  --side l|r which hand (a mirrored hand: redraw it with the "
+               "other side)  --roll deg turns it about the forearm (3/4 views); colours sampled from the old hand "
+               "(--skin/--shadow/--line #hex or pick@x,y), --weight line factor, --lines N inner lines, --clear "
+               "<box|polygon|none> what to paint out. Make the box cover the old hand plus a little of the forearm"],
+    "finger": ["one digit along a path \"knuckle ... tip\" (2-4 points): a tapered skin capsule with a rounded tip, "
+               "outlined at the picture's line weight and shaded away from the light, in the colours of the hand "
+               "around it (--skin/--shadow/--line to set them). --width units at the knuckle, --tip factor at the "
+               "tip (0.8), --nail draws a nail. Fixes: a missing thumb (draw it), \"four digits\" (add one), fused "
+               "fingers (draw the front finger over the fused pair). --remove paints a digit out along the path "
+               "(an extra finger, a nub)"],
+}
+
+NEXT = {
+    "flatten": "pixelcanvas look <area> --show both   (planes clean, edges kept? undo and try --radius / --values)",
+    "unshadow": "pixelcanvas castshadow <polygon where the shadow belongs> --from <contact x,y>",
+    "castshadow": "pixelcanvas look <area> --show both   (soft edge and tint match the picture's other shadows?)",
+    "hairmass": "pixelcanvas look <area> --show both   (locks read; undo and lower --merge if it looks blurred)",
+    "folds": "pixelcanvas look <area> --show both   (the big folds read; undo and raise --keep if it went flat)",
+    "hand2d": "pixelcanvas look <area> --show both   (thumb side right? undo and try --side, --facing, --roll)",
+    "finger": "pixelcanvas look <area> --show both   (joins the hand? stroke a crease where it meets the palm)",
+}
+
+
+def _cli():
+    from . import cli as C
+    return C
+
+
+def _colour(p, val, usage) -> Optional[tuple]:
+    if val is None:
+        return None
+    s = str(val)
+    if s.lower().startswith("pick@"):
+        from .draw_ref import pick_colour
+        return tuple(float(v) for v in pick_colour(p, s[5:], usage))
+    return tuple(float(v) for v in coords.parse_colour(s, usage))
+
+
+def _run(ctx, name: str, args: List[str]):
+    C = _cli()
+    from . import over
+    usage = USAGE[name]
+    pos = ["area*"]
+    a = C.parse(args, C.Spec(usage, pos, dict(OPTS[name], layer="value"), min_pos=1))
+    p = over._require_canvas(ctx, usage)
+    num = lambda k, d, lo, hi: over._num(a, k, d, lo, hi, ctx, usage)  # noqa: E731
+    units = lambda u: over._units_to_px(p, u)                            # noqa: E731
+    layer = p.layer_entry(a["layer"])["name"] if a.get("layer") else over.REPAIR_LAYER
+    info: Dict[str, object] = {}
+    extra: List[str] = []
+    if name == "finger":
+        pts = coords.parse_points(a["area"], ctx.notes, 2, usage)
+        px = [tuple(v) for v in coords.points_to_px(pts, p.W, p.H)]
+        width = units(num("width", 12.0, 1, 200))
+        xs, ys = [q[0] for q in px], [q[1] for q in px]
+        pad = width * 1.5
+        box = (int(max(0, min(xs) - pad)), int(max(0, min(ys) - pad)), int(min(p.W, max(xs) + pad)),
+               int(min(p.H, max(ys) + pad)))
+        from . import regions
+        region = C.Region("finger", regions.box_mask(p.H, p.W, box), box, "the finger", False)
+
+        def make(base):
+            if a.get("remove"):
+                rgb, al, inf = overhand.remove_finger(base, px, width)
+            else:
+                cols = {k: _colour(p, a.get(k), usage) for k in ("skin", "shadow", "line")}
+                rgb, al, inf = overhand.finger(base, px, width, cols, tip=num("tip", 0.8, 0.3, 1.5),
+                                               nail=bool(a.get("nail")), line_scale=num("weight", 1.0, 0.2, 4))
+            info.update(inf)
+            return rgb, al
+        label = f"finger {'removed' if a.get('remove') else 'drawn'} along {len(px)} points"
+    else:
+        region = over._area(ctx, a["area"], usage)
+        mask = region.mask
+        if name == "flatten":
+            def make(base):
+                return overpaint.flatten(base, mask, int(num("values", 3, 1, 8)), units(num("radius", 8, 1, 60)),
+                                         num("amount", 0.9, 0, 1), units(num("feather", 4, 0, 40)),
+                                         not a.get("no-lines"))
+        elif name == "unshadow":
+            grow = units(num("grow", 1.5, 0, 30))
+
+            def make(base):
+                import cv2
+                m = mask
+                if grow >= 0.5:
+                    k = int(round(grow))
+                    m = cv2.dilate(mask.astype(np.uint8), cv2.getStructuringElement(
+                        cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))) > 0
+                return overpaint.unshadow(base, m, num("amount", 1.0, 0, 1), units(num("feather", 4, 0, 40)),
+                                          units(num("texture", 2, 0.3, 20)),
+                                          units(float(a["ring"])) if a.get("ring") else None)
+        elif name == "castshadow":
+            frm = None
+            if a.get("from"):
+                q = coords.point_to_px(coords.parse_point(str(a["from"]), ctx.notes, usage), p.W, p.H)
+                frm = (float(q[0]), float(q[1]))
+
+            def make(base):
+                return overpaint.castshadow(base, mask, num("strength", 0.4, 0, 0.95), units(num("softness", 5, 0, 80)),
+                                            _colour(p, a.get("color"), usage), frm, num("fade", 0.7, 0, 1))
+        elif name == "hairmass":
+            def make(base):
+                return overpaint.hairmass(base, mask, units(num("merge", 3.0, 0.5, 40)), units(num("length", 8, 1, 120)),
+                                          num("amount", 1.0, 0, 1), num("gloss", 0.6, 0, 1), num("keep", 0.08, 0, 0.5),
+                                          units(num("feather", 4, 0, 40)))
+        elif name == "folds":
+            if not a.get("calm"):
+                ctx.notes.append("folds: --calm is the mode (softens the minor fold wedges)")
+
+            def make(base):
+                rgb, al, inf = overpaint.calm_folds(base, mask, int(num("keep", 4, 0, 50)), num("amount", 1.0, 0, 1),
+                                                    units(num("scale", 10, 2, 100)), 3.0, num("depth", 3.0, 0.5, 30))
+                info.update(inf)
+                return rgb, al
+        elif name == "hand2d":
+            shape = str(a.get("shape") or "relaxed").lower()
+            facing = str(a.get("facing") or "back").lower()
+            if not facing[:1] in ("p", "b", "s"):
+                raise coords.UsageError(f"unknown --facing {facing!r}: palm, back or side (the thumb side)", usage)
+            side = str(a.get("side") or "r").lower()
+            if side[:1] not in ("l", "r"):
+                raise coords.UsageError(f"unknown --side {side!r}: l (left hand) or r (right hand)", usage)
+            clear = None
+            cl = a.get("clear")
+            if cl is not None and str(cl).lower() == "none":
+                clear = np.zeros((p.H, p.W), bool)
+            elif cl is not None:
+                clear = over._area(ctx, str(cl), usage).mask
+
+            def make(base):
+                cols = {k: _colour(p, a.get(k), usage) for k in ("skin", "shadow", "line")}
+                rgb, al, inf = overhand.hand(base, region.box_px, shape, num("angle", 0.0, -360, 360), facing, side,
+                                             clear, cols, int(num("lines", 4, 0, 8)), num("weight", 1.0, 0.2, 4),
+                                             num("roll", 0.0, -90, 90), num("soft", 0.5, 0, 1))
+                info.update(inf)
+                return rgb, al
+        label = f"{name} {region.label}"
+    rep = over._repair_step(ctx, label, layer, region, make, extra)
+    if name in ("hand2d", "finger") and info.get("skin") is not None:
+        hexs = lambda v: coords.hex_colour(np.asarray(v))  # noqa: E731
+        rep.lines.insert(1, f"colours: skin {hexs(info['skin'])}  shadow {hexs(info['shadow'])}  line "
+                            f"{hexs(info['line'])}  line width {float(info['width']):.1f} px"
+                         + ("" if info.get("found", True) else "  (no skin found in the box: set --skin)"))
+    if name == "folds":
+        rep.lines.insert(1, f"painted over {info.get('dark', 0)} dark and {info.get('light', 0)} light minor "
+                            f"wedges; kept {info.get('kept', 0)} major folds")
+    box = coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.4, 48), p.W, p.H))
+    rep.next = NEXT[name].replace("<area>", box)
+    return rep
+
+
+HELP_LINE = ("repaint: (over mode) flatten <area> [--values N]   unshadow <area>   castshadow <area> [--from x,y]   "
+             "hairmass <area>   folds <area> --calm   hand2d <box> --shape --facing --angle --side   "
+             "finger \"knuckle .. tip\" --width [--remove]")
+
+
+def install(commands: Dict) -> None:
+    C = _cli()
+    if getattr(commands.get("hand2d"), "_overpaint", False):
+        return
+    helper = commands.get("help")
+
+    def help_cmd(ctx, args, _orig=helper):
+        rep = _orig(ctx, args)
+        if not args:
+            at = next((i for i, ln in enumerate(rep.lines) if ln.startswith("finish:")), len(rep.lines))
+            rep.lines.insert(at, HELP_LINE)
+        return rep
+    commands["help"] = help_cmd
+    for name in USAGE:
+        fn = (lambda n: (lambda ctx, args: _run(ctx, n, args)))(name)
+        fn._overpaint = True
+        commands[name] = fn
+        C.USAGE[name] = USAGE[name]
+        C.HELP_NOTES[name] = NOTES[name]

@@ -74,3 +74,25 @@ def test_a_covered_hand_is_smoothed_or_dropped():
     outs = [{"poly": poly}, {"poly": poly}]
     DF._clean_hands([hand, skirt], outs, R)
     assert outs[0] is None and not (R.lab == 0).any()
+
+
+def test_open_hands_turn_their_palm_to_the_viewer_and_resting_hands_turn_it_down():
+    cam, rig, body = _rig()
+    for s in "rl":
+        W, u, t, n = F3.hand_frame(rig, s)
+        v = (cam.C - W) / np.linalg.norm(cam.C - W)
+        u2, t2, n2 = H2.present(W, u, t, n, "spread", cam.C)
+        assert float(n2 @ v) >= float(n @ v) - 1e-9 and float(n2 @ v) > 0.3
+        assert abs(float(u2 @ v)) <= max(0.62, abs(float(u @ v)) - 0.3)
+        _, _, nd = H2.present(W, u, t, n, "ledge", cam.C)
+        assert float(nd[1]) <= float(n[1]) + 1e-9
+    for shape in ("ledge", "drape", "wrap"):
+        assert H2.shape_of(shape)[0] == shape and shape in F3.HAND_SHAPES
+        assert H2.hand_parts(rig, "r", shape, "skin", "g", cam.C, body.h, body.k, cam)
+
+
+def test_gesture_presets_pick_readable_hand_shapes():
+    assert P3.PRESETS["wave"]["hands"]["r"] == "spread"
+    assert P3.PRESETS["sit-ledge"]["hands"] == {"r": "ledge", "l": "drape"}
+    assert P3.PRESETS["arms-crossed"]["hands"]["r"] == "wrap"
+    assert P3.PRESETS["kick"]["hands"]["l"] == "fist" and P3.PRESETS["jump"]["hands"]["r"] == "open"

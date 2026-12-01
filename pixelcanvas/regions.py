@@ -371,8 +371,28 @@ def poly_region(ref: Optional[np.ndarray], H: int, W: int, pts_px: np.ndarray, s
 
 # ----------------------------------------------------------------------------------------------- wand
 
-def wand(img: np.ndarray, pt_px, tol: float = 12.0, contiguous: bool = True) -> np.ndarray:
-    """Connected area of colour within ``tol`` (CIE Lab Delta E) of the colour at ``pt_px``."""
+def edge_barrier(img: np.ndarray, strength: float = 4.0) -> np.ndarray:
+    """Pixels a wand must not cross: strong colour edges (Lab gradient above ``strength`` Delta E per px) and dark
+    line art (pixels clearly darker than their neighbourhood)."""
+    lab = to_lab(cv2.GaussianBlur(img, (0, 0), 0.7))
+    g = np.zeros(lab.shape[:2], np.float32)
+    for c in range(3):
+        gx = cv2.Sobel(lab[..., c], cv2.CV_32F, 1, 0, ksize=3) / 8.0
+        gy = cv2.Sobel(lab[..., c], cv2.CV_32F, 0, 1, ksize=3) / 8.0
+        g += gx * gx + gy * gy
+    edge = np.sqrt(g) > float(strength)
+    L = lab[..., 0]
+    k = max(3, int(round(0.01 * max(img.shape[:2]))) | 1)
+    local = cv2.blur(L, (k, k))
+    lines = L < local - 15.0
+    return edge | lines
+
+
+def wand(img: np.ndarray, pt_px, tol: float = 12.0, contiguous: bool = True,
+         barrier: Optional[np.ndarray] = None) -> np.ndarray:
+    """Connected area of colour within ``tol`` (CIE Lab Delta E) of the colour at ``pt_px``. ``barrier``: pixels the
+    area does not cross (``edge_barrier``); the area then grows 4-connected and takes the barrier pixels it touches
+    only where they match its colour."""
     H, W = img.shape[:2]
     x = int(np.clip(pt_px[0], 0, W - 1))
     y = int(np.clip(pt_px[1], 0, H - 1))
@@ -383,6 +403,18 @@ def wand(img: np.ndarray, pt_px, tol: float = 12.0, contiguous: bool = True) -> 
     sim = de <= float(tol)
     if not contiguous:
         return sim
+    if barrier is not None:
+        free = sim & ~np.asarray(barrier, bool)
+        if not free[y, x]:              # the point sits on an edge: start from the nearest free pixel
+            if free.any():
+                _, idx = ndi.distance_transform_edt(~free, return_indices=True)
+                y, x = int(idx[0][y, x]), int(idx[1][y, x])
+        lab_cc, _ = ndi.label(free)
+        k = lab_cc[y, x]
+        if k:
+            core = lab_cc == k
+            ring = cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            sim = core | (ring & sim)
     lab_cc, _ = ndi.label(sim, structure=np.ones((3, 3), bool))
     k = lab_cc[y, x]
     if k == 0:

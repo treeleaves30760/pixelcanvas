@@ -5,8 +5,9 @@ like a painter (sketch, line, flat colour, shade, detail, finish) and look at th
 it whenever the user asks to draw, paint, illustrate, sketch, copy or redraw a picture, with or without a reference
 image.
 
-**Read [`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md) before drawing.** It holds the loop, the three modes, the
-todo list, every stage, the hand tools and the section "Redraw it, but ...".
+**Read [`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md) before drawing.** It holds the loop, the rules and a table that
+names the one file beside it to read for each job: `trace.md` (the todo list, every stage, the hand tools), `change.md`
+("Redraw it, but ..."), `refocus.md`, `hand.md`, `free.md` and `new-picture.md`.
 
 ## Install
 
@@ -17,7 +18,8 @@ pixelcanvas install-skill --opencode     # opencode: ~/.config/opencode/skills/p
 pixelcanvas install-skill --to DIR       # any other skills folder (DIR/pixelcanvas)
 ```
 
-Tools without skill support: put `skills/pixelcanvas/SKILL.md` in their rules or system prompt.
+Tools without skill support: put `skills/pixelcanvas/SKILL.md` in their rules or system prompt, with the mode file the
+job needs (`trace.md` for a redraw).
 
 ## The loop
 
@@ -54,8 +56,8 @@ pixelcanvas recolor hair --to "#8fdcb4"                  # `pixelcanvas next` na
 
 A new picture of people in a place: `steps.txt` holds `camera`, `scene <kit>` and one `figure <who> --pose ... --wear
 ... --hair ... --face ...` line per figure; then `pixelcanvas do @steps.txt`, `render`,
-`do "draw all; flat auto; shade all"`, `polish`, `export final.png`, `stage done`. SKILL.md and
-`skills/pixelcanvas/new-picture.md` have the syntax; `pixelcanvas help pose,figure,scene` prints it.
+`do "draw all; flat auto; shade all"`, `polish`, `export final.png`, `stage done`. `skills/pixelcanvas/free.md`
+and `skills/pixelcanvas/new-picture.md` have the syntax; `pixelcanvas help pose,figure,scene` prints it.
 
 Finish = `pixelcanvas export final.png` and `pixelcanvas stage done` in the finish stage, with every todo line completed.
 

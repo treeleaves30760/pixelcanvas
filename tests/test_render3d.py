@@ -225,6 +225,9 @@ def test_draw_makes_line_records_parts_and_areas_over_the_guide(draw):
         m = p.region_mask(rn)
         rgb = np.array(__import__("pixelcanvas.draw_core", fromlist=["x"]).from_hex(
             st["draw"]["palette"]["swatches"][rn]))
+        if rn == "hair":                                # black hair is painted a deep blue-grey
+            from pixelcanvas.draw_figure2d import hair_base
+            rgb = np.array(hair_base(rgb))
         assert (np.abs(flat[m][:, :3].astype(int) - rgb).max(1) < 12).mean() > 0.9, rn
     out = ok(draw("shade", "all"))
     assert "cel shapes" in out
@@ -335,10 +338,15 @@ def test_anime_proportions_slimmer_than_the_3d_body():
     res = P3.solve_figure(spec, cam, {}, {})
     el = {"rig": spec}
     parts = {pt["name"]: pt for pt in A2.figure_parts(el, res["body"], res["J"], res["F"], {}, "g")}
-    up, fore = parts["upperarm-r"]["prims"], parts["forearm-r"]["prims"]
-    assert fore[-1]["rb"] < 0.65 * up[0]["ra"]                     # the arm tapers to a thin wrist
-    shin = parts["shin-r"]["prims"]
-    assert shin[-1]["rb"] < 0.6 * parts["thigh-r"]["prims"][0]["ra"]
+    # a standing figure's arms and legs are each one shape from the shoulder / hip to the wrist / ankle
+    assert "arm-r" in parts and "leg-r" in parts and "upperarm-r" not in parts and "shin-r" not in parts
+    arm, leg = parts["arm-r"]["prims"], parts["leg-r"]["prims"]
+    up, fore = arm, arm
+    assert arm[-1]["rb"] < 0.65 * arm[0]["ra"]                     # the arm tapers to a thin wrist
+    assert leg[-1]["rb"] < 0.6 * leg[0]["ra"]
+    rr = np.array([pr["ra"] for pr in leg])
+    knee, calf = int(np.argmin(rr[: len(rr) * 2 // 3])), int(np.argmax(rr[len(rr) // 2:])) + len(rr) // 2
+    assert rr[calf] > rr[knee] and rr[0] > 1.4 * rr[calf]          # a calf below the knee; thigh about 1.5x calf
     tor = A2.Torso(res["body"], res["J"], res["F"], res["body"].h, res["body"].k)
     assert tor.at(3)[3] < 0.8 * tor.at(4)[3] and tor.at(3)[3] < 0.8 * tor.at(1)[3]   # a waist
     rig = F3.Rig(res["body"], res["J"], res["F"])
@@ -525,3 +533,30 @@ def test_hair_follows_the_new_motion_presets_and_wind_composes():
     _, rw, pw = _fig("run-toward", look={"hair": {"style": "long", "wind": [1.0, 0.0]}})
     # --wind adds to the trail of the motion instead of replacing it
     assert np.median(_tips(pw)[:, 0] - rw["J"]["head"][0]) > np.median(_tips(pr_)[:, 0] - rr["J"]["head"][0]) + 0.05
+
+
+def test_hair_is_clumps_of_varied_size_with_strays_tails_and_braids():
+    from pixelcanvas import anime2d as A2
+
+    def parts(style):
+        _, res, _ = _fig(look={"hair": {"style": style}})
+        spec = {"preset": "stand", "at": [500, 930]}
+        return [pt for pt in A2.figure_parts({"rig": spec}, res["body"], res["J"], res["F"],
+                                             {"hair": {"style": style}, "garments": {}}, "g", [])
+                if pt["mat"] == "hair"]
+    long_ = parts("long")
+    names = [pt["name"] for pt in long_]
+    assert any(n.startswith("strand") for n in names)                  # split tips and flyaways
+    assert any(n.startswith("under") for n in names)                   # a back layer behind the clumps
+    clumps = [pt for pt in long_ if pt["name"].startswith("clump")]
+    rads = np.array([pt["rad"] for pt in clumps])
+    assert rads.max() > 1.25 * rads.min()                              # big and small clumps, never all alike
+    bangs = [pt for pt in long_ if pt["name"].startswith("bangs")]
+    assert 4 <= len(bangs) <= 6 and len({round(pt["rad"], 4) for pt in bangs}) >= 2
+    # a ponytail is a bundle of separate locks; braids are a chain of lobes
+    _, _, pp = _fig(look={"hair": {"style": "ponytail"}})
+    assert len({pr["piece"] for pr in pp if pr["piece"].startswith("tail")}) >= 5
+    _, _, pb = _fig(look={"hair": {"style": "braids"}})
+    assert len({pr["piece"] for pr in pb if pr["piece"].startswith("braid")}) >= 16
+    from pixelcanvas.cli_figure import hair_cmd
+    assert "--style braids" in hair_cmd("g", "braids,parted,#6a4028")

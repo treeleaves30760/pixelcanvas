@@ -27,9 +27,12 @@ from .render3d import ell_prim, rcone, shell
 GARMENTS = {
     "shirt": "a shirt: torso and sleeves (--sleeve long|short|none)",
     "blouse": "a blouse with a white collar (--sleeve long|short)",
+    "sailor": "a sailor-style top (seifuku): a blouse with a square flap collar edged with two white stripes and a V "
+              "front, cuffs to match; the collar takes --trim, else the skirt's colour; add ribbon for the bow at the V",
     "blazer": "a blazer: open V with lapels and a trim band, long sleeves, ends below the waist (--style open|closed)",
     "jacket": "a jacket like the blazer, looser",
-    "hoodie": "a hoodie: loose torso and sleeves, the hood bunched behind the neck",
+    "hoodie": "a hoodie: loose torso and sleeves, the hood bunched round the neck, drawstrings, a kangaroo pocket, "
+              "ribbed cuffs and hem band",
     "coat": "a long coat: tails that flare below the waist (--length knee|long, --style open|closed)",
     "skirt": "a skirt hung from the waist, its hem clears the legs (--style pleated|flared, --length short|knee|long)",
     "dress": "a dress: bodice and a flared skirt in one colour",
@@ -46,19 +49,20 @@ GARMENTS = {
 }
 GARMENT_ALIAS = {"t-shirt": "shirt", "tshirt": "shirt", "top": "shirt", "trousers": "pants", "jeans": "pants",
                  "stockings": "thigh-highs", "thighhighs": "thigh-highs", "kneesocks": "socks", "loafers": "shoes",
-                 "sneakers": "shoes", "bow": "ribbon", "necktie": "tie", "cardigan": "jacket", "uniform": "blazer",
+                 "sneakers": "shoes", "bow": "ribbon", "seifuku": "sailor", "sailor-uniform": "sailor",
+                 "sailor-top": "sailor", "middy": "sailor", "sailor-blouse": "sailor", "necktie": "tie", "cardigan": "jacket", "uniform": "blazer",
                  "overcoat": "coat", "trenchcoat": "coat", "hood": "hoodie", "sweater": "shirt", "glove": "gloves",
                  "boot": "boots", "shoe": "shoes", "sock": "socks", "pleated-skirt": "skirt", "flared-skirt": "skirt"}
-GARMENT_COLOURS = {"shirt": "#f4f4f6", "blouse": "#f6f6fa", "blazer": "#28305a", "jacket": "#4a5568",
+GARMENT_COLOURS = {"shirt": "#f4f4f6", "blouse": "#f6f6fa", "sailor": "#f6f6fa", "blazer": "#28305a", "jacket": "#4a5568",
                    "hoodie": "#8a9bb8", "coat": "#6b4a3a", "skirt": "#2c3460", "dress": "#c85a7a", "pants": "#3a4258",
                    "shorts": "#3a4258", "socks": "#2a2a30", "thigh-highs": "#24242a", "shoes": "#3a2a24",
                    "boots": "#4a3428", "gloves": "#f2f2f2", "tie": "#a8303c", "ribbon": "#c8303c", "scarf": "#c84040"}
 TRIM_COLOUR = "#d4a83c"
 # what each piece covers, inner to outer (a later layer is drawn over an earlier one)
-LAYER = {"socks": 0, "thigh-highs": 0, "gloves": 0, "shirt": 1, "blouse": 1, "pants": 1, "shorts": 1, "dress": 1,
+LAYER = {"socks": 0, "thigh-highs": 0, "gloves": 0, "shirt": 1, "blouse": 1, "sailor": 1, "pants": 1, "shorts": 1, "dress": 1,
          "skirt": 2, "tie": 3, "ribbon": 3, "shoes": 3, "boots": 3, "blazer": 4, "jacket": 4, "hoodie": 4,
          "coat": 5, "scarf": 6}
-HAND_SHAPES = ("relaxed", "fist", "open", "point", "grip", "peace", "cup", "spread", "flat", "reach")
+HAND_SHAPES = ("relaxed", "fist", "open", "point", "grip", "peace", "cup", "spread", "flat", "reach", "ledge", "drape", "wrap", "lift")
 HAIR_STYLES = ("long", "medium", "bob", "short", "spiky", "ponytail", "twintails", "braid", "braids", "bun", "buns")
 BANGS = ("blunt", "side", "parted", "none")
 
@@ -67,16 +71,17 @@ PRESET_HANDS = {"run": ("fist", "fist"), "sprint": ("fist", "fist"), "walk": ("r
                 "jump": ("open", "open"), "leap": ("open", "open"), "land": ("open", "open"),
                 "umbrella": ("grip", "relaxed"), "peace-sign": ("peace", "relaxed"), "point": ("point", "relaxed"),
                 "fight-stance": ("fist", "fist"), "punch": ("fist", "fist"), "kick": ("fist", "fist"),
-                "swing": ("grip", "grip"), "wave": ("open", "relaxed"), "reach-up": ("open", "relaxed"),
+                "swing": ("grip", "grip"), "wave": ("spread", "relaxed"), "reach-up": ("open", "relaxed"),
                 "reach-viewer": ("open", "relaxed"), "stretch": ("open", "open"), "hold-front": ("cup", "cup"),
                 "hold-side": ("grip", "relaxed"), "carry-shoulder": ("grip", "relaxed"),
-                "sit-ledge": ("open", "open"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed")}
+                "sit-ledge": ("ledge", "drape"), "dance-twirl": ("open", "open"), "lean-railing": ("relaxed", "relaxed"),
+                "arms-crossed": ("wrap", "wrap"), "run-cover": ("lift", "lift")}
 
 # how a preset moves (figure frame: x her right, y up, z forward; metres per second-ish)
 MOTION = {"run": (0, 0.1, 1.0), "sprint": (0, 0.1, 1.3), "walk": (0, 0, 0.35), "walk-together": (0, 0, 0.35),
           "jump": (0, 0.8, 0.1), "leap": (0, 0.3, 0.9), "land": (0, -0.6, 0.2), "dance-twirl": (0.7, 0.1, 0),
           "kick": (0, 0, 0.3), "punch": (0, 0, 0.4), "swing": (0.3, 0, 0.4),
-          "run-toward": (0, 0.1, 1.0), "sprint-side": (0, 0.1, 1.3), "jump-toward": (0, 0.6, 0.6),
+          "run-toward": (0, 0.1, 1.0), "run-cover": (0, 0.1, 1.0), "sprint-side": (0, 0.1, 1.3), "jump-toward": (0, 0.6, 0.6),
           "jump-strike": (0, 0.7, 0.3), "jump-tuck": (0, 0.9, 0.1), "fall": (0, -1.4, 0.0), "dance-step": (0.4, 0.1, 0.2),
           "cheer": (0, 0.5, 0)}
 
@@ -187,11 +192,32 @@ class Rig:
         return heel, toe, 0.5 * b.ah, 0.4 * b.ah
 
 
+def head_prims(rig: Rig, male: Optional[bool] = None) -> List[dict]:
+    """The anime head as solids (head frame, units of the head height h; x her right, y up, z forward): the cranium
+    ball; a cheek ball on each side whose outer edge passes the cranium a little under the eye (the cheekbone a
+    three-quarter view shows on the far contour); the jaw line from each jaw hinge (low, under and in front of the
+    ear) forward and down to a small pointed chin that juts past the far cheek; and a front wedge that fills the
+    muzzle (mouth and chin) between them. A boy's jaw is a touch wider and longer, his chin less pointed."""
+    if male is None:
+        male = bool(getattr(rig, "male", False))
+    Hd, h, c0 = rig.Hd, rig.h, rig.J["head"]
+
+    def at(x, y, z):
+        return c0 + Hd @ np.array([x, y, z]) * h
+    out = [ell_prim(rig.cr_c, np.eye(3), (1, 1, 1))]
+    out[0]["A"] = rig.cr_A
+    gx, gy, gr = (0.245, -0.24, 0.08) if male else (0.225, -0.225, 0.075)
+    cy, cz, crr = (-0.465, 0.235, 0.04) if male else (-0.44, 0.245, 0.028)
+    for sg in (1.0, -1.0):
+        out.append(ell_prim(at(sg * 0.185, -0.15, 0.125), Hd, (0.19 * h, 0.165 * h, 0.19 * h)))
+        out.append(rcone(at(sg * gx, gy, -0.02), at(sg * (0.02 if male else 0.01), cy, cz), gr * h, crr * h))
+    out.append(rcone(at(0.0, -0.17, 0.13), at(0.0, cy + 0.01, cz - 0.004), 0.2 * h, (crr + 0.01) * h))
+    return out
+
+
 def body_prims(rig: Rig, owner: str, hands: Dict[str, str], grips: Dict[str, float]) -> List[dict]:
     J, F, b, h = rig.J, rig.F, rig.b, rig.h
-    out = [_P(ell_prim(rig.cr_c, np.eye(3), (1, 1, 1)), owner, "head", "skin"),
-           _P(rcone(rig.jaw_a, rig.jaw_b, rig.jaw_ra, rig.jaw_rb), owner, "head", "skin")]
-    out[0]["A"] = rig.cr_A
+    out = [_P(pr, owner, "head", "skin") for pr in head_prims(rig)]
     Hd = rig.Hd
     for s, sg in (("r", 1.0), ("l", -1.0)):
         # ears (her right is -x of the head frame when she faces the viewer; the frame's x is her right)
@@ -228,6 +254,10 @@ _CURL = {  # bends (deg) of the three joints, index to pinky
     "spread": [(2, 3, 2)] * 4,
     "flat": [(0, 2, 1)] * 4,
     "reach": [(10, 14, 8), (12, 16, 9), (15, 18, 10), (18, 22, 12)],
+    "ledge": [(62, 22, 10), (66, 24, 10), (66, 24, 10), (62, 22, 10)],     # curled over an edge, palm down
+    "lift": [(22, 16, 8), (26, 18, 8), (26, 18, 8), (24, 16, 8)],          # holding a bag up by its edge
+    "wrap": [(40, 35, 18), (44, 38, 20), (46, 40, 20), (48, 40, 22)],      # over an arm (arms crossed)
+    "drape": [(22, 18, 10), (26, 20, 12), (28, 22, 12), (30, 24, 14)],     # resting on a thigh, palm down
 }
 _SPREAD = {"open": (10, 3, -4, -12), "spread": (18, 4, -9, -24), "reach": (11, 2, -5, -12), "peace": (11, -9, 0, 0), "relaxed": (4, 1, -2, -6)}
 
@@ -287,7 +317,7 @@ def hand_prims(rig: Rig, owner: str, s: str, shape: str, grip_r: Optional[float]
     dirs = {"open": (0.55, 0.85, 0.0), "relaxed": (0.8, 0.45, 0.35), "cup": (0.75, 0.3, 0.55),
             "fist": (0.55, 0.05, 0.85), "point": (0.6, 0.05, 0.8), "peace": (0.55, -0.1, 0.85),
             "grip": (0.45, 0.1, 0.9), "spread": (0.3, 0.95, 0.0), "flat": (0.72, 0.62, 0.0),
-            "reach": (0.5, 0.78, 0.3)}[shape]
+            "reach": (0.5, 0.78, 0.3), "ledge": (0.45, 0.9, 0.1), "wrap": (0.6, 0.75, 0.2), "lift": (0.6, 0.75, 0.2), "drape": (0.8, 0.5, 0.25)}[shape]
     d1 = unit(dirs[0] * u + dirs[1] * t + dirs[2] * n)
     m = tb + d1 * 0.27 * Lh
     d2 = unit(d1 + (u * 0.3 - t * 0.5 if shape in ("fist", "point", "peace", "grip") else u * 0.2))
@@ -306,16 +336,21 @@ FACE_POINTS = {  # head-frame (x her right... in units of the head height h) -> 
 }
 
 
-def face_surface(rig: Rig, xy: np.ndarray, lift: float = 0.004) -> np.ndarray:
+def face_surface(rig: Rig, xy: np.ndarray, lift: float = 0.004, male: Optional[bool] = None,
+                 frame: Optional[np.ndarray] = None) -> np.ndarray:
     """World points on the front of the face for head-frame offsets xy (units of h; x toward her right): a ray from
-    in front of the face straight back onto the cranium and jaw."""
+    in front of the face straight back onto the cranium and jaw. ``frame`` (3x3, columns x y z) lays the features
+    out in a frame turned from the head's own (the anime cheat of a turned face toward the viewer); the rays still
+    land on the head's solids."""
     from .render3d import intersect
-    Hd, h = rig.Hd, rig.h
+    h = rig.h
+    Hd = rig.Hd if frame is None else np.asarray(frame, float)
+    if male is None:
+        male = bool(getattr(rig, "male", False))
     xy = np.asarray(xy, float).reshape(-1, 2)
     O = rig.J["head"] + (xy[:, 0:1] * h) * Hd[:, 0] + (xy[:, 1:2] * h) * Hd[:, 1] + 1.5 * h * Hd[:, 2]
     D = np.broadcast_to(-Hd[:, 2], O.shape)
-    prims = [ell_prim(rig.cr_c, np.eye(3), (1, 1, 1)), rcone(rig.jaw_a, rig.jaw_b, rig.jaw_ra, rig.jaw_rb)]
-    prims[0]["A"] = rig.cr_A
+    prims = head_prims(rig, male)
     best = np.full(len(O), np.inf)
     for pr in prims:
         t, _, _ = intersect(pr, O, D)
@@ -490,9 +525,13 @@ def _skirt(rig: Rig, owner: str, mat: str, o: dict, motion: np.ndarray, pc: str,
                 if k_ > math.hypot(tx, tz):
                     tx, tz = k_ * q[0] / rho, k_ * q[2] / rho
         n_ = math.hypot(tx, tz)
-        if n_ > 0.8:
-            tx, tz = tx * 0.8 / n_, tz * 0.8 / n_
+        # a raised knee lifts the hem on its side, but the dress stays a dress (the rest of the hem swings free)
+        if n_ > 0.55:
+            tx, tz = tx * 0.55 / n_, tz * 0.55 / n_
     speed = float(np.linalg.norm(motion))
+    if style != "pencil" and speed > 0.2:
+        # moving cloth swings out: a leap or a twirl opens the skirt into a bell
+        flare = min(flare + 0.3 * min(speed, 1.3), cap + 0.4)
     if speed > 0.2:
         # the cloth lags the motion: the hem lifts on the side the figure moves away from
         mv = Ai @ motion
@@ -504,6 +543,7 @@ def _skirt(rig: Rig, owner: str, mat: str, o: dict, motion: np.ndarray, pc: str,
     pr = _P(shell(waist, A, flare=flare, pleats=pleats, hem_amp=0.035 if pleats else 0.025, hem_tilt=tilt), owner, pc,
             mat)
     pr["skirt_flare"] = flare
+    pr["swing"] = speed if style != "pencil" else 0.0
     out = [pr]
     # the waistband
     c2, A2 = _ell_from(rig.waist_c, rig.waist_A, 1.0, off + 0.004)
@@ -539,6 +579,8 @@ def garment_prims(rig: Rig, owner: str, piece: str, o: dict, motion: np.ndarray,
     fit = _opts(o, "fit", "loose" if piece in ("hoodie", "coat") else "tight")
     loose = fit == "loose"
     out: List[dict] = []
+    if piece == "sailor":
+        piece = "blouse"           # the guide: a blouse (the collar is drawn in 2D)
     if piece in ("shirt", "blouse", "dress"):
         sleeve = _opts(o, "sleeve", "short" if piece == "dress" else "long")
         off = 0.012 if loose else 0.007
@@ -691,7 +733,8 @@ def _cap_point(rig: Rig, phi: float, y: float, grow: float = 1.12) -> Tuple[np.n
 
 
 def _lock(rig: Rig, owner: str, k: int, root, d0, length: float, r0: float, gravity: np.ndarray, colliders,
-          nseg: int = 7, curl=None, stiff: float = 0.6, mat: str = "hair", tip: float = 0.12) -> List[dict]:
+          nseg: int = 7, curl=None, stiff: float = 0.6, mat: str = "hair", tip: float = 0.12,
+          piece: str = "lock") -> List[dict]:
     """A tapered lock from ``root``: each segment turns from where it points toward ``gravity`` (gravity plus the
     wind of the motion) and stays outside the head and body."""
     pts = [np.asarray(root, float)]
@@ -711,7 +754,7 @@ def _lock(rig: Rig, owner: str, k: int, root, d0, length: float, r0: float, grav
         f0, f1 = i / n, (i + 1) / n
         ra = r0 * (1 - (1 - tip) * f0 ** 2.2)
         rb = r0 * (1 - (1 - tip) * f1 ** 2.2)
-        out.append(_P(rcone(pts[i], pts[i + 1], ra, rb), owner, f"lock{k}", mat, seam="depth", group="hair"))
+        out.append(_P(rcone(pts[i], pts[i + 1], ra, rb), owner, f"{piece}{k}", mat, seam="depth", group="hair"))
     return out
 
 
@@ -719,7 +762,7 @@ HAIR_ACCESSORIES = ("hairband", "hairpin", "bow", "ribbon")
 
 
 def _hair_accessories(rig: Rig, owner: str, hair: dict) -> List[dict]:
-    """Hairband over the crown from ear to ear, a crossed hairpin above the temple, a bow (or ribbon) on the side of
+    """Hairband over the crown from ear to ear, a hair clip above the temple, a bow (or ribbon) on the side of
     the head; all in the ``bow`` material (``--bows`` colours them)."""
     acc = hair.get("accessories") or []
     h, Hd = rig.h, rig.Hd
@@ -732,11 +775,11 @@ def _hair_accessories(rig: Rig, owner: str, hair: dict) -> List[dict]:
             for p0, p1 in zip(P[:-1], P[1:]):
                 out.append(_P(rcone(p0, p1, 0.045 * h, 0.045 * h), owner, "hairband", "bow", group="hair"))
         elif a == "hairpin":
+            # one slanted clip lying on the hair: a crossed pair read as an X mark in the drawing
             root, nrm = _cap_point(rig, 0.8, 0.55, 1.22)
-            for sg in (1.0, -1.0):
-                d = unit(Hd[:, 1] * 0.6 + Hd[:, 2] * 0.6 * sg)
-                out.append(_P(rcone(root - d * 0.1 * h, root + d * 0.1 * h, 0.014 * h, 0.014 * h), owner,
-                              "hairpin", "bow", group="hair"))
+            d = unit(Hd[:, 1] * 0.45 + Hd[:, 2] * 0.75)
+            out.append(_P(rcone(root - d * 0.09 * h, root + d * 0.09 * h, 0.02 * h, 0.017 * h), owner,
+                          "hairpin", "bow", group="hair"))
         elif a in ("bow", "ribbon"):
             root, nrm = _cap_point(rig, 0.95, 0.7, 1.3)
             up = unit(Hd[:, 1] - nrm * float(Hd[:, 1] @ nrm))
@@ -753,9 +796,10 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
     bangs = str(hair.get("bangs") or ("side" if style in ("short", "spiky") else "blunt"))
     out: List[dict] = []
     # the cap over the skull, open over the face below the hairline
-    cap = _P(ell_prim(rig.cr_c + Hd @ [0, 0.02 * h, -0.015 * h], np.eye(3), (1, 1, 1),
+    # hair has volume: it sits outside the cranium, highest over the crown (about a tenth of the head's height)
+    cap = _P(ell_prim(rig.cr_c + Hd @ [0, 0.035 * h, -0.015 * h], np.eye(3), (1, 1, 1),
                       clip={"back": [0.42, 1.3]}), owner, "hair-cap", "hair", seam="depth", group="hair")
-    cap["A"] = rig.cr_A * np.array([1.1, 1.08, 1.1])[None, :]
+    cap["A"] = rig.cr_A * np.array([1.12, 1.14, 1.12])[None, :]
     out.append(cap)
     wind = hair.get("wind")
     # the air of the motion, plus any --wind on top of it
@@ -776,6 +820,9 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
     k = 0
     lens = {"long": 3.3, "medium": 1.75, "bob": 1.0, "short": 0.55, "spiky": 0.5, "ponytail": 0.5,
             "twintails": 0.62, "braid": 0.55, "braids": 0.55, "bun": 0.45, "buns": 0.45}
+    male = bool(getattr(rig, "male", False))
+    if male and style == "medium":
+        lens["medium"] = 0.62                     # a boy's medium cut ends at the nape, not on the shoulders
     Lb = lens.get(style, 1.5) * h
     # bangs: a row of locks over the forehead
     if bangs != "none":
@@ -794,7 +841,9 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
             down = -Hd[:, 1]
             d0 = unit(Hd[:, 2] * 0.3 + down * 0.9 + Hd[:, 0] * sweep)
             # blunt bangs end at the brows; side and parted bangs reach a little lower on one side
-            length = 0.4 * h * (1.0 if bangs == "blunt" else (0.85 + 0.4 * (i / (n - 1))))
+            # (only long hair lets a side-swept lock fall over an eye: shorter cuts keep the eyes clear)
+            reach = 0.28 if style == "long" and not male else 0.1
+            length = 0.42 * h * (1.0 if bangs == "blunt" else (0.85 + reach * (i / (n - 1))))
             if style == "spiky":
                 length *= 0.85
             def hug(i_):
@@ -807,7 +856,8 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
     if style not in ("spiky",):
         for sg in (1.0, -1.0):
             root, nrm = _cap_point(rig, sg * 1.25, 0.25, 1.08)
-            ln = {"short": 0.42, "bob": 0.9}.get(style, 1.25) * h
+            ln = {"short": 0.42, "bob": 0.9, "braid": 0.8, "braids": 0.8, "bun": 0.8, "buns": 0.8, "ponytail": 0.9,
+                  "twintails": 0.9}.get(style, 0.5 if male else 1.25) * h  # tied hair: face-framing locks to the jaw
             out += _lock(rig, owner, k, root, unit(-Hd[:, 1] + 0.3 * nrm), ln, r0 * 0.9, gvec, col, nseg=6, tip=0.1)
             k += 1
     # the back and the crown
@@ -859,31 +909,34 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
             k += 1
         ties = []
         if style == "ponytail":
-            ties = [(math.pi, 0.35, 2.6)]
+            ties = [(math.pi, 0.72, 2.2)]        # a high ponytail: its tie shows over the back of the crown
         elif style == "twintails":
             ties = [(2.05, 0.38, 3.0), (-2.05, 0.38, 3.0)]
         elif style == "braid":
-            ties = [(math.pi, 0.05, 2.4)]
+            ties = [(-1.75, -0.2, 2.3)]          # one braid over the shoulder, in sight from the front
         elif style == "braids":
-            ties = [(2.1, -0.1, 2.1), (-2.1, -0.1, 2.1)]
+            ties = [(1.75, -0.25, 2.1), (-1.75, -0.25, 2.1)]
         for ph, y, L in ties:
             root, nrm = _cap_point(rig, ph, y, 1.1)
             if style in ("braid", "braids"):
-                # overlapping heart-shaped segments (two lobes in a V), smaller toward a tied, pointed tip
+                # a chain of interlocking lobes: each lobe leans from one side in to the middle, the next from
+                # the other side, overlapping the one above; narrower toward a tied, pointed tip. The braid hangs
+                # forward over the shoulder.
                 p = root
-                d = unit(-Hd[:, 1] * 0.8 + nrm * 0.4)
-                ns = 9
+                fwd = Hd[:, 2]
+                d = unit(-Hd[:, 1] * 0.8 + nrm * 0.3 + fwd * 0.8)
+                ns = 10
                 for i in range(ns):
-                    d = unit(d * 0.5 + unit(gvec) * 0.5)
+                    d = unit(d * 0.6 + unit(gvec + fwd * 0.25) * 0.4)
                     q = _push_out(p + d * L * h / ns, col)
                     seg = float(np.linalg.norm(q - p))
-                    w = 0.075 * h * (1 - 0.05 * i)
+                    w = 0.24 * h * (1 - 0.04 * i)
                     x = unit(np.cross(q - p, nrm)) if np.linalg.norm(np.cross(q - p, nrm)) > 1e-6 else Hd[:, 0]
-                    for sg in (1.0, -1.0):
-                        ax = unit((q - p) + x * sg * 0.6 * seg)
-                        c = (p + q) / 2 + x * sg * 0.38 * w
-                        out.append(_P(ell_prim(c, _frame(np.cross(ax, nrm), ax), (0.5 * w, 0.62 * seg, 0.05 * h)),
-                                      owner, f"braid{k}-{i}", "hair", seam="always", group="hair"))
+                    sg = 1.0 if i % 2 == 0 else -1.0
+                    ax = unit((q - p) - x * sg * 0.55 * seg)
+                    c = (p + q) / 2 + x * sg * 0.2 * w
+                    out.append(_P(ell_prim(c, _frame(np.cross(ax, nrm), ax), (0.34 * w, 0.78 * seg, 0.06 * h)),
+                                  owner, f"braid{k}-{i}", "hair", seam="always", group="hair"))
                     p = q
                 out.append(_P(ell_prim(p, _frame(x, d), (0.04 * h, 0.025 * h, 0.04 * h)), owner, f"tie{len(out)}",
                               "hair-tie"))
@@ -894,17 +947,29 @@ def hair_prims(rig: Rig, owner: str, hair: dict, motion: np.ndarray, floating: b
             side = unit(nrm * np.array([1, 0, 1.0]))
             for j in range(7):
                 a = 2 * math.pi * j / 7
-                off = (math.cos(a) * Hd[:, 0] + math.sin(a) * Hd[:, 2]) * 0.06 * h
-                fan = (math.cos(a) * Hd[:, 2] + math.sin(a) * Hd[:, 1]) * 0.18
+                # the bundle widens from the tie: its locks fan out (then each tapers to its own point)
+                off = (math.cos(a) * Hd[:, 0] + math.sin(a) * Hd[:, 2]) * 0.07 * h
+                fan = (math.cos(a) * Hd[:, 2] + math.sin(a) * Hd[:, 1]) * 0.32 + math.cos(a) * Hd[:, 0] * 0.15
                 d0 = unit(nrm * (1.1 if style == "twintails" else 0.5) + side * 0.2 - Hd[:, 1] * 0.55 + fan)
 
                 def wave(i_, ph=a, sd=side):
                     return sd * 0.12 * math.sin(0.9 * i_ + ph) if floating else 0
-                out += _lock(rig, owner, k, root + off, d0, L * h * (0.86 + 0.14 * ((j * 3) % 4) / 3), r0 * 1.3,
-                             gvec, col, nseg=9, stiff=0.42, tip=0.12, curl=wave)
+                out += _lock(rig, owner, k, root + nrm * 0.05 * h + off, d0,
+                             L * h * (0.86 + 0.14 * ((j * 3) % 4) / 3), r0 * 1.3,
+                             gvec + w * 0.6, col, nseg=9, stiff=0.42, tip=0.12, curl=wave, piece=f"tail{ph:+.2f}_")
                 k += 1
-            out.append(_P(ell_prim(root, _frame(Hd[:, 0], nrm), (0.07 * h, 0.05 * h, 0.07 * h)), owner,
-                          f"tie{len(out)}", "hair-tie"))
+            # the tie: a scrunchie ring standing out from the head where the bundle gathers, square to the tail
+            # (in the ``bows`` colour), so the eye reads where the hair is tied
+            out.append(_P(ell_prim(root + nrm * 0.07 * h, _frame(Hd[:, 0], nrm), (0.12 * h, 0.12 * h, 0.07 * h)),
+                          owner, f"tie{len(out)}", "hair-tie"))
+            # the hair pulled taut from the hairline to the tie: a few ridges on the cap converging on it
+            for a_ in (-1.0, -0.45, 0.1, 0.65, 1.2):
+                p0, n0 = _cap_point(rig, ph + a_ * 1.4, y + 0.75 - 0.25 * abs(a_), 1.13)
+                pts_ = [p0 + (root - p0) * u_ for u_ in np.linspace(0.0, 0.85, 7)]
+                pts_ = [rig.cr_c + rig.cr_A @ (unit(np.linalg.solve(rig.cr_A, q_ - rig.cr_c)) * 1.14) for q_ in pts_]
+                for q0, q1 in zip(pts_[:-1], pts_[1:]):
+                    out.append(_P(rcone(q0, q1, 0.004 * h, 0.004 * h), owner, f"hair-pull{a_:+.2f}{ph:+.1f}", "hair",
+                                  group="hair"))
             bows = hair.get("bows")
             if bows:
                 R = _frame(np.cross(nrm, Hd[:, 1]) if np.linalg.norm(np.cross(nrm, Hd[:, 1])) > 1e-3 else Hd[:, 0],

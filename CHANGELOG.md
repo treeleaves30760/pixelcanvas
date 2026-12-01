@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The skill is split for progressive disclosure: `SKILL.md` keeps the loop, the rules and a job table (about 4.5 KB,
+  down from 32 KB); each mode lives in its own file beside it (`trace.md`, `change.md`, `refocus.md`, `hand.md`,
+  `free.md`), read only on entering that mode. `pixelcanvas new` prints `SKILL: read <file> (beside SKILL.md)`.
+- A whole-canvas view with worst spots also writes `VIEW-SPOT:`, the worst spot up close at the normal view size
+  with the 0-1000 rulers, and `VIEW-SPOT-REF:`, the reference there.
 - Trace a selected window in source pixels without losing the full drawing's coordinate frame. Inspect or layer the resulting detail paths onto a matching canvas without replacing the existing paths. See the [three-line label example](examples/detail-window/) and [research results, including texture false positives](benchmarks/trace-window/).
 
 - Pick near a line to see possible path IDs and cut positions. Split a portable path into two independently editable records, with interpolated diameter at the joint. The CLI and both workflow hosts can split without retracing or changing the input document. [Cup and tabletop example](examples/split-stroke/).

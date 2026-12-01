@@ -66,3 +66,29 @@ def test_marks_add_their_shapes():
     assert "tear-r" in names and "hatch-r0" in names
     assert not any(n.startswith("vein") for n in {s["name"] for s in FC.features("angry")})
     assert any(n.startswith("flick-r") for n in {s["name"] for s in FC.features("laugh")})
+
+
+def test_cheat_frame_turns_the_features_toward_the_viewer():
+    import math
+    import numpy as np
+    from types import SimpleNamespace
+    a = math.radians(60)
+    Hd = np.stack([[math.cos(a), 0, -math.sin(a)], [0, 1, 0], [math.sin(a), 0, math.cos(a)]], 1)
+    rig = SimpleNamespace(Hd=Hd, J={"head": np.zeros(3)})
+    cam = SimpleNamespace(C=np.array([0.0, 0.0, 5.0]))
+    toward = np.array([0.0, 0.0, 1.0])
+    F = FC.cheat_frame(rig, cam)
+    assert float(F[:, 2] @ toward) > float(Hd[:, 2] @ toward) + 0.1
+    assert np.allclose(F.T @ F, np.eye(3), atol=1e-9)
+
+
+def test_strong_expressions_read_big():
+    sh = {sp["name"]: sp for sp in FC.features("shout")}
+    lo = {sp["name"]: sp for sp in FC.features("smile")}
+    h = lambda sp: float(np.ptp(np.asarray(sp["pts"])[:, 1]))  # noqa: E731
+    assert h(sh["mouth"]) > 0.12 and sh["brow-r"]["weight"] > lo["brow-r"]["weight"]
+    assert {"teeth", "tongue"} <= set(sh)
+    assert "sweat" in {sp["name"] for sp in FC.features("embarrassed")}
+    # a small face gets a bigger mouth
+    small = {sp["name"]: sp for sp in FC.features("shout", detail=0)}
+    assert h(small["mouth"]) > h(sh["mouth"])

@@ -28,10 +28,10 @@ from .coords import UsageError
 WARM_WHITE = (255, 242, 222)
 PARTS = ("strays", "clean", "lines", "depth", "grade", "soften")
 # the picture-level finish of figures drawn over the 3D guide (on by default there; elsewhere when asked)
-FX_PARTS = ("rim", "dof", "motion", "glow", "vignette", "grain")
+FX_PARTS = ("rim", "dof", "motion", "glow", "vignette", "tone", "grain")
 USAGE = {"polish": "pixelcanvas polish   [--no-strays --no-clean --no-lines --no-depth --no-grade --no-soften "
-                   "--no-rim --no-dof --no-glow --no-vignette]   [--clean 0-1 --grade 0-1 --depth 0-1 --soften 0-1 "
-                   "--rim 0-1 --dof 0-1 --glow 0-1 --vignette 0-1 --grain 0-1]   [--focus <figure>] "
+                   "--no-rim --no-dof --no-glow --no-vignette --no-tone]   [--clean 0-1 --grade 0-1 --depth 0-1 "
+                   "--soften 0-1 --rim 0-1 --dof 0-1 --glow 0-1 --vignette 0-1 --tone 0-1 --grain 0-1]   [--focus <figure>] "
                    "[--motion <figure>[:left|right|up|down|<deg>|toward|away] --motion-amount 0-1]"}
 
 
@@ -177,6 +177,9 @@ def haze_colour(p, img: np.ndarray) -> Tuple[int, int, int]:
 def light_colour(p, img_u8: np.ndarray) -> Tuple[int, int, int]:
     """The light's colour: a sun, lamp or light swatch (or the sky low by the sun), else a warm white."""
     d = dc.dstate(p)
+    kl = d.get("key_light") or {}
+    if kl.get("key"):
+        return tuple(int(v) for v in kl["key"])     # the scene's key light (shade all set it from the kit)
     sw = d["palette"]["swatches"]
     for n in ("light", "sun", "lamp", "glow", "sky-low"):
         if n in sw:
@@ -281,7 +284,10 @@ def clean(p, img: np.ndarray, protect: np.ndarray, amount: float) -> Tuple[np.nd
     sig = max(2.0, 0.006 * S)
     out = img.copy()
     n = 0
-    regs = [r for r in p.state.get("regions", {}) if not is_text(r) and not r.startswith(("eye", "iris", "pupil"))]
+    # a scene kit's surfaces are painted clean already: smoothing them smears their detail (flowers, windows,
+    # chalk) into a filter-like blur
+    regs = [r for r, v in p.state.get("regions", {}).items() if not is_text(r) and
+            not r.startswith(("eye", "iris", "pupil")) and (v or {}).get("how") != "scene"]
     for r in regs:
         try:
             m = p.region_mask(r) & ~protect
@@ -334,7 +340,8 @@ def figure_maps(p) -> Optional[dict]:
         faces[subj] = fm
     if not figs:
         return None
-    return {"lab": lab, "z": z, "table": tb, "figs": figs, "faces": faces}
+    nrm = cv2.resize(mp["nrm"].astype(np.float32), (p.W, p.H), interpolation=cv2.INTER_LINEAR)
+    return {"lab": lab, "z": z, "table": tb, "figs": figs, "faces": faces, "nrm": nrm}
 
 
 def focus_figure(fm: Optional[dict], name: Optional[str]) -> Optional[str]:
@@ -405,6 +412,24 @@ def _pm_blur(img: np.ndarray, m: np.ndarray, sig: float) -> Tuple[np.ndarray, np
     return c / np.maximum(a[..., None], 1e-4), a
 
 
+def _fill_from(img: np.ndarray, src: np.ndarray, sig0: float) -> np.ndarray:
+    """``img`` with every pixel outside ``src`` filled from the nearest ``src`` pixels (premultiplied blurs of
+    growing size, each used where the smaller ones did not reach): no pixel is left without colour (a pixel far
+    from ``src`` would otherwise divide nothing by nearly nothing and turn black)."""
+    out = img.copy()
+    done = src.copy()
+    sig = sig0
+    for _ in range(8):
+        if done.all():
+            break
+        c, a = _pm_blur(img, src, sig)
+        put = ~done & (a > 0.02)
+        out[put] = c[put]
+        done |= put
+        sig *= 3.0
+    return out
+
+
 def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> Tuple[np.ndarray, float]:
     """Shallow focus by camera distance, in layers: the background (scene kit or plain ground) blurs by its own
     depth, each other figure blurs as one unit by its depth (premultiplied by its mask, so no background colour
@@ -414,7 +439,8 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
     if not fmask.any():
         return img, 0.0
     zf = float(np.median(fm["z"][fmask]))
-    sig_max = max(1.0, amount * 0.006 * S)
+    # modest and depth-graded: shapes stay readable (depth comes mostly from the air: background_air)
+    sig_max = max(0.6, amount * 0.0012 * S)
     lw = dc.disk(max(1.5, 0.006 * S))
     figs_d = {k_: cv2.dilate(m.astype(np.uint8), lw) > 0 for k_, m in fm["figs"].items()}
     anyfig = np.zeros_like(fmask)
@@ -425,7 +451,9 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
     zb = np.where(drawn_bg & (fm["z"] < 1e3), fm["z"], zb)
 
     def sig_of(z):
-        return np.clip(np.abs(z - zf) / np.maximum(z, 1e-3) / 0.6, 0.0, 1.0) * sig_max
+        # nearer than the focus (foreground flowers, grass) stays nearly crisp: the eye reads it as detail
+        near = np.where(np.asarray(z) < zf, 0.25, 1.0)
+        return np.clip(np.abs(z - zf) / np.maximum(z, 1e-3) / 0.6, 0.0, 1.0) * sig_max * near
     bg = ~anyfig
     sb = sig_of(zb)
     out = img.copy()
@@ -437,22 +465,44 @@ def depth_of_field(p, img: np.ndarray, fm: dict, focus: str, amount: float) -> T
         out = out * (1 - t[..., None]) + c * t[..., None]
         prev = frac * sig_max
     # background pixels hidden behind figures: filled from the blurred background so a blurred figure has no hole
-    fill, _ = _pm_blur(out, bg, max(2.0, sig_max))
-    base = np.where(anyfig[..., None], fill, out)
+    base = np.where(anyfig[..., None], _fill_from(out, bg, max(2.0, sig_max)), out)
     order = sorted(fm["figs"], key=lambda k_: -float(np.median(fm["z"][fm["figs"][k_]])) if fm["figs"][k_].any() else 0)
     for k_ in order:
         m = figs_d[k_]
         if k_ == focus or not m.any():
             continue
         zk = float(np.median(fm["z"][fm["figs"][k_]]))
-        sk = float(sig_of(np.array(zk)))
+        # a figure in the picture stays crisp: the shallow focus is for the place, never over a face
+        sk = 0.0
         if sk < 0.6:
             base = np.where(m[..., None], img, base)
             continue
         c, a = _pm_blur(img, m, sk)
         base = base * (1 - a[..., None]) + c * a[..., None]
+    # the air reaches right up to the figure's painted edge and its outline (a ring left out reads as a halo)
+    keep_f = fmask.copy()
+    if fm.get("line_a") is not None:
+        keep_f |= (cv2.dilate((fm["line_a"] > 0.1).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & figs_d[focus]
+    base = background_air(base, ~keep_f, zb, zf, amount)
     base = paste_figure(base, img, fmask, fm.get("line_a"), S)
     return base, float((sb > 0.5).mean())
+
+
+def background_air(img: np.ndarray, bg: np.ndarray, zb: np.ndarray, zf: float, amount: float) -> np.ndarray:
+    """Depth by value and colour, not by blur: behind the focus the background's value range is compressed toward
+    its own mean and its saturation lowered, more the farther (up to about a sixth), so the figure keeps the
+    strongest contrast and colour in the picture."""
+    if not bg.any():
+        return img
+    w = np.clip((zb - zf) / np.maximum(zb, 1e-3) / 0.7, 0.0, 1.0) * bg
+    w = 0.35 + 0.65 * w
+    w = w * bg * float(np.clip(amount / 0.6, 0.0, 1.5))
+    lab = _lab(np.clip(img, 0, 1))
+    Lm = float(np.median(lab[..., 0][bg]))
+    k = cv2.GaussianBlur((0.16 * w).astype(np.float32), (0, 0), 3.0)[..., None]   # a smooth weight: no seams
+    lab[..., 0] = lab[..., 0] + (Lm - lab[..., 0]) * k[..., 0]
+    lab[..., 1:] = lab[..., 1:] * (1 - 0.8 * k)
+    return np.clip(_rgb(lab), 0, 1)
 
 
 def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Optional[np.ndarray], S: float):
@@ -461,7 +511,8 @@ def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Op
     P = fmask.copy()
     if line_a is not None:
         near = cv2.dilate(fmask.astype(np.uint8), dc.disk(max(2.0, 0.008 * S))) > 0
-        P |= (line_a > 0.3) & near
+        # the outline with its soft edge and a pixel more: a fine line at the edge survives the feathering
+        P |= (cv2.dilate((line_a > 0.1).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & near
     k3 = np.ones((3, 3), np.uint8)
     inner = cv2.erode(P.astype(np.uint8), k3) > 0
     a = cv2.GaussianBlur(inner.astype(np.float32), (0, 0), 0.8)
@@ -471,22 +522,36 @@ def paste_figure(out: np.ndarray, img: np.ndarray, fmask: np.ndarray, line_a: Op
 
 def figure_fringe(p, fm: dict, line_a: Optional[np.ndarray]) -> np.ndarray:
     """Colour of a figure that spills outside its own outline (a fill a few pixels wider than the line art): the
-    pixels of the figure's shape beyond the closed outline, next to the background."""
+    pixels of the figure's shape next to the background that have the figure's line on their inner side (walking
+    inward from the pixel meets the line within a few pixels). Where the outline breaks (a light break on the lit
+    edge) nothing is taken: the fill itself is the edge there."""
     out = np.zeros((p.H, p.W), bool)
     if line_a is None:
         return out
-    from scipy import ndimage as ndi
     S = float(max(p.W, p.H))
     L = line_a > 0.4
+    r = max(2.0, 0.003 * S)
     for subj, F in fm["figs"].items():
         if not F.any():
             continue
-        near = cv2.dilate(F.astype(np.uint8), dc.disk(0.01 * S)) > 0
-        Lf = cv2.morphologyEx((L & near).astype(np.uint8), cv2.MORPH_CLOSE, dc.disk(0.004 * S)) > 0
-        core = cv2.erode(F.astype(np.uint8), dc.disk(0.006 * S)) > 0
-        closed = ndi.binary_fill_holes(Lf | core)
         bgd = cv2.distanceTransform(F.astype(np.uint8), cv2.DIST_L2, 3)
-        out |= F & ~closed & ~L & (bgd <= max(2.0, 0.003 * S))
+        cand = F & ~L & (bgd <= r)
+        if not cand.any():
+            continue
+        # the inward direction: up the distance to the background
+        sm = cv2.GaussianBlur(np.minimum(bgd, 3 * r).astype(np.float32), (0, 0), 1.5)
+        gy, gx = np.gradient(sm)
+        ys, xs = np.nonzero(cand)
+        g = np.stack([gx[ys, xs], gy[ys, xs]], 1)
+        g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-6)
+        hit = np.zeros(len(ys), bool)
+        # the line met must be the outline itself (at the shape's edge), not a strand or fold line further in
+        Le = L & (bgd <= 1.5 * r)
+        for t in np.arange(1.0, r + 1.0, 1.0):
+            qx = np.clip(np.round(xs + g[:, 0] * t).astype(int), 0, p.W - 1)
+            qy = np.clip(np.round(ys + g[:, 1] * t).astype(int), 0, p.H - 1)
+            hit |= Le[qy, qx]
+        out[ys[hit], xs[hit]] = True
     return out
 
 
@@ -537,13 +602,13 @@ def _wedge(canvas: np.ndarray, a, b, w: float) -> None:
 
 
 def _line_ink(img: np.ndarray, lines: np.ndarray, alpha: float) -> np.ndarray:
-    """Speed lines: light on a dark ground, a darker tone of the ground on a light one."""
+    """Speed lines: always lighter than their ground (a streak of light). A darker streak on a light floor or wall
+    reads as a scratch across the picture, not as speed; on a light ground the line is a little stronger instead."""
     lum = img[..., 0] * 0.2126 + img[..., 1] * 0.7152 + img[..., 2] * 0.0722
     light = 1.0 - (1.0 - img) * 0.25
-    dark = img * 0.55
-    col = np.where((lum > 0.55)[..., None], dark, light)
-    w = np.clip(lines, 0, 1)[..., None] * alpha
-    return img * (1 - w) + col * w
+    k = np.clip(1.0 + 0.6 * (lum - 0.5), 1.0, 1.3)[..., None]       # light grounds: a stronger stroke
+    w = np.clip(np.clip(lines, 0, 1)[..., None] * alpha * k, 0, 1)
+    return img * (1 - w) + light * w
 
 
 def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tuple[np.ndarray, float, str]:
@@ -557,6 +622,14 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
     if not fmask.any():
         return img, 0.0, "none"
     F = cv2.dilate(fmask.astype(np.uint8), dc.disk(max(1.5, 0.007 * S))) > 0
+    # the other figures are not background: they stay as drawn, and no speed line crosses them
+    others = np.zeros_like(fmask)
+    for k_, m_ in fm["figs"].items():
+        if k_ != subj:
+            others |= m_
+    if others.any():
+        F |= cv2.dilate(others.astype(np.uint8), dc.disk(max(1.5, 0.007 * S))) > 0
+    keep_out = cv2.dilate(F.astype(np.uint8), dc.disk(0.02 * S)) > 0
     bg = ~F
     dist = cv2.distanceTransform(bg.astype(np.uint8), cv2.DIST_L2, 5)
     fade = np.clip(dist / (0.08 * S), 0, 1)
@@ -571,7 +644,7 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         wacc = np.zeros((H, W), np.float32)
         bf = bg.astype(np.float32)
         for k in range(n):
-            sc = 1.0 + 0.06 * amount * k / (n - 1)
+            sc = 1.0 + 0.025 * amount * k / (n - 1)
             M = np.float32([[sc, 0, (1 - sc) * c[0]], [0, sc, (1 - sc) * c[1]]])
             Mi = cv2.invertAffineTransform(M)
             acc += cv2.warpAffine(img * bf[..., None], Mi, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
@@ -581,19 +654,29 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         out = img * (1 - w[..., None]) + zoom * w[..., None]
         # radial speed lines in the frame's outer band, pointing at the figure
         R = float(np.hypot(W, H)) / 2.0
-        for ang in np.sort(rng.uniform(0, 2 * np.pi, 12)):
+        n_l = 0
+        for ang in np.sort(rng.uniform(0, 2 * np.pi, 40)):
             u = np.array([np.cos(ang), np.sin(ang)])
+            if abs(u[1]) > 0.55:
+                continue                     # from the sides only: lines on the floor read as scratches
             # from the frame edge inward
             t_edge = min([t for t in ((W - c[0]) / u[0] if u[0] > 1e-6 else 1e9, -c[0] / u[0] if u[0] < -1e-6 else 1e9,
                                       (H - c[1]) / u[1] if u[1] > 1e-6 else 1e9, -c[1] / u[1] if u[1] < -1e-6 else 1e9)])
             a_ = c + u * t_edge
             a_ = c + u * t_edge * 1.02
             b_ = c + u * t_edge * rng.uniform(0.5, 0.66)
-            _wedge(lines, a_, b_, max(2.0, rng.uniform(0.004, 0.007) * S))
+            one = np.zeros((H, W), np.float32)
+            _wedge(one, a_, b_, max(2.0, rng.uniform(0.004, 0.007) * S))
+            if (one > 0.1)[keep_out].any() or n_l >= 12:
+                continue                     # a line never crosses a figure: it frames them
+            lines = np.maximum(lines, one)
+            n_l += 1
+        if n_l < 3:
+            lines[:] = 0.0                   # one or two lines alone read as strays, not as speed
         mode = "toward the viewer: radial zoom blur of the background, radial speed lines at the edges"
     else:
         d = np.asarray(d, float)
-        L = max(5, int(amount * 0.08 * S))
+        L = max(3, int(amount * 0.03 * S))
         from_k = np.zeros((2 * L + 1, 2 * L + 1), np.float32)
         for t in np.linspace(-L, L, 4 * L + 1):
             from_k[int(round(L + d[1] * t)), int(round(L + d[0] * t))] = 1.0
@@ -602,25 +685,54 @@ def motion_blur(p, img: np.ndarray, fm: dict, subj: str, d, amount: float) -> Tu
         cc = cv2.filter2D(img * bf[..., None], -1, from_k, borderType=cv2.BORDER_REFLECT)
         aa = cv2.filter2D(bf, -1, from_k, borderType=cv2.BORDER_REFLECT)
         pan = cc / np.maximum(aa[..., None], 1e-4)
-        w = fade * min(1.0, 1.2 * amount)
+        # a jump (up or down): a light pan only, no streaks; the painted background stays readable
+        w = fade * min(1.0, 1.2 * amount) * (0.3 if abs(d[1]) > abs(d[0]) else 1.0)
         out = img * (1 - w[..., None]) + pan * w[..., None]
         # thin lines trailing behind the figure, clear of its silhouette
         back = -d
         y0, y1 = ys.min(), ys.max()
+        x0, x1 = xs.min(), xs.max()
         gap = 0.02 * S
-        for yy in np.linspace(y0 + 0.2 * (y1 - y0), y1 - 0.15 * (y1 - y0), 4) + rng.uniform(-0.03, 0.03, 4) * S:
-            yy = int(np.clip(yy, 0, H - 1))
-            row = np.nonzero(fmask[yy])[0]
-            if len(row) == 0:
-                continue
-            x_edge = row.min() if back[0] < 0 else row.max()
-            st = np.array([x_edge, yy], float) + back * gap
+        vertical = abs(back[1]) > abs(back[0])
+        a0, a1 = (x0, x1) if vertical else (y0, y1)
+        for t_ in np.linspace(a0 + 0.2 * (a1 - a0), a1 - 0.15 * (a1 - a0), 4) + rng.uniform(-0.03, 0.03, 4) * S:
+            if vertical:                     # up or down: lines trail from the figure's lower (upper) edge
+                xx = int(np.clip(t_, 0, W - 1))
+                col = np.nonzero(fmask[:, xx])[0]
+                if len(col) == 0:
+                    continue
+                yy_ = col.max() if back[1] > 0 else col.min()
+                if (yy_ - y0 if back[1] > 0 else y1 - yy_) < 0.6 * (y1 - y0):
+                    continue                 # that column ends at a lock of hair or a hand: a line there dangles
+                st = np.array([xx, yy_], float) + back * gap
+            else:
+                yy = int(np.clip(t_, 0, H - 1))
+                row = np.nonzero(fmask[yy])[0]
+                if len(row) == 0:
+                    continue
+                x_edge = row.min() if back[0] < 0 else row.max()
+                if (x1 - x_edge if back[0] < 0 else x_edge - x0) < 0.6 * (x1 - x0):
+                    continue                 # that row ends inside the figure's width: a line there dangles
+                st = np.array([x_edge, yy], float) + back * gap
             ln = rng.uniform(0.2, 0.32) * S * (0.5 + amount)
-            _wedge(lines, st + back * ln, st, max(1.2, rng.uniform(0.0025, 0.004) * S))
-        mode = "sideways: background blurred along the motion, speed lines trailing behind"
+            one = np.zeros((H, W), np.float32)
+            _wedge(one, st + back * ln, st, max(1.2, rng.uniform(0.0025, 0.004) * S))
+            if others.any() and (one > 0.1)[cv2.dilate(others.astype(np.uint8), dc.disk(0.02 * S)) > 0].any():
+                continue
+            lines = np.maximum(lines, one)
+        n_kept = cv2.connectedComponents((lines > 0.1).astype(np.uint8))[0] - 1
+        if vertical:
+            n_kept = 0                       # streaks hanging under a jump read as scratches in the sky and grass
+        if n_kept < 3:
+            lines[:] = 0.0                   # one or two lines alone read as strays, not as speed
+        mode = "sideways: background blurred along the motion" + (
+            ", speed lines trailing behind" if n_kept >= 3 else "")
     lines *= ~(cv2.dilate(F.astype(np.uint8), dc.disk(0.01 * S)) > 0)
     out = _line_ink(out, lines, 0.55 + 0.3 * amount)
     out = paste_figure(out, img, fmask, fm.get("line_a"), S)
+    for k_, m_ in fm["figs"].items():
+        if k_ != subj and m_.any():
+            out = paste_figure(out, img, m_, fm.get("line_a"), S)
     return out, float((np.abs(out - img).sum(-1) > 0.03).mean()), mode
 
 
@@ -634,7 +746,10 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
         return img, 0.0
     d2 /= np.linalg.norm(d2)
     w_px = max(2.0, 0.0065 * S)         # past the outline's own width: the rim lies just inside the line
+    if str((dc.dstate(p).get("key_light") or {}).get("time", "day")) in ("sunset", "night"):
+        w_px = max(3.0, 0.0095 * S)     # a low sun or a lamp: a clear band of light along the lit edge
     tot = np.zeros(img.shape[:2], bool)
+    lit_line = np.zeros(img.shape[:2], bool)
     col = np.asarray(light_rgb, np.float32) / 255.0
     for subj, m in fm["figs"].items():
         if not m.any():
@@ -644,18 +759,32 @@ def rim_light(p, img: np.ndarray, fm: dict, light_rgb, amount: float,
         rim = m & ~sh & ~fm["faces"].get(subj, np.zeros_like(m))
         rim = cv2.morphologyEx(rim.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
         tot |= rim
+        if keep is not None:
+            # the outline on the lit side: the line art there (just outside and inside the edge)
+            md = cv2.dilate(m.astype(np.uint8), dc.disk(max(2.0, 0.004 * S))) > 0
+            shd = cv2.warpAffine(md.astype(np.uint8), M, (p.W, p.H), flags=cv2.INTER_NEAREST, borderValue=0) > 0
+            lit_line |= md & ~shd & keep
     if not tot.any():
         return img, 0.0
+    if lit_line.any():
+        # colour trace: the line facing the light takes a warmer, lighter tone of the light (the ink catches it)
+        t = lit_line.astype(np.float32) * 0.3 * amount
+        mix = img * 0.7 + col[None, None, :] * 0.3
+        img = img * (1 - t[..., None]) + mix * t[..., None]
     if keep is not None:
         tot &= ~keep                         # the line art keeps its colour
     wmap = cv2.GaussianBlur(tot.astype(np.float32), (0, 0), 0.6) * 0.55 * amount
     if keep is not None:
         wmap[keep] = 0.0
     scr = 1.0 - (1.0 - img) * (1.0 - col[None, None, :] * 0.8)
-    # on black hair and dark cloth: a thin cool blue-grey edge, not a grey halo
     lum = img[..., 0] * 0.2126 + img[..., 1] * 0.7152 + img[..., 2] * 0.0722
-    cool = img + (np.array([0.42, 0.5, 0.66], np.float32) - img) * 0.45
     dk = np.clip((0.3 - lum) / 0.2, 0, 1)[..., None]
+    if str((dc.dstate(p).get("key_light") or {}).get("time", "day")) == "day":
+        # on black hair and dark cloth by day: a thin cool blue-grey edge, not a grey halo
+        cool = img + (np.array([0.42, 0.5, 0.66], np.float32) - img) * 0.45
+    else:
+        # a sunset or a lamp: the warm light catches dark cloth and hair too (a clear warm edge)
+        cool = img + (col[None, None, :] * 0.85 - img) * 0.5
     scr = scr * (1 - dk) + cool * dk
     return img * (1 - wmap[..., None]) + scr * wmap[..., None], float(tot.mean())
 
@@ -684,6 +813,258 @@ def lamp_glow(p, img: np.ndarray, amount: float) -> Tuple[np.ndarray, List[str]]
     return 1.0 - (1.0 - img) * (1.0 - np.clip(g * 1.3 * amount, 0, 1)), names
 
 
+def _scene_colours(p, fm: dict):
+    """(ground colour, sky or room colour) round the figures, from the scene kit's paper; None without a kit."""
+    try:
+        from .scene3d import scene_rec, floor_mask, _opts_time, DEFAULTS, _rgb
+    except Exception:  # noqa: BLE001
+        return None
+    rec = scene_rec(p)
+    if rec is None:
+        return None
+    fl = floor_mask(p)
+    pap = p.layer("paper", create=False)
+    if fl is None or pap is None:
+        return None
+    anyf = np.zeros((p.H, p.W), bool)
+    for m in fm["figs"].values():
+        anyf |= m
+    ys, xs = np.nonzero(anyf)
+    if not len(ys):
+        return None
+    near = np.zeros_like(anyf)
+    S = float(max(p.W, p.H))
+    near[max(0, int(ys.max() - 0.15 * S)):, max(0, int(xs.min() - 0.1 * S)):int(xs.max() + 0.1 * S)] = True
+    sel = fl[0] & near & ~anyf
+    if sel.sum() < 50:
+        sel = fl[0] & ~anyf
+    if not sel.any():
+        return None
+    ground = np.median(pap[..., :3][sel], 0) * 255.0
+    o = rec.get("opts") or {}
+    tint = np.asarray(_opts_time(o)[2], float)
+    indoor = rec.get("kit") in ("corridor", "room", "classroom", "bedroom", "kitchen", "stairs", "studio")
+    if indoor:
+        sky = _rgb(o.get("wall") or DEFAULTS["wall"])
+    else:
+        sky = np.asarray(_opts_time(o)[0], float) * 0.5 + np.asarray(_opts_time(o)[1], float) * 0.5
+    if str(o.get("time") or "day") != "day":
+        ground = ground * tint            # the paper holds day colours under the time's light
+    return ground, sky, str(o.get("time") or "day"), o
+
+
+def _surroundings(p, img: np.ndarray, fm: dict, line_a) -> Tuple[np.ndarray, List[str]]:
+    """The place's light on the figures: the ground's and the sky's colour bounced into their shadows; in a wet
+    street at night, the figures mirrored in the ground."""
+    from . import envlight as EL
+    sc = _scene_colours(p, fm)
+    if sc is None:
+        return img, []
+    ground, sky, t, o = sc
+    out = []
+    sh = p.layer("shade", create=False)
+    keep = line_a > 0.15 if line_a is not None else None
+    img, share = EL.bounce(img, fm["figs"], sh[..., 3] if sh is not None else None, fm.get("nrm"), ground, sky,
+                           1.0 if t == "day" else 0.8, keep=keep)
+    if share > 0:
+        out.append(f"bounce: the ground {coords.hex_colour(tuple(int(v) for v in ground))} and the "
+                   f"surroundings {coords.hex_colour(tuple(int(v) for v in sky))} lift the "
+                   f"figures' shadows ({share * 100:.1f}% of the canvas)")
+    if str(o.get("weather") or "") == "rain" or o.get("wet"):
+        from . import draw_pose as DP
+        from .scene3d import floor_mask
+        fl = floor_mask(p)
+        if fl is not None:
+            foot = {}
+            for el in DP.figures(p):
+                m = fm["figs"].get(el["subject"])
+                if m is None or not m.any():
+                    continue
+                J = {k: np.asarray(v, float) for k, v in el["j3d"].items()}
+                cam = DP.camera_of(p)
+                low = min((J[f"heel-{s_}"] for s_ in "rl"), key=lambda v: v[1])
+                q, _ = cam.project(np.array([[low[0], 0.0, low[2]]]))
+                foot[el["subject"]] = int(np.clip(q[0, 1], 0, p.H - 1))
+            img, sh2 = EL.wet_figure_reflection(img, fm["figs"], fl[0], foot, 1.0, float(max(p.W, p.H)))
+            if sh2 > 0:
+                out.append(f"wet: the figures mirrored in the wet ground ({sh2 * 100:.1f}% of the canvas)")
+    return img, out
+
+
+def _night_halos(p, img: np.ndarray, amount: float) -> Tuple[np.ndarray, List[str]]:
+    """At night: a soft halo round every lamp of the scene (wider in rain)."""
+    try:
+        from .scene3d import scene_rec, DEFAULTS, _rgb
+    except Exception:  # noqa: BLE001
+        return img, []
+    rec = scene_rec(p)
+    if rec is None or str(rec["opts"].get("time") or "day") != "night":
+        return img, []
+    if "lamp" not in p.state.get("regions", {}):
+        return img, []
+    try:
+        m = p.region_mask("lamp")
+    except Exception:  # noqa: BLE001
+        return img, []
+    if not m.any():
+        return img, []
+    from . import envlight as EL
+    wet = str(rec["opts"].get("weather") or "") == "rain"
+    rgb = _rgb(rec["opts"].get("lamp") or DEFAULTS["lamp"])
+    img = EL.lamp_halos(img, m, rgb, min(1.0, 1.4 * amount), wet)
+    return img, [f"halo: a soft halo round the lamps{' in the wet air' if wet else ''}"]
+
+
+# ============================================================================================ the final tone
+
+INDOOR_KITS = ("corridor", "room", "classroom", "bedroom", "stairs", "kitchen", "studio")
+# per time of day: the black floor (L*: the darkest ink and cloth never go below it), the white the lights reach
+# (L* of the brightest 0.5%), the saturation knee and ceiling (HSV) and how far planes recede
+TONE = {"day": {"floor": 9.5, "white": 97.0, "knee": 0.50, "cap": 0.78},
+        "sunset": {"floor": 9.0, "white": 95.0, "knee": 0.50, "cap": 0.78},
+        "night": {"floor": 7.0, "white": 94.0, "knee": 0.46, "cap": 0.74}}
+
+
+def _scene_kit(p) -> Tuple[str, str]:
+    """The scene kit's name and its time of day ('' and the key light's time without a kit)."""
+    try:
+        from .scene3d import scene_rec
+        rec = scene_rec(p) or {}
+    except Exception:  # noqa: BLE001
+        rec = {}
+    t = str((rec.get("opts") or {}).get("time") or (dc.dstate(p).get("key_light") or {}).get("time") or "day")
+    return str(rec.get("kit") or ""), (t if t in TONE else "day")
+
+
+def _ab_of(rgb255) -> np.ndarray:
+    return np.array(_lab(np.array([[np.asarray(rgb255, np.float32) / 255.0]]))[0, 0])
+
+
+def tone(p, img: np.ndarray, fm: Optional[dict], amount: float) -> Tuple[np.ndarray, List[str]]:
+    """The last grade, as an illustrator sets the values of a finished picture by its light:
+
+    - depth: far planes recede (indoors and at night darker and duller, outdoors by day toward the air);
+    - one dark: the darkest tones (ink, black cloth, deep shade) of the figures and the place take one shared dark
+      colour, the place's own colour deepened (warm in a warm room, blue-violet at night), never pure black: the
+      black floor is lifted to a soft toe;
+    - colour: saturation peaks are compressed softly (large areas most; small accents keep their punch);
+    - lights: the brightest tones (lamps, lit windows, rims, highlights) reach near white, so even a night picture
+      has its full value range."""
+    out: List[str] = []
+    kit, t = _scene_kit(p)
+    cfg = TONE[t]
+    H, W = img.shape[:2]
+    S = float(max(H, W))
+    anyfig = np.zeros((H, W), bool)
+    if fm is not None:
+        for m_ in fm["figs"].values():
+            anyfig |= m_
+    lab = _lab(np.clip(img, 0, 1))
+    L = lab[..., 0]
+    # ---- depth falloff of the place
+    indoor = kit in INDOOR_KITS
+    if kit:
+        try:
+            zb = background_depth(p, (H, W))
+        except Exception:  # noqa: BLE001
+            zb = None
+        if zb is not None:
+            bg = ~cv2.dilate(anyfig.astype(np.uint8), dc.disk(max(1.5, 0.003 * S))).astype(bool)
+            zf = float(np.median(fm["z"][anyfig])) if (fm is not None and anyfig.any()) else float(np.median(zb))
+            zf = float(np.clip(zf, 1.0, 30.0))
+            far = np.clip(np.log(np.maximum(zb, 0.1) / (1.4 * zf)) / np.log(5.0), 0, 1)
+            far = cv2.GaussianBlur((far * bg).astype(np.float32), (0, 0), max(1.0, 0.004 * S))
+            k = amount * far
+            if indoor or t == "night":
+                # less light reaches the far end: darker, duller (lamps and bright windows keep their light)
+                keep = _smooth(L, 80.0, 95.0) if t == "night" else 0.0
+                dk = (0.24 if t == "night" else 0.28) * k * (1 - keep)
+                lab[..., 0] = L * (1 - dk)
+                lab[..., 1:] *= (1 - 0.3 * k)[..., None]
+                how = "darker and duller"
+            else:
+                hz = _lab(np.asarray(haze_colour(p, img), np.float32)[None, None] / 255.0)[0, 0]
+                w = 0.12 * k
+                lab = lab * (1 - w[..., None]) + hz[None, None, :] * w[..., None]
+                how = "lighter and hazier"
+            out.append(f"tone: far planes recede {how} ({float((far > 0.3).mean()) * 100:.0f}% of the canvas far)")
+            L = lab[..., 0]
+    # ---- one shared dark: the place's colour deepened
+    mid = (L > 25) & (L < 80) & ~anyfig
+    if mid.sum() < 0.05 * L.size:
+        mid = (L > 20) & (L < 85)
+    env = lab[mid].mean(0) if mid.any() else np.array([50.0, 0.0, 0.0])
+    eab = env[1:].copy()
+    ec = float(np.hypot(*eab))
+    if t == "night":
+        kl = dc.dstate(p).get("key_light") or {}
+        amb = float(kl.get("amb", 266.0))
+        # the night's dark: blue-violet, never a saturated navy
+        drgb = dc.lch_to_rgb(18.0, 9.0, amb)
+        dab = _ab_of(drgb)[1:]
+        dab = 0.6 * dab + 0.4 * (eab / max(ec, 1e-3)) * min(ec, 12.0)
+    else:
+        dab = (eab / max(ec, 1e-3)) * float(np.clip(0.6 * ec, 5.0, 14.0))
+        if t == "sunset":
+            dab = 0.7 * dab + 0.3 * _ab_of(dc.lch_to_rgb(20.0, 10.0, 330.0))[1:]
+    wd = 1.0 - _smooth(L, 4.0, 38.0)
+    kd = 0.4 * amount * wd
+    if anyfig.any():
+        # the figures' shade (not only their darkest tones) leans toward the place's light: one temperature for
+        # figure and room, no cold cut-out on a warm floor
+        kd = kd + 0.18 * amount * anyfig * (1.0 - _smooth(L, 45.0, 75.0)) * (1.0 - wd)
+    lab[..., 1] = lab[..., 1] * (1 - kd) + dab[0] * kd
+    lab[..., 2] = lab[..., 2] * (1 - kd) + dab[1] * kd
+    floor = cfg["floor"] * amount
+    # a washed-out picture (no dark below the floor's band): its darks are set down first, mids kept
+    p1, p50 = (float(v) for v in np.percentile(L, (1.0, 50.0)))
+    deep = 0.0
+    if p1 > 2.2 * cfg["floor"] and p50 > p1 + 10.0:
+        deep = (p1 - 1.6 * cfg["floor"]) * amount
+        L = L - deep * (1.0 - _smooth(L, p1, p50))
+    if t == "night":
+        # the night's middle tones a little lifted: the figures read in the lamp light, the black stays black
+        L = L + 5.0 * amount * np.exp(-((L - 34.0) / 16.0) ** 2)
+    knee = 3.2 * max(floor, 1e-3)
+    u = np.clip(1.0 - L / knee, 0, 1)
+    lab[..., 0] = L + floor * u * u
+    out.append(f"tone: one dark for figures and place, Lab a/b {dab[0]:+.0f}/{dab[1]:+.0f} ({t}), black floor "
+               f"L* {floor:.1f}" + (f", darks set down {deep:.0f} L*" if deep > 0 else ""))
+    L = lab[..., 0]
+    # ---- lights reach near white
+    p90, p995 = (float(v) for v in np.percentile(L, (90.0, 99.5)))
+    white = cfg["white"]
+    if p995 < white - 5.0 and amount > 0:
+        # only a picture with no near-white at all (a night, a dim room): its lights, rims and highlights rise;
+        # a day picture's skin and sky are left as they are
+        lift = (white - p995) * amount
+        w = _smooth(L, min(max(p90, p995 - 22.0), p995 - 2.0), p995)
+        if anyfig.any():
+            # the place's lights (lamps, windows, wet reflections) rise fully; on a figure only a touch (its
+            # skin is often among the brightest tones of a night picture and must not bleach)
+            w = w * (1.0 - 0.8 * cv2.GaussianBlur(anyfig.astype(np.float32), (0, 0), max(1.0, 0.002 * S)))
+        lab[..., 0] = L + lift * w
+        lab[..., 1:] *= (1 - 0.35 * w * min(1.0, lift / 20.0))[..., None]      # the hot core whitens
+        out.append(f"tone: lights lifted to white (top 0.5% L* {p995:.0f} -> {p995 + lift:.0f})")
+    rgb = _rgb(lab)
+    # ---- saturation peaks compressed softly (large areas fully, small accents half)
+    mx = rgb.max(-1)
+    mn = rgb.min(-1)
+    sat = np.where(mx > 1e-4, (mx - mn) / np.maximum(mx, 1e-4), 0.0)
+    k0, cap = cfg["knee"], cfg["cap"]
+    span = cap - k0
+    s2 = np.where(sat > k0, k0 + span * np.tanh((sat - k0) / span), sat)
+    hi = (sat > k0).astype(np.float32)
+    dens = cv2.GaussianBlur(hi, (0, 0), max(2.0, 0.02 * S))
+    wa = amount * (0.5 + 0.5 * _smooth(dens, 0.1, 0.45))
+    s2 = sat + (s2 - sat) * wa
+    r = np.where(sat > 1e-4, s2 / np.maximum(sat, 1e-4), 1.0)
+    rgb = mx[..., None] - (mx[..., None] - rgb) * r[..., None]
+    out.append(f"tone: saturation peaks compressed (99th percentile {np.percentile(sat, 99) * 100:.0f}% -> "
+               f"{np.percentile(s2, 99) * 100:.0f}%)")
+    return np.clip(rgb, 0, 1), out
+
+
 # ============================================================================================ command
 
 def soft_style(p) -> bool:
@@ -699,7 +1080,8 @@ def cmd_polish(ctx, args: List[str]):
     flags = {f"no-{k}": "flag" for k in PARTS + FX_PARTS}
     a = parse(args, Spec(u, [], dict(flags, grade="value", depth="value", soften="value", lines="value",
                                      clean="value", rim="value", dof="value", glow="value", vignette="value",
-                                     grain="value", focus="value", motion="value", **{"motion-amount": "value"}),
+                                     grain="value", tone="value", focus="value", motion="value",
+                                     **{"motion-amount": "value"}),
                          alias={"no-haze": "no-depth", "no-air": "no-depth", "no-colour": "no-lines",
                                 "no-color": "no-lines", "no-specks": "no-strays", "no-soft": "no-soften",
                                 "no-smooth": "no-clean", "no-bloom": "no-glow", "no-focus": "no-dof",
@@ -723,13 +1105,41 @@ def cmd_polish(ctx, args: List[str]):
     if fm is not None:
         la_ = p.layer("line", create=False)
         fm["line_a"] = la_[..., 3] if la_ is not None else None
+        # each figure's shape is what is painted of it: its fills and its lines (the label map can run a few
+        # pixels past the drawn outline; a rim or a paste there would put a halo on the background)
+        fl_ = p.layer("flat", create=False)
+        if fl_ is not None and (fl_[..., 3] > 0.5).any():
+            painted = fl_[..., 3] > 0.5
+            for ln_ in ("shade", "paint"):
+                l2_ = p.layer(ln_, create=False)
+                if l2_ is not None:
+                    painted |= l2_[..., 3] > 0.5
+            if la_ is not None:
+                painted |= la_[..., 3] > 0.1
+            from scipy import ndimage as ndi
+            S_ = float(max(p.W, p.H))
+            for k_ in fm["figs"]:
+                m_ = fm["figs"][k_]
+                # small pockets the label map leaves open inside a figure (between locks of hair) but the fills
+                # cover: part of the figure (no rim light round each)
+                holes = ndi.binary_fill_holes(m_) & ~m_
+                if holes.any():
+                    lab_h, n_h = ndi.label(holes)
+                    sz = np.bincount(lab_h.ravel())
+                    small = np.flatnonzero(sz < (0.03 * S_) ** 2)
+                    m_ = m_ | (np.isin(lab_h, small[small > 0]) & painted)
+                fm["figs"][k_] = m_ & painted
     fig_default = 1.0 if fm is not None else 0.0
-    amt_rim = cli._num(a, "rim", 0.35 * fig_default, 0.0, 1.0, ctx.notes, u)
+    # the rim by the scene's light: strong against a low sun or a lamp at night, light by day
+    t_key = str((dc.dstate(p).get("key_light") or {}).get("time", "day"))
+    amt_rim = cli._num(a, "rim", {"sunset": 0.75, "night": 0.6}.get(t_key, 0.35) * fig_default, 0.0, 1.0,
+                       ctx.notes, u)
     # shallow focus when asked for (--focus <figure> or --dof): a picture is sharp throughout by default
     amt_dof = cli._num(a, "dof", 0.6 * fig_default if a.get("focus") else 0.0, 0.0, 1.0, ctx.notes, u)
     amt_glow = cli._num(a, "glow", 0.5, 0.0, 1.0, ctx.notes, u)
     amt_vig = cli._num(a, "vignette", 0.08 * fig_default, 0.0, 1.0, ctx.notes, u)
     amt_grain = cli._num(a, "grain", 0.0, 0.0, 1.0, ctx.notes, u)
+    amt_tone = cli._num(a, "tone", 1.0 * fig_default, 0.0, 1.0, ctx.notes, u)
     amt_motion = cli._num(a, "motion-amount", 0.45, 0.0, 1.0, ctx.notes, u)
     for k in FX_PARTS:
         on[k] = not a.get(f"no-{k}")
@@ -776,11 +1186,26 @@ def cmd_polish(ctx, args: List[str]):
     elif on["strays"]:
         lines_out.append("strays: no line art, nothing to clean")
     if on["clean"] and amt_clean > 0:
-        img, nr = clean(p, img, protect, amt_clean)
+        prot_c = protect
+        if fm is not None and fm.get("figs"):
+            # figures drawn over the guide are flat cel shapes already: their hard shadow edges, the hair's ring
+            # and the occlusion tones stay crisp (a blur here turned them into soft grey gradients)
+            prot_c = protect.copy()
+            for m_ in fm["figs"].values():
+                prot_c |= m_
+        img, nr = clean(p, img, prot_c, amt_clean)
         lines_out.append(f"clean: streaks and patches smoothed inside {nr} colour areas (amount {amt_clean:g}; "
                          "edges, lines and lettering kept)")
     if on["lines"] and line_a is not None and amt_lines > 0:
-        img, share = coloured_lines(img, line_a if rm is None else np.where(rm, 0.0, line_a), amt_lines)
+        la = line_a if rm is None else np.where(rm, 0.0, line_a)
+        if fm is not None and fm.get("figs"):
+            # the drawn figures' lines are inked in their fills' colours already (draw): left as drawn
+            anyf = np.zeros(la.shape, bool)
+            for m_ in fm["figs"].values():
+                anyf |= m_
+            anyf = cv2.dilate(anyf.astype(np.uint8), dc.disk(max(2.0, 0.006 * max(p.W, p.H)))) > 0
+            la = np.where(anyf, 0.0, la)
+        img, share = coloured_lines(img, la, amt_lines)
         lines_out.append(f"lines: line art coloured from the fills it borders ({share * 100:.1f}% of the canvas), "
                          f"strength {amt_lines:g}")
     elif on["lines"]:
@@ -826,10 +1251,15 @@ def cmd_polish(ctx, args: List[str]):
         img, share = rim_light(p, img, fm, lc, amt_rim, keep=line_a > 0.15 if line_a is not None else None)
         lines_out.append(f"rim: a light rim on the lit side of {len(fm['figs'])} figure(s) ({share * 100:.2f}% of the "
                          f"canvas, amount {amt_rim:g})")
+    if on["rim"] and fm is not None:
+        img, msg = _surroundings(p, img, fm, line_a)
+        lines_out += msg
     if on["glow"] and amt_glow > 0:
         img, names = lamp_glow(p, img, amt_glow)
         if names:
             lines_out.append(f"glow: bloom round {', '.join(names[:6])} (amount {amt_glow:g})")
+        img, msg = _night_halos(p, img, amt_glow)
+        lines_out += msg
     sharp = img.copy()                       # the picture before any blur: the focus face is taken from it
     motion = str(a.get("motion") or "")
     if motion and on["motion"]:
@@ -854,6 +1284,9 @@ def cmd_polish(ctx, args: List[str]):
     if on["vignette"] and amt_vig > 0:
         img = fx.apply_effect("vignette", img, amt_vig)
         lines_out.append(f"vignette: corners darkened a little (amount {amt_vig:g})")
+    if on["tone"] and amt_tone > 0:
+        img, msg = tone(p, img, fm, amt_tone)
+        lines_out += msg
     if on["grain"] and amt_grain > 0:
         img = fx.apply_effect("grain", img, amt_grain, seed=7)
         lines_out.append(f"grain: fine film grain (amount {amt_grain:g})")
@@ -879,6 +1312,14 @@ def cmd_polish(ctx, args: List[str]):
     missing = [ln for ln in lines_out if ln not in rep.lines]
     for k, ln in enumerate(missing):
         rep.lines.insert(1 + k, ln)
+    try:                                    # the clean-up audit of the finished picture
+        from . import draw_audit
+        if draw_audit.applies(p):
+            res = draw_audit.audit(p)
+            rep.lines.insert(1, draw_audit.summary_line(res) + ("   (pixelcanvas check boxes each one)"
+                                                                if draw_audit.total(res) else ""))
+    except Exception:  # noqa: BLE001 - an audit never breaks the polish
+        pass
     rep.lines.append("each part can be left out: " + " ".join(f"--no-{k}" for k in PARTS + FX_PARTS) + ";  undo with  "
                      "pixelcanvas undo")
     return rep

@@ -114,13 +114,14 @@ class MarkRuleError(Exception):
     """Ops that break the mark rules of DESIGN.md section 10.1."""
 
 
-def check_marks(eng, ops, stage_tool: bool) -> None:
+def check_marks(eng, ops, stage_tool: bool, min_level: int = 1) -> None:
     fn = getattr(eng, "check", None)
     if fn is None or not ops:
         return
     try:
-        # a hand tool lays marks down to level 1 (hairlines); level 0 is the retouching brush (pixelcanvas retouch)
-        bad = fn(ops, stage_tool=stage_tool, **({} if stage_tool else {"min_level": 1}))
+        # a hand tool lays marks down to level 1 (hairlines); level 0 is the retouching brush (pixelcanvas retouch).
+        # Over mode retouches a finished picture: its hand tools take level 0 too (``min_level=0``, 0.3 px hairlines)
+        bad = fn(ops, stage_tool=stage_tool, **({} if stage_tool or min_level <= 0 else {"min_level": min_level}))
     except TypeError:
         try:
             bad = fn(ops, stage_tool=stage_tool)
@@ -325,6 +326,67 @@ def pick_colour(img: np.ndarray, pt_px=None, mask: Optional[np.ndarray] = None) 
     x, y = int(np.clip(pt_px[0], 0, W - 1)), int(np.clip(pt_px[1], 0, H - 1))
     sub = img[max(0, y - 2):y + 3, max(0, x - 2):x + 3].reshape(-1, 3)
     return tuple(int(v) for v in np.median(sub, axis=0))  # type: ignore
+
+
+def pick_radius(W: int, H: int) -> float:
+    """The default eyedropper radius in px: a small disc (about 0.4% of the long side, at least 2 px)."""
+    return max(2.0, 0.004 * max(W, H))
+
+
+def robust_pick(img: np.ndarray, pt_px=None, radius: Optional[float] = None, box=None,
+                mask: Optional[np.ndarray] = None) -> Tuple[int, int, int]:
+    """The colour of an area, robust to outliers: the pixels in a disc of ``radius`` px around ``pt_px`` (or in a
+    pixel ``box`` x0,y0,x1,y1, or a ``mask``), reduced to the majority colour: the median, then the median of the
+    pixels within a colour distance of it (twice), so a dark speck, a line-art stroke or a highlight in the sample
+    does not pull the colour."""
+    H, W = img.shape[:2]
+    if mask is not None:
+        px = img[np.asarray(mask, bool)]
+    elif box is not None:
+        x0, y0, x1, y1 = (int(round(v)) for v in box)
+        x0, y0 = min(max(0, x0), W - 1), min(max(0, y0), H - 1)
+        x1, y1 = max(x0 + 1, min(W, x1)), max(y0 + 1, min(H, y1))
+        px = img[y0:y1, x0:x1].reshape(-1, 3)
+    else:
+        r = float(radius) if radius is not None else pick_radius(W, H)
+        cx, cy = float(pt_px[0]), float(pt_px[1])
+        x0, x1 = max(0, int(np.floor(cx - r))), min(W, int(np.ceil(cx + r)) + 1)
+        y0, y1 = max(0, int(np.floor(cy - r))), min(H, int(np.ceil(cy + r)) + 1)
+        if x1 <= x0 or y1 <= y0:
+            x0, y0 = int(np.clip(cx, 0, W - 1)), int(np.clip(cy, 0, H - 1))
+            x1, y1 = x0 + 1, y0 + 1
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        disc = (xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2 <= max(r, 0.75) ** 2
+        if not disc.any():
+            disc[:] = True
+        px = img[y0:y1, x0:x1][disc]
+    px = np.asarray(px, np.uint8).reshape(-1, 3)
+    if len(px) == 0:
+        return (0, 0, 0)
+    if len(px) > 200000:
+        px = px[:: len(px) // 200000 + 1]
+    lab = regions.to_lab(px.reshape(-1, 1, 3)).reshape(-1, 3).astype(np.float32)
+    keep = np.ones(len(px), bool)
+    for _ in range(2):
+        med = np.median(lab[keep], axis=0)
+        d = np.sqrt(((lab - med) ** 2).sum(1))
+        lim = max(6.0, 2.5 * float(np.median(d[keep])))
+        k2 = d <= lim
+        if k2.sum() < max(1, 0.2 * len(px)):
+            break
+        keep = k2
+    return tuple(int(v) for v in np.median(px[keep], axis=0))  # type: ignore
+
+
+def pick_at(img: np.ndarray, spec, notes: Optional[list] = None,
+            example: str = "--color pick@420,310") -> Tuple[int, int, int]:
+    """``pick@`` in 0-1000 units (``x,y`` | ``x,y,r`` | ``x0,y0,x1,y1``) -> the robust median colour of ``img``."""
+    H, W = img.shape[:2]
+    kind, where, r = coords.parse_pick(spec, notes, example)
+    if kind == "box":
+        return robust_pick(img, box=coords.box_to_px(where, W, H))
+    rad = None if r is None else max(0.75, r * max(W, H) / coords.UNITS)
+    return robust_pick(img, coords.point_to_px(where, W, H), radius=rad)
 
 
 def palette(img: np.ndarray, mask: Optional[np.ndarray] = None, k: int = 8) -> List[Tuple[tuple, float]]:

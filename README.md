@@ -4,7 +4,8 @@
 like a painter: it plans the regions, then works stage by stage (sketch, line, flat colour, shade, detail, finish).
 After every command pixelcanvas reports what changed in numbers and writes a picture of the result; the agent opens it,
 judges it, and goes on or undoes. Ask for a redraw with changes (mint-green hair, a poster, a lake behind the
-figure), or describe a picture in words.**
+figure), or describe a picture in words. Give it a generated picture and it refocuses it: full detail where the story is,
+fewer and clearer shapes everywhere else.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
@@ -13,6 +14,38 @@ figure), or describe a picture in words.**
 [繁體中文](README-zh.md) · [ComfyUI nodes](integrations/comfyui_pixelcanvas/) · [CodefyUI nodes and agent skill](integrations/codefyui-pixelcanvas/)
 
 **Try a local edit:** [turn just the mug handle's ink cobalt](examples/stroke-flow/) or [change the glaze while keeping the light](examples/recolor-region/). Both studies use the same source picture, a mug pixelcanvas drew from [its own commands](examples/stroke-flow/make_source.sh). Install **this checkout** in the host's Python environment to use the workflows; the published `0.8.0` does not include these adapters.
+
+## At a glance
+
+**Refocus a generated picture.** A generated illustration is sharp everywhere, so the eye has nowhere to land.
+`refocus` keeps full detail on the face and what the character does, and repaints the rest with fewer, clearer
+shapes, as an illustrator would.
+
+![generated, focus map, after refocus; background up close](docs/images/refocus-neon.jpg)
+
+```bash
+pixelcanvas new pic --ref gen.png --mode over
+pixelcanvas decompose
+pixelcanvas refocus config.json --mask person.png --show     # the focus map: blue = simplify
+pixelcanvas refocus config.json --mask person.png
+```
+
+**Every command answers with numbers and pictures.** The report scores the change, boxes the worst spots, and
+zooms into the worst one beside the reference (`VIEW-SPOT`), so the agent sees the missing stem the whole view hides.
+
+![a report, the whole view and the worst spot up close](docs/images/agent-loop.jpg)
+
+**Edit strokes, not pixels.** `pixelcanvas strokes` traces a picture into numbered paths an agent can select,
+recolour, bend and replay, in the shell, ComfyUI or CodefyUI.
+
+![source, traced paths, handle restyled](examples/stroke-flow/comparison.jpg)
+
+**Draw from a text request.** Scene kits, posed 3D figures as a hidden guide, 2D anime line art over them:
+[the gallery and its steps](#drawing-from-a-text-request).
+
+| | |
+|---|---|
+| ![corridor](docs/images/corridor.png) | ![field](docs/images/field.png) |
 
 pixelcanvas ships as one Python package with one command, `pixelcanvas`, and its Agent Skill,
 [`skills/pixelcanvas/SKILL.md`](skills/pixelcanvas/SKILL.md).
@@ -228,10 +261,12 @@ figure girl --pose wave --at 330,880 --heads 6.5 --yaw 20 --look camera --wear "
 figure boy --pose arms-crossed --at 680,860 --heads 6.5 --yaw -25 --look left --wear "blazer:#2c3460,shirt:white,pants:#2c3460,shoes:#2a2020" --hair "medium,parted,#4a3020" --face "smug,#305080"
 ```
 
-- `scene list`: corridor, room, classroom, bedroom, street, platform, outdoor, field, beach, rooftop, stairs, park, track, studio, sky, with
-  `--time day|sunset|night` and a colour per surface.
+- `scene list`: corridor, room, classroom, bedroom, kitchen, street, platform, outdoor, field, beach, rooftop, stairs, park,
+  track, cliff, studio, sky, underwater, with `--time day|sunset|night`, `--weather rain|snow` and a colour per surface;
+  sit and lean poses find the kit's bench, bed, steps, ledge or railing (`--on ledge`).
+- `camera --frame girl:bust` (full, knee, cowboy, medium, bust, closeup; `girl,boy:knee` for two) fills the picture.
 - `figure <who>`: `--wear` pieces `piece[:colour][:style]`, `--hair` style, bangs, colour and accessories,
-  `--face` expression (18), eye colour and gaze; every other option is a `pose` option: 73 presets
+  `--face` expression (18), eye colour and gaze; `--prop sword|bow|book|cup|bag|box|umbrella|phone[:r|l|both]|none` (`aim`, `read`, `carry`, `sword-ready`, `umbrella` and `run-cover` bring their own); every other option is a `pose` option: 75 presets
   (`pixelcanvas pose list`), `--lean --twist --bend`, `--look`, `--arm-r`, `--leg-l`, `--hand-shape-r`,
   `--hand-r-to`, `--check`.
 - A re-pose updates the guide by itself; `pixelcanvas draw girl --part arm-r` redraws one part;
@@ -256,7 +291,7 @@ commands.
 ```text
 pixelcanvas: a paint program. Coordinates are 0-1000 on each axis (x right, y down).
 after each command: read the report, open VIEW (the canvas) and, to compare, VIEW-REF (the reference)
-setup:   new  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo
+setup:   new [--mode hand|trace|over|free]  style  mode hand  status  next  todo [--all]  stage  undo [n]  redo
 look:    look [region|box] [--show both|canvas|ref|diff|marks|layers] [--grid]   marks   pick   palette   score
 regions: region add <name> --marks 3,4 | --box x0,y0,x1,y1 | --poly "x,y ..." | --wand x,y  [--focus 1-3]; region rest background; region focus <name> 3; region list; region remove <name>
 stages:  sketch  ink  flat  shade  paint [--size N]  airbrush  detail [--level 2|1]  dot  retouch <region>   (each takes a region, default all; no options = the engine's own settings for the style)
@@ -264,10 +299,15 @@ hand:    stroke  fill  shape  gradient  erase  smooth  adjust   (act on the stag
 changes: change add <kind> ...  change list  change drop <n>  change none   (state what the request changes from the reference; kinds: canvas recolor palette graphic cutout background light shadow text shape)
          recolor <region> --to "#hex"   region refine <region> --by lines|hue   canvas --size WxH --place x0,y0,x1,y1 [--color "#hex"]   palette map --to "dark,...,light" [--accent "region=#hex"]   graphic disc|rect|ring|frame <box> --color "#hex"
          cutout <subject> --regions a,b,c   background --from <pixelcanvas project|picture> | --gradient "#a,#b" | --color "#hex"   light [--tint "#hex"] [--rim left|right]   shadow <subject>
+over:    new pic --ref gen.png --mode over (retouch the picture itself; the draw tools below work on it at 0-1000 coordinates, colours pick@x,y; every pixel command reads the whole visible picture and writes the one edit layer paint, the original stays on paper for look --show ref|diff)   paintout <box|region|"x,y x,y x,y ..."> [--from <box>] [--method patch|smooth|texture|telea|ns]   smooth|adjust <region> [--feather px]   clone <src box> --to <x,y|box|"4 corners"> [--flip h] [--keep all|dark|light|detail]   nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten "x0,y0 x1,y1" [--width units]
 free:    no reference: plan  palette make|pick|set  sketch figure|head|ellipse|box|curve  line  band  face  eye  hair  locks  blush  hand  wear  fold  crease  tufts  mark  pattern  scatter  surface  highlight  rim  shadow --from <part> --onto <part>  reflect  wet  haze  atmosphere  glow  cloud  ground  foliage  window  linestyle
+scene:   camera --horizon <y> --eye-height <m>   scene corridor|room|classroom|street|platform|outdoor|field|beach|rooftop|stairs|... [--time day|sunset|night]   figure <who> --pose <preset> --at x,y --wear "blouse,skirt:navy" --hair "twintails,pink" --face "smile,blue"   (scene list, pose list)
 3D:      camera --horizon <y> --eye-height <m>   pose <subject> --preset run --at x,y --yaw <deg> --set "arm-r: raise 90; knee-l: 60" [--on <block>] [--hand-r <block|x,y>]   pose list   block <name> box|stairs|cylinder|plane|railing --at x,y --size w,d,h   prop <name> --kind sword --hand r   form <subject>   dress <subject> blouse,skirt,shoes --color navy   dress list   hair3d <subject> --style long|twintails|... --bangs blunt --color pink   render (the 3D guide)   draw <subject>|all|scene [--part hair|face|arm-r|...]   shade <subject>|all (cel shadows)   face <subject> --expression crying
-finish:  polish (one finishing pass over a drawn picture; --no-<part> leaves a part out)   sharpen (the finishing sharpen, fitted to the reference)   fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   text "<string>" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts
-other:   layer  export <file.png> [--psd] [--ora] [--timelapse film.gif|film.mp4] [--stages dir]   do "<cmd>; <cmd>"   help [command]
+retouch: (a finished picture, e.g. an image model's) grade [--amount]   simplify [region] [--amount] [--focus x,y]   matte <region>   cel <region> [--tiers 2|3]   reink <region> [--weight]   deai --figure <box> --focus <x,y> (all of them); each: --feather px (soft region edge, default 8% of its short side)
+strokes (over mode): decompose [--levels 5]   focus <area|all> --level 0..1 [--feather px] | focus clear   refocus <config.json> [--mask m.png] [--show]   show strokes|level <k>|residual|lines|focus|pins [area]
+repaint: (over mode) flatten <area> [--values N]   unshadow <area>   castshadow <area> [--from x,y]   hairmass <area>   folds <area> --calm   hand2d <box> --shape --facing --angle --side   finger "knuckle .. tip" --width [--remove]
+finish:  polish (one finishing pass over a drawn picture; --no-<part> leaves a part out)   check (the clean-up audit: slivers, holes, strays, open ends, doubled contours, boxed on a VIEW)   sharpen (the finishing sharpen, fitted to the reference)   fx <glow|grain|blur|vignette|paper|sharpen|levels> [region] [--amount 0..1]   text "<string>" --box x0,y0,x1,y1 [--font --color --align --outline px,#hex --vertical --fit]   fonts
+other:   layer  export <file.png> [--psd] [--ora] [--timelapse film.gif|film.mp4] [--stages dir]   do "<cmd>; <cmd>" | do @steps.txt   help [command,command]   install-skill [--opencode | --to DIR] [--force]
 NEXT: pixelcanvas next
 ```
 

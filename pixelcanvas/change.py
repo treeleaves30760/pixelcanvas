@@ -813,7 +813,8 @@ def next_step(project, phase: str) -> Optional[Tuple[str, str]]:
             req = req if len(req) <= 90 else req[:87] + "..."
             return (f'the request ("{req}") may ask for a picture that differs from the reference: state each change '
                     'before tracing, one  pixelcanvas change add <kind> <region> ...  per change (kinds: '
-                    f'{", ".join(KINDS)}), or  pixelcanvas change none  when it asks for a plain redraw',
+                    f'{", ".join(KINDS)}), or  pixelcanvas change none  when it asks for a plain redraw (SKILL: read '
+                    'change.md beside SKILL.md)',
                     'pixelcanvas change add recolor <region> --to "#rrggbb"')
         return None
     if st["stage"] == "plan" or not active(st):
