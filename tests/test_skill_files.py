@@ -67,11 +67,11 @@ def test_new_over_next_is_the_first_step_of_retouch_md(tmp_path, monkeypatch):
     code, out = run("new", "pic", "--ref", "ref.png", "--mode", "over")
     assert code == 0, out
     nxt = [ln for ln in out.splitlines() if ln.startswith("NEXT:")][-1]
-    assert nxt.startswith("NEXT: pixelcanvas look --show canvas") and "retouch.md" in nxt, nxt
+    assert nxt.startswith("NEXT: pixelcanvas tells") and "retouch.md" in nxt, nxt
     text = (si.skill_source() / "retouch.md").read_text(encoding="utf-8")
     first = re.search(r"```bash\n(.*?)```", text, re.S).group(1).splitlines()
     assert first[0].startswith("pixelcanvas new pic --ref gen.png --mode over")
-    assert first[1].startswith("pixelcanvas look --show canvas")
+    assert first[1].startswith("pixelcanvas tells")
 
 
 def test_retouch_md_is_small():

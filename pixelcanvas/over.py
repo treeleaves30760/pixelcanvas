@@ -505,9 +505,10 @@ def next_action(p) -> Tuple[str, str]:
     if not st.get("exported"):
         n = len([1 for e in st["layers"] if e["name"] != "paper" and not e.get("empty", True)])
         if n == 0:
-            return ("over mode: look at the whole picture, then closer boxes (look <box> --show canvas); write each "
-                    "tell down with its 0-1000 box before changing anything, then fix one at a time with the "
-                    "command retouch.md gives for it", "pixelcanvas look --show canvas")
+            return ("over mode: tells measures the picture and names the route; look at the whole picture, then "
+                    "closer boxes (look <box> --show canvas); write each tell down with its 0-1000 box before "
+                    "changing anything, then fix one at a time with the command retouch.md gives for it",
+                    "pixelcanvas tells")
         return ("repair or redraw the next spot, compare with the original (look <box> --show both), then export",
                 "pixelcanvas export final.png")
     return (f"exported to {st['exported']}; more fixes go on top, then export again", "pixelcanvas look --show both")

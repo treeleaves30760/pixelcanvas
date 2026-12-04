@@ -46,6 +46,9 @@ pixelcanvas/
                                pixel command (paintout, clone, nudge, straighten, cel, grade ..., smooth, adjust) reads
                                the visible picture and bakes its result into the one edit layer paint (bake_step),
                                merging the drawing layers above; over_ops holds the pure repair operations
+  deai.py, cli_deai.py         over mode's retouch ops (grade, simplify, matte, reink, deai) and `tells`
+  rebuild.py                   `cel`: a line-art figure rebuilt as flat shapes under its own lines; the plain
+                               ground, edge width and the area measures `tells` reports
   strokes.py, strokes_fit.py, refocus.py   over mode's stroke decomposition (brush strokes, lines, residual) and
                                the focus map; cli_decompose.py: `decompose`, `focus`, `refocus`, `show`
   stroke_flow.py, cli_strokes.py   portable stroke JSON (`pixelcanvas strokes trace|list|pick|split|edit|render`)
