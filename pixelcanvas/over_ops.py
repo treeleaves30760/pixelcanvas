@@ -491,6 +491,101 @@ def paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: 
 
 
 SEAM_SHOWS = 12.0          # a colour step (Lab) at the seam above this reads as a patch
+# paintout with no --method: an area at most this many px across and (with --grow) at most THIN_MARK_AREA px is a
+# thin mark (a highlight in a closed-eye bar, a stray line): the smooth fill. On the chibi sheet's six eye highlights
+# (9-11 px across) the seam step was 2.3-6.0 smooth vs 2.5-11.5 patch / texture (ragged, stepped bar edges); a 20 px
+# tall logo on a shoe kept patch (smooth bled its outline)
+THIN_MARK_PX = 12
+THIN_MARK_AREA = 400
+
+
+def pick_method(mask: np.ndarray, grow: int = 2, donor: bool = False) -> str:
+    """The paintout method for an area when none is named: smooth for a thin mark, else patch."""
+    if donor:
+        return "patch"
+    hole = _dilate(np.asarray(mask, bool), grow)
+    if not hole.any():
+        return "patch"
+    m = np.asarray(mask, bool)
+    H, W = m.shape
+    x0, y0, x1, y1 = _bbox(m, 0, W, H)
+    # the mark's width across (without --grow): twice the largest distance to its edge (a rotated bar is thin too)
+    d = cv2.distanceTransform(np.pad(m[y0:y1, x0:x1], 1).astype(np.uint8), cv2.DIST_L2, 5)
+    across = 2.0 * float(d.max())
+    return "smooth" if across <= THIN_MARK_PX and int(hole.sum()) <= THIN_MARK_AREA else "patch"
+
+
+def edge_seam(before: np.ndarray, after: np.ndarray, mask: np.ndarray, feather: float = 0.0,
+              win: int = 48) -> dict:
+    """The seam an area edit leaves at the area's edge: for each pixel just inside the faded-in band (``feather`` +
+    1..3 px from the edge, where the edit has its full strength) and the nearest pixel outside the area, how much
+    the colour step across the band grew (Lab: |after inside - before outside| - |before inside - before outside|,
+    clipped at 0). An edge the original already has across the band hides the edit; on a smooth surface (sky, a
+    wall) the whole change is the step.
+
+    ``before`` / ``after``: RGB (uint8 0..255 or float 0..1), H x W x 3. Returns {"step": the median over the edge,
+    "worst": the median of the worst window (``win`` px), "box": that window (px x0,y0,x1,y1) or None, "n": edge
+    pixels measured}."""
+    from scipy import ndimage
+    mask = np.asarray(mask, bool)
+    out = {"step": 0.0, "worst": 0.0, "box": None, "n": 0}
+    if not mask.any() or mask.all():
+        return out
+    H, W = mask.shape
+    f = max(0.0, float(feather))
+    bb = _bbox(mask, int(f + 8), W, H)
+    x0, y0, x1, y1 = bb
+    m = mask[y0:y1, x0:x1]
+    if m.all():
+        return out
+    d, (iy, ix) = ndimage.distance_transform_edt(m, return_indices=True)
+    dmax = float(d.max())
+    lo, hi = min(f + 1.0, max(1.0, dmax - 2.0)), min(f + 3.0, dmax)
+    ring = m & (d >= lo) & (d <= hi + 1e-3)
+    if ring.sum() < 4:
+        return out
+
+    def lab(x):
+        x = np.asarray(x)[y0:y1, x0:x1].astype(np.float32)
+        if x.max() > 1.5:
+            x = x / 255.0
+        return cv2.cvtColor(np.ascontiguousarray(np.clip(x, 0, 1)), cv2.COLOR_RGB2LAB)
+    lb, la = lab(before), lab(after)
+    ys, xs = np.nonzero(ring)
+    oy, ox = iy[ys, xs], ix[ys, xs]
+    # the outside pixel a little further out (2 px past the edge): the surface the area sits in, not its rim
+    vy, vx = oy - ys, ox - xs
+    nv = np.maximum(np.hypot(vy, vx), 1e-6)
+    oy = np.clip(np.round(oy + 2 * vy / nv), 0, m.shape[0] - 1).astype(int)
+    ox = np.clip(np.round(ox + 2 * vx / nv), 0, m.shape[1] - 1).astype(int)
+    keep = ~m[oy, ox]
+    if keep.sum() < 4:
+        return out
+    ys, xs, oy, ox = ys[keep], xs[keep], oy[keep], ox[keep]
+    grown = np.linalg.norm(la[ys, xs] - lb[oy, ox], axis=-1) - np.linalg.norm(lb[ys, xs] - lb[oy, ox], axis=-1)
+    step = np.clip(grown, 0, None)
+    out["step"], out["n"] = float(np.median(step)), int(step.size)
+    win = max(8, int(win))
+    ty, tx = ys // win, xs // win
+    key = ty * (m.shape[1] // win + 1) + tx
+    best, best_key = -1.0, None
+    for k in np.unique(key):
+        sel = key == k
+        if sel.sum() < max(6, win // 4):
+            continue
+        v = float(np.median(step[sel]))
+        if v > best:
+            best, best_key = v, k
+    if best_key is not None:
+        sel = key == best_key
+        sx, sy = xs[sel] + x0, ys[sel] + y0
+        pad = int(f + 4)
+        out["worst"] = best
+        out["box"] = (max(0, int(sx.min()) - pad), max(0, int(sy.min()) - pad), min(W, int(sx.max()) + 1 + pad),
+                      min(H, int(sy.max()) + 1 + pad))
+    else:
+        out["worst"] = out["step"]
+    return out
 
 
 def _paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: float = 3.0,

@@ -33,9 +33,10 @@ PINS = f"{DIR}/pins.npz"
 REFOCUS = f"{DIR}/refocus.json"      # the refocus config in use (absent = plain focus rendering)
 PERSON = f"{DIR}/person.png"         # the person mask refocus reads (kept through undo: an input, like config.json)
 SOURCE = f"{DIR}/source.png"         # the picture as decomposed (the flat shapes and the exact core read it)
+EDITS = f"{DIR}/focus_edits.json"    # the focus <area> --level edits in order: a refocus run applies them again
 # the files a step snapshots (undo restores them); the person mask is not one of them: the last mask given with
 # --mask / --figure (a render or a --show) stays the figure for every later refocus, through undo and redo
-FILES: Tuple[str, ...] = DECOMP + (FOCUS, PINS, REFOCUS, SOURCE)
+FILES: Tuple[str, ...] = DECOMP + (FOCUS, PINS, REFOCUS, SOURCE, EDITS)
 
 USAGE = {
     "decompose": "pixelcanvas decompose --levels 5",
@@ -82,7 +83,8 @@ NOTES = {
                 "--show: the focus map over the picture (low detail tinted in the colour the report names, picked "
                 "against the picture's own colours; lines at the level borders) with the config's boxes; the picture "
                 "is unchanged. show focus: the same map in grey (white = full detail). focus <box> --level ... after "
-                "refocus edits the same map; focus clear ends it"],
+                "refocus edits the same map, and a later refocus run applies those edits again on its new map (the report "
+                "lists them: kept 2 earlier focus edits ...); focus clear ends it and drops them"],
 }
 
 HELP_LINE = ("strokes (over mode): decompose [--levels 5]   focus <area|all> --level 0..1 [--feather px] | focus clear   "
@@ -202,6 +204,52 @@ def pin_after_bake(p, out: np.ndarray, w: np.ndarray) -> None:
 def load_refocus(p) -> Optional[dict]:
     f = p.root / REFOCUS
     return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+
+
+def _load_edits(p) -> list:
+    f = p.root / EDITS
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+
+
+def _save_edits(p, edits: list) -> None:
+    f = p.root / EDITS
+    if edits:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(edits, indent=1), encoding="utf-8")
+    elif f.exists():
+        f.unlink()
+
+
+def _edit_weight(ctx, p, spec: str, feather, usage: str):
+    """The weight [H,W] of a focus edit on ``spec`` (all, a box, a polygon or a region name), its description and
+    the feather used (None for the whole picture)."""
+    if spec.strip().lower() in ("all", "canvas", "*", "everything", "whole"):
+        return np.ones((p.H, p.W), np.float32), "the whole picture", None
+    region = over._area(ctx, spec, usage)
+    if feather is None:
+        feather = over.auto_feather(region.mask)
+    w = over.soft_mask(region.mask, feather) if feather > 0.5 else region.mask.astype(np.float32)
+    return w, f"{region.label} (feather {feather:.0f} px)", float(feather)
+
+
+def apply_edits(ctx, p, f: np.ndarray, edits: list, usage: str):
+    """``f`` with the stored focus edits applied again in order; the report line (None with no edits)."""
+    done, skipped = [], []
+    for e in edits:
+        try:
+            w, _, _ = _edit_weight(ctx, p, str(e["area"]), e.get("feather"), usage)
+        except UsageError:
+            skipped.append(str(e["area"]))
+            continue
+        f = f * (1.0 - w) + float(e["level"]) * w
+        done.append(f"{e['area']} -> {float(e['level']):g}")
+    if not done and not skipped:
+        return f, None
+    line = (f"kept {len(done)} earlier focus edit{'s' if len(done) != 1 else ''} (" + "; ".join(done) + ")"
+            if done else "no earlier focus edit kept")
+    if skipped:
+        line += f"; skipped (area unknown now): {', '.join(skipped)}"
+    return f, line + "; focus clear drops them"
 
 
 def load_source(p, d) -> np.ndarray:
@@ -324,6 +372,7 @@ def cmd_decompose(ctx, args: List[str]):
         Image.fromarray(img).save(p.root / SOURCE)
         _save_focus(p, None)
         _save_pins(p, None, None)
+        _save_edits(p, [])
         if (p.root / REFOCUS).exists():
             (p.root / REFOCUS).unlink()
     per = stats["n_strokes_per_level"]
@@ -355,22 +404,19 @@ def cmd_focus(ctx, args: List[str]):
     p = _need(ctx, usage)
     spec = str(a["area"]).strip()
     low = spec.lower()
+    edits = _load_edits(p)
     if low in ("clear", "reset", "none"):
         level, w, what = 1.0, None, "cleared (1 everywhere)"
+        edits = []
     else:
         if a.get("level") is None:
             raise UsageError("say the detail level: --level 0..1 (1 = as it is, 0 = only the coarsest strokes)",
                              usage)
         level = coords.parse_float(a["level"], "level", 0, 1, ctx.notes, usage)
-        if low in ("all", "canvas", "*", "everything", "whole"):
-            w, what = np.ones((p.H, p.W), np.float32), "the whole picture"
-        else:
-            region = over._area(ctx, spec, usage)
-            feather = over._num(a, "feather", None, 0, 200, ctx, usage)
-            if feather is None:
-                feather = over.auto_feather(region.mask)
-            w = over.soft_mask(region.mask, feather) if feather > 0.5 else region.mask.astype(np.float32)
-            what = f"{region.label} (feather {feather:.0f} px)"
+        w, what, used = _edit_weight(ctx, p, spec, over._num(a, "feather", None, 0, 200, ctx, usage), usage)
+        if used is None:            # the whole picture: earlier edits are overwritten
+            edits = []
+        edits = [e for e in edits if e["area"] != spec] + [{"area": spec, "level": level, "feather": used}]
     info = {}
 
     def mutate(d, focus, pins):
@@ -381,7 +427,8 @@ def cmd_focus(ctx, args: List[str]):
             info["pinned"] = int(((w > 0.5) & (pins[1] > 0.5)).sum())
         return d, f, pins
     label = "focus " + (what if w is None else f"{what} -> {level:g}")
-    rep = rerender(ctx, label, None, mutate, cfg=None if w is None else KEEP)
+    rep = rerender(ctx, label, None, mutate, cfg=None if w is None else KEEP,
+                   also_write=lambda: _save_edits(p, edits))
     rep.lines.insert(1, f"focus {what}" + ("" if w is None else f" set to {level:g}") + f"; "
                      f"{100 * info['below']:.0f}% of the picture below 0.5 (mean focus {info['mean']:.2f})")
     if info.get("pinned"):
@@ -624,11 +671,12 @@ def cmd_refocus(ctx, args: List[str]):
     f = refocus.focus_map(person, cfg, v, src if v["box_cut"] else None, log=log).astype(np.float32)
     tinfo: dict = {}
     f = refocus.text_protect(src, f, v, tinfo)
+    f, kept_line = apply_edits(ctx, p, f, _load_edits(p), usage)
     n_boxes = {k: len(cfg.get(k, []) or []) for k in refocus.BOX_KEYS}
     head = (f"refocus {a['config']}: {n_boxes['faces']} face, {n_boxes['hot']} hot, {n_boxes['props']} prop, "
             f"{n_boxes['quiet']} quiet boxes; {how}; body {v['body']:g}, bg_near {v['bg_near']:g}, "
             f"bg_far {v['bg_far']:g}, hot {v['hot']:g}, prop {v['prop']:g}, tone {v['tone']:g}")
-    info = _focus_lines(f) + _cut_lines(log) + _text_lines(tinfo)
+    info = _focus_lines(f) + _cut_lines(log) + _text_lines(tinfo) + ([kept_line] if kept_line else [])
     if a.get("show"):
         rep = C.Report()
         if store is not None:           # the figure given here is the one the NEXT render reuses

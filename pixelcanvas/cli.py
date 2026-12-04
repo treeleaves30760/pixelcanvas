@@ -129,6 +129,10 @@ class _SpecProbe(Exception):
 _PROBE = [False]
 
 
+# a joined "x*" positional -> its tokens as the shell gave them (several areas in one call: over.area_specs)
+STAR_PARTS: Dict[str, List[str]] = {}
+
+
 def parse(tokens: List[str], spec: Spec) -> Dict[str, object]:
     import difflib
     if _PROBE[0]:
@@ -187,6 +191,10 @@ def parse(tokens: List[str], spec: Spec) -> Dict[str, object]:
             out[k] = v
         if len(posvals) > n_fixed:
             out[plain[-1]] = " ".join(posvals[n_fixed:])
+            if len(posvals) - n_fixed >= 2:     # the tokens as the shell gave them: over.area_specs splits areas
+                if len(STAR_PARTS) > 64:
+                    STAR_PARTS.clear()
+                STAR_PARTS[out[plain[-1]]] = list(posvals[n_fixed:])
     else:
         if len(posvals) > len(plain):
             # coordinates split by the shell ("200, 100, 600, 500"): join into the last positional
@@ -220,6 +228,10 @@ def resolve_region(p: Project, spec: Optional[str], notes: list, usage: str = "p
     if spec is None or str(spec).strip().lower() in ("", "all", "canvas", "whole", "everything", "*"):
         return Region("all", np.ones((H, W), bool), (0, 0, W, H), "all", True)
     s = str(spec).strip()
+    from . import over as _over
+    specs = _over.area_specs(s)
+    if len(specs) > 1:          # several areas in one call: each its own shape, one Region "N areas"
+        return _over.union_region([resolve_region(p, t, notes, usage) for t in specs])
     m = regions.MARK_RE.match(s)
     if m:
         labels = _marks_labels(p)
@@ -232,6 +244,17 @@ def resolve_region(p: Project, spec: Optional[str], notes: list, usage: str = "p
         box = coords.parse_box(s, notes, usage)
         bp = coords.box_to_px(box, W, H)
         return Region(coords.fmt_box(box), regions.box_mask(H, W, bp), bp, f"box {coords.fmt_box(box)}", False)
+    nums = coords._numbers(s)
+    if len(nums) >= 6 and len(nums) % 2 == 0 and not re.search(r"[a-zA-Z]{2,}", s):
+        # a polygon "x,y x,y x,y ...": its filled area
+        pts = coords.parse_points(s, notes, 3, usage)
+        px = np.round(np.asarray(coords.points_to_px(pts, W, H), np.float32)).astype(np.int32)
+        import cv2
+        pm = np.zeros((H, W), np.uint8)
+        cv2.fillPoly(pm, [px], 1)
+        if not pm.any():
+            raise UsageError("the polygon has no area", usage)
+        return Region("poly", pm > 0, coords.mask_bbox_px(pm > 0), f"polygon of {len(pts)} points", False)
     names = p.region_names()
     hit = regions.match_name(s, names)
     if hit is None and p.state.get("draw"):
@@ -254,10 +277,23 @@ def resolve_region(p: Project, spec: Optional[str], notes: list, usage: str = "p
         known = ", ".join(names) if names else "none yet"
         hint = f" (did you mean {sug}?)" if sug else ""
         ex = usage.replace("hair", sug or (names[0] if names else "all"))
-        raise UsageError(f"unknown region {s!r}{hint}; regions: {known}; also: all, a box x0,y0,x1,y1, m<mark>", ex)
+        raise UsageError(f"unknown region {s!r}{hint}; regions: {known}; also: all, a box x0,y0,x1,y1, a polygon "
+                         f"\"x,y x,y x,y ...\", m<mark>", ex)
     mask = p.region_mask(hit)
     box = coords.mask_bbox_px(mask) or (0, 0, W, H)
     return Region(hit, mask, box, hit, True)
+
+
+def _area_arg(ctx: Ctx, a: dict, usage: str, key: str = "region") -> Region:
+    """The area of an area command: in over mode (no --layer) the shared over-mode parser (several areas in one call,
+    box / polygon / region name each), else ``resolve_region``."""
+    p = ctx.project
+    spec = a.get(key)
+    if p.state.get("mode") == "over" and not a.get("layer") and spec is not None and \
+            str(spec).strip().lower() not in ("", "all", "canvas", "whole", "everything", "*"):
+        from . import over
+        return over._area(ctx, str(spec), usage)
+    return resolve_region(p, spec, ctx.notes, usage)
 
 
 def _marks_labels(p: Project) -> np.ndarray:
@@ -563,6 +599,10 @@ def paint_step(ctx: Ctx, *, label: str, layer: str, build: Callable[[], list], c
                 rep.worse = f"{km} {s_b[km]} -> {s_a[km]}"
         for ln in extra_lines:
             rep.add(ln)
+    elif over_mode:         # over mode has no scores: the step's own lines still belong in the report
+        for ln in extra_lines:
+            rep.add(ln)
+    if s_a:
         if not sketch_view:
             rep.lines.extend(_spots_lines(spots, emphasis=key_metric))
     if stage_ticked:
@@ -705,10 +745,14 @@ HELP_NOTES = {
     "fx": ["names: glow grain blur vignette paper sharpen levels; fx <name> [region] --amount 0..1"],
     "smooth": ["over mode: edge-preserving smoothing of the picture inside the region (grain, speckle and "
                "photographic noise melt; line art and object edges stay); --amount 0..1; --feather px fades it in at "
-               "the region edge (default 8% of the region's short side, 3-24 px)",
+               "the region edge (default 8% of the region's short side, 3-24 px, widened while the seam shows); the "
+               "report gives the edge seam",
                "reference modes: blends the painted layers inside the region (--layer names one)"],
-    "adjust": ["--brightness --contrast --saturation -1..1, --hue degrees; over mode: on the visible picture, "
-               "--feather px fades it in at the region edge (default 8% of the region's short side, 3-24 px; 0 = hard edge); other modes: on --layer"],
+    "adjust": ["adjust <box|\"x,y x,y x,y ...\"|region> --brightness --contrast --saturation -1..1, --hue degrees; "
+               "over mode: on the visible picture, contrast around the area's median value; --feather px fades it in "
+               "at the area edge (default 8% of the area's short side, 3-24 px, widened up to 4x (at most 60 px) "
+               "while the seam shows; 0 = hard edge); the report gives the edge seam (median, worst box; above 12 a "
+               "WARNING); other modes: on --layer"],
     "gradient": ["--from x,y --to x,y --colors \"#a,#b\" | pick; --feather px softens the region edge (over mode "
                  "default 3)"],
     "fill": ["bucket fill at a point: --bounds line|ref|canvas, --tol, --gap; --feather px softens the fill's edge"],
@@ -1555,6 +1599,8 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
             p.save_state()
     rep.add(f"look {region.label}  show {show}" + (f" since step {since}" if since is not None else "")
             + f"  area {_area_note(p, area)}  stage {p.state['stage']}")
+    rep.add(_view_box_line(p, region, area, zoom, view.MAP_SIDE if panels else
+                           (view.MAX_SIDE if zoom else view.VIEW_SIDE)))
     if show == "step":
         rep.add(step_line)
     if over_mode and show not in ("layers", "marks"):
@@ -1568,6 +1614,21 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
         rep.lines.extend(_spots_lines(spots, emphasis=emph))
     rep.next = _finish_next(ctx, cmp)
     return rep
+
+
+def _view_box_line(p: Project, region: Region, area, zoom: Optional[float], max_side: int) -> str:
+    """The 0-1000 box a look VIEW shows (the asked area plus its margin) and its scale, so coordinates read off a
+    zoomed view map back to the picture."""
+    x0, y0, x1, y1 = area
+    s = view._layout(1, max(1, x1 - x0), max(1, y1 - y0), max_side)[2]
+    if zoom:
+        s = min(s, float(zoom))
+    shown = _area_note(p, area)
+    asked = (shown if region.name == "all" else region.name if str(region.label).startswith("box ")
+             else _area_note(p, region.box_px))
+    why = "" if asked == shown else f" (asked {asked}; the margin around it shows its edges)"
+    return (f"the view shows {shown}{why}, {s:.2f} screen px per picture px; the rulers are picture 0-1000 "
+            "coordinates: read positions off them")
 
 
 def _zoom_area(p: Project, area, zoom: float, notes: list):
@@ -3272,7 +3333,7 @@ def _blend_params(st: dict) -> Optional[dict]:
 def cmd_smooth(ctx: Ctx, args: List[str]) -> Report:
     a = parse(args, Spec(USAGE["smooth"], ["region*"], {"amount": "value", "layer": "value", "feather": "value"}))
     p = ctx.project
-    region = resolve_region(p, a.get("region"), ctx.notes, USAGE["smooth"])
+    region = _area_arg(ctx, a, USAGE["smooth"])
     if p.state.get("mode") == "over" and not a.get("layer"):
         from . import over
         return over.smooth(ctx, a, region)
@@ -3338,7 +3399,7 @@ def cmd_adjust(ctx: Ctx, args: List[str]) -> Report:
                                                        "feather": "value"},
                          alias={"lightness": "brightness", "sat": "saturation"}))
     p = ctx.project
-    region = resolve_region(p, a.get("region"), ctx.notes, USAGE["adjust"])
+    region = _area_arg(ctx, a, USAGE["adjust"])
     layer = _layer_arg(p, a, "adjust")
     vals = {k: _num(a, k, 0.0, -1, 1, ctx.notes) for k in ("brightness", "contrast", "saturation")}
     vals["hue"] = _num(a, "hue", 0.0, -180, 180, ctx.notes)
@@ -3662,6 +3723,30 @@ def _install_deai() -> None:
 
 
 _install_deai()
+
+
+def _install_calm() -> None:
+    """Over mode's calm (cli_calm): thin grime and speckle without blur or flat blocks."""
+    try:
+        from . import cli_calm as _cm
+        _cm.install(COMMANDS)
+    except Exception as _e:  # noqa: BLE001
+        sys.stderr.write(f"pixelcanvas: the calm command failed to load ({type(_e).__name__}: {_e})\n")
+
+
+_install_calm()
+
+
+def _install_lights() -> None:
+    """Over mode's lights (cli_lights): fewer small bright marks, spread evenly, dimmer glow."""
+    try:
+        from . import cli_lights as _cl
+        _cl.install(COMMANDS)
+    except Exception as _e:  # noqa: BLE001
+        sys.stderr.write(f"pixelcanvas: the lights command failed to load ({type(_e).__name__}: {_e})\n")
+
+
+_install_lights()
 
 
 def _install_strokes() -> None:

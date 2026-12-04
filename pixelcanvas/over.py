@@ -13,7 +13,8 @@
 
 A tool that edits the picture's pixels goes through ``bake_step(ctx, label, region, compute)``: ``compute`` gets the
 visible picture (float RGB 0..1) and returns the new one; the change is faded in over ``--feather`` px at the edge of
-the region (no seam where the region edge is not an object edge).
+the region, and the colour step it leaves across that edge is reported (``seam_lines``: a WARNING naming the worst
+box above ``over_ops.SEAM_SHOWS``; the default fade widens until the seam no longer shows).
 
 Repair commands (pure operations in ``over_ops``):
   paintout <box|region|"x,y x,y x,y ...">  [--method patch|smooth|texture|telea|ns] [--from x0,y0,x1,y1] [--feather px]
@@ -255,25 +256,52 @@ def change_spots(ctx: Ctx, rep: Report, before_u8: np.ndarray, after_u8: np.ndar
 
 def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: List[str] = (),
               feather: Optional[float] = DEFAULT_FEATHER, area_px=None, snapshot: Tuple[str, ...] = (),
-              on_write: Optional[Callable[[np.ndarray, np.ndarray], None]] = None, pin: bool = True):
+              on_write: Optional[Callable[[np.ndarray, np.ndarray], None]] = None, pin: bool = True,
+              seam_mask: Optional[np.ndarray] = None, seam_feather: float = 0.0, widen: bool = True):
     """One undoable over-mode step: ``compute(picture float 0..1) -> new picture`` (only inside ``region``; the edge
     of a region that is not the whole picture is feathered over ``feather`` px). The result goes to the edit layer as
     every pixel that differs from the original; the drawing layers above it are merged into it.
 
     ``snapshot``: more project files the step changes (undo restores them); ``on_write(out, changed)`` runs inside the
     step before the layer is written. With a stroke decomposition (``cli_decompose``) and ``pin`` the changed pixels
-    are pinned, so a later re-render keeps them."""
+    are pinned, so a later re-render keeps them.
+
+    Every area edit reports its edge seam (``seam_lines``: the colour step the edit adds across the area's edge
+    where the original has no edge there) with a WARNING naming the worst box above ``over_ops.SEAM_SHOWS``; with
+    the default feather (None) and ``widen`` the fade widens (2x, 4x the auto feather, at most 40% of the area's short side and
+    60 px) until the seam no longer shows. ``seam_mask`` / ``seam_feather``: the area of an op that fades itself in
+    (``_repair_step``), measured the same way. ``rep.seam`` holds the measure (px box) for the caller's NEXT."""
     from .cli import paint_step
     p = ctx.project
     pic = picture(p)
     out = np.clip(np.asarray(compute(pic), np.float32), 0, 1)
     mask = None if region is None or region.name == "all" else region.mask
     w = None
+    seam = None
+    win = int(max(SPOT_WIN_MIN, round(SPOT_WIN_SHARE * min(p.H, p.W))))
     if mask is not None:
-        if feather is None:
-            feather = auto_feather(mask)
-        w = soft_mask(mask, feather) if feather > 0.5 else mask.astype(np.float32)
-        out = pic + (out - pic) * w[..., None]
+        widen = widen and feather is None
+        f0 = auto_feather(mask) if feather is None else float(feather)
+        tries = [f0]
+        if widen:
+            bb = coords.mask_bbox_px(mask) or (0, 0, p.W, p.H)
+            cap = min(60.0, 0.4 * min(bb[2] - bb[0], bb[3] - bb[1]))
+            tries += [min(cap, k * f0) for k in (2, 4) if min(cap, k * f0) > tries[-1] + 1]
+        best = None
+        for f in tries:
+            wf = soft_mask(mask, f) if f > 0.5 else mask.astype(np.float32)
+            cand = pic + (out - pic) * wf[..., None]
+            s_ = over_ops.edge_seam(pic, cand, mask, f, win)
+            s_["feather"], s_["feather0"] = f, f0
+            if best is None or s_["worst"] < best[0]["worst"] - 0.5:
+                best = (s_, wf, cand)
+            if s_["worst"] <= over_ops.SEAM_SHOWS:
+                break
+        seam, w, out = best
+        feather = seam["feather"]
+    elif seam_mask is not None and np.asarray(seam_mask, bool).any():
+        seam = over_ops.edge_seam(pic, out, seam_mask, seam_feather, win)
+        seam["feather"] = seam["feather0"] = float(seam_feather)
     pin_fn = None
     if pin:
         from . import cli_decompose
@@ -284,6 +312,8 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
     paper = p.layer("paper")[..., :3]
     clear = merged_layers(p)
     changed = np.abs(out - pic).max(-1) > 0.5 / 255
+    if not changed.any():
+        seam = None
     box = coords.mask_bbox_px(changed) or (region.box_px if region is not None else (0, 0, p.W, p.H))
     box = area_px or coords.pad_box_px(box, p.W, p.H, 0.02, min_side=8)
     if region is not None:
@@ -307,18 +337,99 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
         new[d, 3] = 1.0
         return new
     lines = list(extra)
+    if seam is not None:
+        lines.extend(seam_lines(p, seam))
     if clear:
         lines.append(f"merged the drawing on {', '.join(clear)} into the edit layer {EDIT_LAYER} "
                      "(one picture, the original stays on paper)")
-    return paint_step(ctx, label=label, layer=EDIT_LAYER, build=lambda: [], clip=None, area_px=box, region=reg,
-                      pixel_fn=pixel_fn, key_metric=None, extra_lines=lines,
-                      extra_files=tuple(f"layers/{n}.png" for n in clear) + tuple(snapshot))
+    rep = paint_step(ctx, label=label, layer=EDIT_LAYER, build=lambda: [], clip=None, area_px=box, region=reg,
+                     pixel_fn=pixel_fn, key_metric=None, extra_lines=lines,
+                     extra_files=tuple(f"layers/{n}.png" for n in clear) + tuple(snapshot))
+    rep.seam = seam
+    return rep
+
+
+def seam_shows(seam: Optional[dict]) -> bool:
+    return bool(seam) and float(seam.get("worst") or 0) > over_ops.SEAM_SHOWS and seam.get("box") is not None
+
+
+def seam_lines(p, seam: dict) -> List[str]:
+    """The report lines of an area edit's edge seam (``over_ops.edge_seam``), in 0-1000 boxes."""
+    if not seam or not seam.get("n"):
+        return []
+    f, f0 = float(seam.get("feather") or 0), float(seam.get("feather0") or 0)
+    where = (f" at {coords.fmt_box(coords.px_box_to_units(seam['box'], p.W, p.H))}" if seam.get("box") else "")
+    fade = f"faded in over {f:.0f} px" + (f" (widened from {f0:.0f} px to hide the seam)" if f > f0 + 0.5 else "")
+    out = [f"edge seam (colour step the edit adds across the area's edge, Lab): median {seam['step']:.0f}, worst "
+           f"{seam['worst']:.0f}{where}; {fade}; above {over_ops.SEAM_SHOWS:.0f} it shows"]
+    if seam_shows(seam):
+        b = coords.fmt_box(coords.px_box_to_units(seam["box"], p.W, p.H))
+        out.append(f"WARNING: the edit shows as a seam at {b} (step {seam['worst']:.0f} > "
+                   f"{over_ops.SEAM_SHOWS:.0f}): undo, then give an area whose edge runs along object edges (a "
+                   "polygon or region following the skyline, a wall, a figure) or a wider --feather")
+    return out
+
+
+def seam_next(p, rep: Report, default: str) -> str:
+    """NEXT after an area edit: the worst seam's box when the seam shows, else ``default``."""
+    seam = getattr(rep, "seam", None)
+    if not seam_shows(seam):
+        return default
+    b = coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(seam["box"], p.W, p.H, 0.5, 48), p.W, p.H))
+    return f"pixelcanvas look {b} --show both   (the seam the WARNING names: undo if it reads as an edge)"
 
 
 # ---------------------------------------------------------------------------------------------- arguments
 
+def area_specs(spec, tokens: Optional[List[str]] = None) -> List[str]:
+    """The areas named in one positional argument: several when the shell gave several tokens that are each an area
+    (a box x0,y0,x1,y1, a quoted polygon "x,y x,y x,y ...", a region name), and boxes written one after another in one
+    string ("100,100,200,200 300,300,400,400": 4 numbers per chunk = boxes, never a polygon); otherwise one area (the
+    shell's split of "100, 200, 300, 400" or of unquoted points is joined back). ``tokens``: the raw tokens (default:
+    those ``cli.parse`` recorded for this joined string)."""
+    from . import cli as _cli
+    s = str(spec).strip()
+    if tokens is None:
+        tokens = _cli.STAR_PARTS.get(s)
+    specs = _area_specs(list(tokens), s) if tokens and len(tokens) >= 2 else [s]
+    out: List[str] = []
+    for t in specs:
+        chunks = t.split()
+        if len(chunks) >= 2 and not re.search(r"[a-zA-Z]{2,}", t) and \
+                all(len(coords._numbers(c)) == 4 and coords.looks_like_box(c) for c in chunks):
+            out.extend(chunks)
+        else:
+            out.append(t)
+    return out
+
+
+def areas(ctx: Ctx, spec, usage: str, tokens: Optional[List[str]] = None) -> List[Region]:
+    """Every area in ``spec`` (``area_specs``), each its own Region (a box, a polygon, a region name, a mark)."""
+    return [_area_one(ctx, t, usage) for t in area_specs(spec, tokens)]
+
+
+def union_region(regs: List[Region]) -> Region:
+    """Several areas as one Region labelled "N areas" (the mask: the union of the separate shapes); ``.parts`` holds
+    them for an op that applies them one after another."""
+    if len(regs) == 1:
+        return regs[0]
+    m = np.zeros_like(regs[0].mask, dtype=bool)
+    for r in regs:
+        m |= r.mask
+    reg = Region("areas", m, coords.mask_bbox_px(m), f"{len(regs)} areas", False)
+    reg.parts = list(regs)
+    return reg
+
+
 def _area(ctx: Ctx, spec: str, usage: str) -> Region:
-    """A box, a polygon ("x,y x,y x,y ..."), a region name or a mark -> Region."""
+    """A box, a polygon ("x,y x,y x,y ..."), a region name or a mark -> Region; several of them in one argument
+    (``area_specs``) -> one Region labelled "N areas" whose mask is the union of the separate shapes
+    (``union_region``; ``.parts`` lists them). The shared area parser of every over-mode command."""
+    return union_region(areas(ctx, spec, usage))
+
+
+def _area_one(ctx: Ctx, spec: str, usage: str) -> Region:
+    """One box, polygon ("x,y x,y x,y ..."), region name or mark -> Region."""
     from .cli import resolve_region
     p = ctx.project
     s = str(spec).strip()
@@ -363,9 +474,11 @@ def _require_canvas(ctx: Ctx, usage: str):
     return p
 
 
-def _repair_step(ctx: Ctx, label: str, layer: str, region: Region, make, extra: List[str] = ()) -> Report:
+def _repair_step(ctx: Ctx, label: str, layer: str, region: Region, make, extra: List[str] = (),
+                 seam_feather: Optional[float] = None) -> Report:
     """One undoable step: ``make(canvas_u8) -> (rgb, alpha)``. On the edit layer (the default) it is computed on the
-    whole visible picture and baked (``bake_step``); on another layer named with --layer, on the canvas under it."""
+    whole visible picture and baked (``bake_step``); on another layer named with --layer, on the canvas under it.
+    ``seam_feather`` (px, the op's own fade): the edge seam of ``region`` is measured and reported (``seam_lines``)."""
     from .cli import paint_step
     p = ctx.project
     if layer == EDIT_LAYER:
@@ -373,7 +486,9 @@ def _repair_step(ctx: Ctx, label: str, layer: str, region: Region, make, extra: 
             rgb, alpha = make(np.clip(pic * 255.0 + 0.5, 0, 255).astype(np.uint8))
             a = np.clip(alpha, 0, 1)[..., None]
             return pic * (1 - a) + (np.asarray(rgb, np.float32) / 255.0) * a
-        return bake_step(ctx, label, None, compute, list(extra))
+        return bake_step(ctx, label, None, compute, list(extra),
+                         seam_mask=None if seam_feather is None else region.mask,
+                         seam_feather=float(seam_feather or 0))
     base = under(p, layer)
     rgb, alpha = make(base)
     box = coords.mask_bbox_px(alpha > 1e-3) or region.box_px
@@ -433,8 +548,8 @@ def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
               alias={"donor": "from", "source": "from", "src": "from"}, min_pos=1)
     a = parse(args, sp)
     p = _require_canvas(ctx, USAGE["paintout"])
-    specs = _area_specs(_positional(args, sp), a["area"])
-    areas = [_area(ctx, s_, USAGE["paintout"]) for s_ in specs]
+    areas_ = areas(ctx, a["area"], USAGE["paintout"], _positional(args, sp))
+    chosen = a.get("method") is None
     method = str(a.get("method") or "patch").lower()
     method = {"inpaint": "telea", "membrane": "smooth", "grain": "texture", "synth": "texture"}.get(method, method)
     if method not in over_ops.METHODS:
@@ -449,31 +564,39 @@ def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
     grow = int(_num(a, "grow", 2, 0, 30, ctx, USAGE["paintout"]))
     layer = p.layer_entry(a["layer"])["name"] if a.get("layer") else REPAIR_LAYER
     infos: List[dict] = []
+    # with no --method each area gets the method its shape calls for: a thin mark (a highlight inside a closed-eye
+    # bar, a stray line) the smooth fill, else the patch copy
+    methods = [over_ops.pick_method(r.mask, grow, donor is not None) if chosen else method for r in areas_]
+    if len(set(methods)) == 1:
+        method = methods[0]
 
     def make(base):
         cur = np.asarray(base, np.float32)
         changed = np.zeros(base.shape[:2], bool)
         infos.clear()
-        for reg in areas:      # each area its own repair, each seeing the ones before it
-            rgb, al, inf = over_ops.paintout(np.clip(cur + 0.5, 0, 255).astype(np.uint8), reg.mask, method,
+        for reg, meth in zip(areas_, methods):      # each area its own repair, each seeing the ones before it
+            rgb, al, inf = over_ops.paintout(np.clip(cur + 0.5, 0, 255).astype(np.uint8), reg.mask, meth,
                                              feather, donor, grow)
             infos.append(inf)
             cur = cur * (1 - al[..., None]) + np.asarray(rgb, np.float32) * al[..., None]
             changed |= al > 1e-4
         return cur, changed.astype(np.float32)
-    if len(areas) == 1:
-        region = areas[0]
+    if len(areas_) == 1:
+        region = areas_[0]
         label = f"paintout {region.label} ({method})"
     else:
         m = np.zeros((p.H, p.W), bool)
-        for r in areas:
+        for r in areas_:
             m |= r.mask
-        region = Region("areas", m, coords.mask_bbox_px(m), f"{len(areas)} areas", False)
-        label = f"paintout {len(areas)} areas ({method})"
+        region = Region("areas", m, coords.mask_bbox_px(m), f"{len(areas_)} areas", False)
+        label = f"paintout {len(areas_)} areas ({method if len(set(methods)) == 1 else 'by area'})"
     rep = _repair_step(ctx, label, layer, region, make)
     lines = []
-    for k, (reg, info) in enumerate(zip(areas, infos), 1):
-        tag = f"area {k} ({reg.label}): " if len(areas) > 1 else ""
+    for k, (reg, info) in enumerate(zip(areas_, infos), 1):
+        tag = f"area {k} ({reg.label}): " if len(areas_) > 1 else ""
+        if chosen and methods[k - 1] == "smooth":
+            lines.append(f"{tag}method smooth: a thin mark (at most {over_ops.THIN_MARK_PX} px across): the smooth "
+                         "fill closes it without ragged edges; --method patch copies a window instead")
         if info.get("from_why"):
             lines.append(f"{tag}--from not used: {info['from_why']}; searched around the hole instead")
         if info.get("donor"):
@@ -641,6 +764,49 @@ def cmd_straighten(ctx: Ctx, args: List[str]) -> Report:
     return rep
 
 
+# The ground clean a restore applies inside its area after a cel step cleaned the plain ground:
+# fn(picture float RGB 0..1 H x W x 3, area bool H x W) -> picture. None: restore brings the original's ground back
+# as it was. The cel ground clean is swapped in here (one line, e.g. ``GROUND_CLEAN = rebuild.clean_ground``).
+def _clean_ground(rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """``rebuild.clean_ground`` inside ``mask``: what ``cel --ground`` writes there (the plain ground and its fringe
+    exactly one colour, soft ground effects kept); the picture unchanged with no such function."""
+    from . import rebuild
+    fn = getattr(rebuild, "clean_ground", None)
+    if fn is None:
+        return rgb
+    cleaned, _changed, _info = fn(rgb, mask)
+    return cleaned
+
+
+GROUND_CLEAN: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = _clean_ground
+
+
+def ground_cleaned(p) -> Optional[int]:
+    """The last applied step that ran cel (``cel --ground`` or a cel that cleans the plain ground), else None."""
+    applied = set(applied_steps(p))
+    for e in reversed(p.journal_lines(100000)):
+        st = e.get("step")
+        cmd = str(e.get("cmd") or "")
+        if st in applied and re.match(r"^(pixelcanvas\s+)?cel(\s|$)", cmd):
+            return int(st)
+    return None
+
+
+def _ground_clean_hook(p, restored: np.ndarray, mask: np.ndarray, info: Optional[dict] = None) -> np.ndarray:
+    """``restore`` after a ground clean: the restored area's plain ground is cleaned again (``GROUND_CLEAN``), so the
+    original's off-white ground does not come back as a greyer patch. A no-op with no ground clean in the history or
+    no ``GROUND_CLEAN`` function."""
+    if GROUND_CLEAN is None:
+        return restored
+    step = ground_cleaned(p)
+    if step is None:
+        return restored
+    out = np.asarray(GROUND_CLEAN(np.asarray(restored, np.float32), np.asarray(mask, bool)), np.float32)
+    if info is not None:
+        info["ground_step"] = step
+    return out
+
+
 def cmd_restore(ctx: Ctx, args: List[str]) -> Report:
     """``restore <area> [--feather px] [--amount 0..1] [--step N]``: the original's pixels (or the picture as it was
     after step N) come back inside the area, faded in over --feather px at its edge; one undoable step."""
@@ -665,18 +831,22 @@ def cmd_restore(ctx: Ctx, args: List[str]) -> Report:
 
     def compute(pic):
         out = pic + (src - pic) * float(amount)
+        out = _ground_clean_hook(p, out, region.mask, stats)
         m = region.mask
         d = np.abs(src - pic).max(-1)[m] * 255.0
         stats["differ"] = float((d > 6).mean()) if d.size else 0.0
         stats["mean"] = float(d[d > 6].mean()) if (d > 6).any() else 0.0
         return out
     lbl = f"restore {region.label} to {what}" + (f" amount {amount:g}" if amount < 1 else "")
-    rep = bake_step(ctx, lbl, region, compute, feather=feather)
-    f_px = feather if feather is not None else auto_feather(region.mask)
+    rep = bake_step(ctx, lbl, region, compute, feather=feather, widen=False)
+    f_px = float((getattr(rep, "seam", None) or {}).get("feather", feather if feather is not None
+                                                          else auto_feather(region.mask)))
     rep.lines.insert(1, f"{what} back in {region.label}: {100 * stats.get('differ', 0):.0f}% of the area differed "
                         f"(mean {stats.get('mean', 0):.0f}/255 there) and {100 * amount:.0f}% of that difference "
-                        f"was returned; seam faded over {f_px:.0f} px")
-    rep.next = ("pixelcanvas look " + coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(
+                        f"was returned; seam faded over {f_px:.0f} px"
+                        + (f"; the plain ground kept clean as step {stats['ground_step']} (cel) left it"
+                           if stats.get("ground_step") else ""))
+    rep.next = seam_next(p, rep, "pixelcanvas look " + coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(
         region.box_px, p.W, p.H, 0.3, 48), p.W, p.H)) + " --show both   (the original is back inside; the seam "
                 "should not show)")
     return rep
@@ -709,8 +879,8 @@ def smooth(ctx: Ctx, a: dict, region: Region) -> Report:
         return out
     rep = bake_step(ctx, f"smooth {region.label} amount {amount:g}", None if region.name == "all" else region,
                     compute, feather=feather)
-    rep.next = (f"pixelcanvas look {coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.2, 48), p.W, p.H))}"
-                " --show both   (grain gone, edges kept? --amount up to 1 for more)")
+    rep.next = seam_next(p, rep, f"pixelcanvas look {coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.2, 48), p.W, p.H))}"
+                         " --show both   (grain gone, edges kept? --amount up to 1 for more)")
     return rep
 
 
@@ -721,14 +891,21 @@ def adjust(ctx: Ctx, a: dict, region: Region, vals: dict) -> Report:
     p = ctx.project
     feather = _num(a, "feather", DEFAULT_FEATHER, 0, 60, ctx, "pixelcanvas adjust 100,600,600,1000 --brightness -0.1")
 
+    piv = {}
+
     def compute(pic):
         lay = np.concatenate([pic, np.ones(pic.shape[:2] + (1,), np.float32)], -1)
-        return manual.adjust_layer(lay, region.mask, **vals)[..., :3]
+        # contrast pivots on the area's own median value: a dark sky in the area stays dark (around 0.5 it would
+        # turn grey and the area would show as a light patch)
+        piv["v"] = float(np.median(pic[region.mask].mean(-1))) if region.mask.any() else 0.5
+        return manual.adjust_layer(lay, region.mask, pivot=piv["v"], **vals)[..., :3]
     desc = " ".join(f"{k} {v:+g}" for k, v in vals.items() if v)
     rep = bake_step(ctx, f"adjust {region.label} {desc}", None if region.name == "all" else region, compute,
                     feather=feather)
-    rep.next = (f"pixelcanvas look {coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.2, 48), p.W, p.H))}"
-                " --show both   (a seam at the region edge? undo and raise --feather)")
+    if vals.get("contrast"):
+        rep.lines.insert(1, f"contrast around the area's median value {piv.get('v', 0.5):.2f} (0 black, 1 white)")
+    rep.next = seam_next(p, rep, f"pixelcanvas look {coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.2, 48), p.W, p.H))}"
+                         " --show both   (compare with the original; undo if it reads worse)")
     return rep
 
 
@@ -744,7 +921,8 @@ HELP_NOTES = {
                  "one undoable step"],
     "restore": ["restore <box|\"x,y x,y x,y ...\" (filled)|region>: the original's pixels come back inside the area "
                 "(over mode; one undoable step)",
-                "--feather px: the seam fades in over px inside the area (default 8% of its short side, 3-24 px); "
+                "--feather px: the seam fades in over px inside the area (default 8% of its short side, 3-24 px; "
+                "the report gives the edge seam and a WARNING with its box above 12); "
                 "--amount 0..1 returns part of the way (default 1); --step N: the picture as it was after step N "
                 "(0 = the original)"],
 }

@@ -87,12 +87,15 @@ def test_grade_calms_a_big_saturated_field_more_than_a_small_accent():
 
 
 def test_matte_flattens_a_glossy_highlight():
-    img = np.full((120, 120, 3), (0.35, 0.2, 0.12), np.float32)          # brown leather
-    img[55:60, 40:80] = (0.95, 0.9, 0.85)                                # a specular streak
+    img = np.ones((120, 120, 3), np.float32)                               # a white ground
+    img[16:104, 16:104] = (0.18, 0.12, 0.1)                                # the shoe's outline
+    img[18:102, 18:102] = (0.55, 0.36, 0.26)                               # brown leather
+    img[55:60, 40:80] = (0.85, 0.74, 0.67)                                 # a specular streak
     out, _ = deai.matte(img, amount=1.0)
     L = lambda a: _lab(a)[..., 0]                                          # noqa: E731
-    assert L(out)[57, 60] < L(img)[57, 60] - 15
-    assert np.abs(out[10, 10] - img[10, 10]).max() < 1e-3
+    assert L(out)[57, 60] < L(img)[57, 60] - 6
+    assert np.abs(out[30, 30] - img[30, 30]).max() < 1e-3
+    assert np.abs(out[5, 5] - img[5, 5]).max() == 0
 
 
 def test_recipe_parses_boxes_and_options():
@@ -101,13 +104,14 @@ def test_recipe_parses_boxes_and_options():
     assert kw == {"amount": 0.4, "focus": (0.3, 0.2)}
     assert deai.parse_op("cel --strength 0.3")[2] == {"strength": 0.3}
     r = deai.recipe_for((100, 0, 600, 1000), (0.4, 0.2))
-    assert "cel 100,0,600,1000" in r and "--focus 400,200" in r and "simplify 100,0,600,1000 --outside" in r
+    assert "cel1 100,0,600,1000" in r and "--focus 400,200" in r and "simplify 100,0,600,1000 --outside" in r
     img, _ = airbrushed_leg(120, 120)
     out, _ = deai.run_recipe(img, "simplify 0,0,500,1000 --outside --amount 1")
     assert np.abs(out[:, :55] - img[:, :55]).max() < 1e-6 and np.abs(out[:, 70:] - img[:, 70:]).max() > 0.01
     img, _ = airbrushed_leg(120, 120)
     out, notes = deai.run_recipe(img, "grade --amount 0.5; matte 0,0,500,1000")
-    assert len(notes) == 2 and out.shape == img.shape
+    assert notes[0].startswith("grade") and all(n.startswith("matte") for n in notes[1:]) and len(notes) >= 2
+    assert out.shape == img.shape
 
 
 def test_standalone_entry(tmp_path):

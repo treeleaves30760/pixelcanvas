@@ -123,3 +123,45 @@ def test_big_title_lettering_is_found():
     ink = (img.mean(-1) > 200)
     ink[200:] = False
     assert tm[ink].mean() > 0.8
+
+
+def _sign(word_img_w=700, h=300):
+    img = (textured(h, word_img_w, seed=7) * 255 + 0.5).astype(np.uint8)
+    img[60:260, 20:word_img_w - 20] = 30
+    return img
+
+
+def test_a_whole_title_is_kept_end_letters_included():
+    """The letters at a title's ends are kept with the rest: two letters the detector sees as one shape, and a
+    display letter whose swash runs on under the row."""
+    img = _sign()
+    cv2.putText(img, "LANTERN", (60, 200), cv2.FONT_HERSHEY_TRIPLEX, 3.2, (240, 200, 140), 12, cv2.LINE_AA)
+    cv2.line(img, (40, 230), (640, 222), (240, 200, 140), 9, cv2.LINE_AA)        # a swash under the word
+    cv2.line(img, (60, 110), (40, 232), (240, 200, 140), 12, cv2.LINE_AA)         # the first letter joins it
+    tm = lowdetail.text_mask(img.astype(np.float32) / 255)
+    ink = (img.astype(int)[..., 0] > 200) & (img.astype(int)[..., 2] < 180)
+    cols = np.nonzero(ink[100:205].any(0))[0]
+    assert tm[150, cols.min() + 4] and tm[150, cols.max() - 4], (cols.min(), cols.max())
+    assert tm[100:205][ink[100:205]].mean() > 0.9
+
+
+def test_a_tilted_row_is_lettering():
+    img = np.full((400, 700, 3), 40, np.uint8)
+    canvas = np.full((400, 700, 3), 40, np.uint8)
+    cv2.putText(canvas, "HANGAR A", (90, 230), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (220, 220, 230), 6, cv2.LINE_AA)
+    M = cv2.getRotationMatrix2D((350, 200), -14, 1.0)
+    img = cv2.warpAffine(canvas, M, (700, 400), borderValue=(40, 40, 40))
+    info: dict = {}
+    tm = lowdetail.text_mask(img.astype(np.float32) / 255, info=info)
+    ink = img.mean(-1) > 150
+    assert info["rows"] >= 1 and tm[ink].mean() > 0.9
+
+
+def test_hair_strands_side_by_side_are_not_lettering():
+    img = np.full((300, 400, 3), 225, np.uint8)
+    for i in range(9):                       # tall thin dark strands in a row
+        x = 40 + 36 * i
+        cv2.line(img, (x, 60), (x + 6, 220), (40, 30, 30), 5, cv2.LINE_AA)
+    info: dict = {}
+    lowdetail.text_mask(img.astype(np.float32) / 255, info=info)
+    assert info["rows"] == 0
