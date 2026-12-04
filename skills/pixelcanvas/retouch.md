@@ -1,0 +1,65 @@
+# Retouch: make a finished or generated picture look less generated
+
+You are here when a finished or generated picture should look less generated (less AI): over mode,
+`pixelcanvas new pic --ref gen.png --mode over`. The picture keeps its own size up to a 2048 px long side (`export`
+says when it reduced a bigger one). Follow the loop in SKILL.md after every command.
+
+## 1. Look first, write the tells down
+
+```bash
+pixelcanvas new pic --ref gen.png --mode over
+pixelcanvas look --show canvas                 # the whole picture with 0-1000 rulers
+pixelcanvas look 300,120,800,420 --show canvas # closer: face, hands, signs, edges
+```
+Before changing anything, write each tell as one line with its box: `fake text on the notice 100,140,170,340`.
+Read boxes off the whole-picture view; a zoomed view has finer ticks.
+
+## 2. The tell -> the command
+
+| What you see | Command | What matters |
+|---|---|---|
+| Detail everywhere, figure in a scene | read `refocus.md` (`decompose`, then `refocus`) | |
+| Same gloss on skin, hair and cloth | `matte <box>` | `--amount 1`; dims only the sharpest specular streaks |
+| Airbrushed gradient on skin or cloth | `cel <box round one area> --tiers 2` | areas over 6% of the picture, textured or dark ones are skipped (`0 areas`); `--force` there posterizes: undo |
+| Soft, even outlines | `reink <figure box> --contrast 45` | the default 20 also inks blush marks and highlight shapes |
+| Wispy, spaghetti strand hair | `hairmass <box inside the hair mass>` | strands merge into locks; flyaways outside the box stay |
+| Zigzag folds | `folds <box on the cloth> --calm --keep 4` | raise `--keep` when the cloth goes flat |
+| Grime, speckle, noisy gravel | `simplify <box> --amount 0.45` (`--keep <figure box>`) | `flatten "<polygon round the surface>" --values 3` for a wall or floor |
+| Fake lettering | `paintout <box inside the sign, short of its edge> --method smooth` | a box touching the sign's frame smears the frame in; real words: `text` |
+| Malformed hand | `hand2d <hand box + a little forearm> --shape grip --facing back --angle 90 --side r` | the NEXT asks: thumb side right? try `--side`, `--facing` |
+| Missing or extra finger | `finger "knuckle x,y ... tip x,y" --width 12` (`--remove` for an extra one) | colours come from the hand around it |
+| Stray speck, broken strand | `paintout "<tight polygon>" --grow 1 --feather 2` | a box over a thin mark beside a big shape smears the shape |
+| A part out of place, a crooked edge | `nudge <box> --by 0,-10`, `straighten "745,0 745,600" --width 6`, `clone <src box> --to <dst box>` | |
+| Wrong cast shadow | `unshadow "<polygon a little past the shadow's edge>"` | round the surface only: a bench inside the polygon smeared; `--amount 0.6` softens |
+| Over-saturated colour | `grade <box of the saturated field> --amount 0.8` | a sky box: chroma 34.2 -> 31.4; the top two thirds of the station at 0.6: 25.7 -> 25.5 |
+
+Areas take a box `x0,y0,x1,y1`, a polygon `"x,y x,y x,y ..."` or a region name. `pixelcanvas help <command>` lists
+every option.
+
+## 3. What kind of picture it is
+
+- **A figure in a scene** (a girl in a street, a classroom, a dragon over a valley): `refocus.md` gives the
+  hierarchy; then the figure's own tells from the table: `reink <figure box> --contrast 45`, `hairmass`, `matte`.
+  The face stays as it is.
+- **A place with no figure** (a station, a landscape): fake signage -> `paintout ... --method smooth`, gravel and
+  foliage noise -> `simplify <box> --amount 0.45`, a loud sky -> `grade <sky box>`. Refocus only with the landmark as
+  the figure, `--figure "<polygon round it>"`, `bg_near` 0.7 and `bg_far` 0.55 (0.65 / 0.5 turned a fence into a
+  blank slab). Dappled shade belongs to the place: `unshadow` over it turned a shaded platform flat and pale.
+- **A sticker or cut-out on a plain ground**: no `refocus` (there is no background to calm; it roughened the figure
+  with grain and specks) and no `deai` (its grade turned orange hair muddy). `reink <figure box> --contrast 45` gave
+  crisp lines; `cel` skipped the big hair gradient and `--force` gave a noisy edge.
+- **A poster with lettering**: keep every letter out of every op. Refocus with the focal objects (moon, cabin, boat)
+  as the figure mask at `bg_near` 0.72, `bg_far` 0.62 calmed the sky; it smooths the print grain where it lowers
+  detail, so `fx grain --amount 0.3` puts some back. `fx vignette` darkens a paper border.
+- **A painterly picture** (palette-knife paint, screen-print grain): the brushwork is the hand-made quality.
+  Leave `simplify`, `flatten` and `cel` off it. Refocus at `bg_near` 0.75, `bg_far` 0.62, `--tone 5` kept the castle,
+  waterfall and river readable; 0.68 / 0.5 dissolved them into mist.
+
+## 4. How to work
+
+- One region, one command at a time. After each: `pixelcanvas look <box> --show both` at that spot.
+- `pixelcanvas undo` anything that does not visibly help. The untouched picture is a valid answer for any area.
+- Keep faces and the character's signature colours (hair, eyes, costume) out of whole-picture ops (`grade`, `deai`,
+  `simplify` without `--keep`, `fx`): box the op round the area it is for.
+- `look <box> --show diff` shows what a command changed.
+- Finish: `pixelcanvas export final.png`, then `pixelcanvas stage done`.

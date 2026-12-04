@@ -5,7 +5,7 @@ description: >-
   work stage by stage like a painter (sketch, line, colour, shade, detail, finish) and look at the canvas after
   every command. Use whenever the user asks to draw, paint, illustrate, sketch, copy or redraw a picture, with or
   without a reference image: an anime character, a landscape, a poster, a portrait, "redraw reference.jpg". Also
-  to make a generated (AI) picture look less AI by giving it a focal hierarchy, and to trace a picture into
+  to retouch a finished or generated (AI) picture so it looks less generated, and to trace a picture into
   editable stroke paths, change selected strokes or replay a saved drawing JSON.
 ---
 
@@ -42,7 +42,7 @@ the first command of that job; `pixelcanvas new` names it too (`SKILL: read trac
 |---|---|---|
 | Redraw or copy a reference (`reference.jpg`) | `pixelcanvas new pic --ref reference.jpg --mode trace` | `trace.md` |
 | Redraw it, but with changes (another colour, a poster, a new setting) | the same | `trace.md` + `change.md` |
-| A finished or generated picture needs a focal hierarchy (less AI look) | `pixelcanvas new pic --ref gen.png --mode over` | `refocus.md` |
+| A finished or generated picture should look less generated (less AI) | `pixelcanvas new pic --ref gen.png --mode over` | `retouch.md` (a figure in a scene: also `refocus.md`) |
 | Only when the user asks you to draw every mark yourself (experimental) | `pixelcanvas new pic --ref reference.jpg --mode hand` | `hand.md` |
 | No picture, the pixelcanvas plugin's subagents available | you direct `pixelcanvas-director`, `pixelcanvas-blocker`, `pixelcanvas-painter`, `pixelcanvas-critic`; they build it coarse to fine | `new-picture.md` |
 | No picture, no subagents | `pixelcanvas new pic --mode free --request "..."` | `free.md` |

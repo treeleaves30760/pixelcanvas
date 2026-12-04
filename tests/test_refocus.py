@@ -170,3 +170,77 @@ def test_tone_match_gaussian_and_edge_aware():
     assert np.abs(g - e).max() > 0.01
     hi = np.full((60, 80), 1.0, np.float32)
     assert np.abs(refocus.tone_match(out, orig, hi, 12) - out).max() == 0   # focus >= 0.95: untouched
+
+
+def _write_cfg(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"faces": [[250, 250, 420, 500]],
+                                                      "params": {"bg_near": 0.55, "bg_far": 0.4}}))
+
+
+def test_show_stores_the_mask_and_its_next_runs(run, pic, tmp_path):  # noqa: F811
+    run("decompose")
+    _write_cfg(tmp_path)
+    person = proj().root / "strokes" / "person.png"
+    step = proj().state["step"]
+    out = run("refocus", "config.json", "--figure", "150,100,550,600", "--show")
+    assert proj().state["step"] == step and person.exists()                      # a preview: no step, mask kept
+    nxt = [ln for ln in out.splitlines() if ln.startswith("NEXT:")][0]
+    assert "pixelcanvas refocus config.json" in nxt and "--mask" not in nxt
+    out = run("refocus", "config.json")                                           # what NEXT said
+    assert "the stored person mask" in out
+
+
+def test_undo_of_a_refocus_keeps_the_mask(run, pic, tmp_path):  # noqa: F811
+    run("decompose")
+    _write_cfg(tmp_path)
+    person = proj().root / "strokes" / "person.png"
+    run("refocus", "config.json", "--figure", "150,100,550,600")
+    before = np.asarray(Image.open(person))
+    run("undo")
+    assert not (proj().root / "strokes" / "refocus.json").exists()               # the render is undone
+    assert np.array_equal(np.asarray(Image.open(person)), before)                 # the figure stays
+    out = run("refocus", "config.json")
+    assert "the stored person mask" in out
+    run("undo")
+    run("redo")
+    assert np.array_equal(np.asarray(Image.open(person)), before)
+
+
+def test_figure_polygon_is_the_soft_edged_mask(run, pic, tmp_path):  # noqa: F811
+    from pixelcanvas import cli_decompose
+    run("decompose")
+    _write_cfg(tmp_path)
+    H, W = pic.shape[:2]
+    poly = "200,150 600,150 600,900 200,900"
+    out = run("refocus", "config.json", "--figure", poly, "--show")
+    assert "figure polygon of 4 points" in out
+    m = np.asarray(Image.open(proj().root / "strokes" / "person.png"), np.float32) / 255
+    assert m.shape == (H, W)
+    assert m[H // 2, W * 4 // 10] > 0.99 and m[H // 2, W * 9 // 10] < 0.01 and m[H // 2, W // 20] < 0.01
+    edge = m[H // 2, int(0.15 * W):int(0.25 * W)]
+    assert ((edge > 0.05) & (edge < 0.95)).any()                                  # a soft edge, not a cut
+    mm = cli_decompose.figure_polygon_mask(poly, 1000, 1000, None, "x")
+    assert abs(float((mm > 0.5).mean()) - 0.4 * 0.75) < 0.01
+    code, text = __import__("pixelcanvas.cli", fromlist=["run"]).run(
+        ["refocus", "config.json", "--figure", "200,150 600,150 600"])
+    assert code != 0 and "EXAMPLE" in text
+
+
+def test_focus_view_tint_contrasts_with_the_picture():
+    H = W = 64
+    blue = np.zeros((H, W, 3), np.float32)
+    blue[...] = (0.2, 0.25, 0.9)
+    name, _ = refocus.tint_against(blue)
+    assert name != "blue"
+    orange = np.zeros((H, W, 3), np.float32)
+    orange[...] = (0.95, 0.55, 0.1)
+    assert refocus.tint_against(orange)[0] != "orange"
+    grey = np.full((H, W, 3), 0.5, np.float32)
+    assert refocus.tint_against(grey)[0] == "blue"
+    f = np.ones((H, W), np.float32)
+    f[:, : W // 2] = 0.5
+    out, name = refocus.focus_overlay(blue, f)
+    col = out[H // 2]
+    assert (col.max(-1) >= 0.999).any() and (col.max(-1) <= 0.001).any()        # the border line: white + black
+    assert np.abs(out[H // 2, W - 5] - blue[0, 0]).max() < 1e-5                   # focus 1 untouched
+    assert np.abs(out[H // 2, 3] - blue[0, 0]).max() > 0.1                        # low focus tinted

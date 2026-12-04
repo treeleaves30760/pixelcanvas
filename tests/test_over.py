@@ -190,3 +190,43 @@ def test_a_batch_in_over_mode_reports_no_score_against_the_original(run, tmp_pat
                                         "paintout \"440,520 560,520 560,610 440,610\"\n", encoding="utf-8")
     out = run("do", "@steps.txt")
     assert "worst spots" not in out and "nudge" in out and "paintout" in out
+
+
+def _wide(W, H):
+    yy, xx = np.mgrid[0:H, 0:W]
+    a = np.zeros((H, W, 3), np.uint8)
+    a[..., 0] = (xx * 255 // W).astype(np.uint8)
+    a[..., 1] = (yy * 255 // H).astype(np.uint8)
+    a[..., 2] = 120
+    return a
+
+
+def test_over_keeps_the_picture_size_up_to_2048(run, tmp_path):
+    from pixelcanvas.project import MAX_SIDE, OVER_MAX_SIDE
+    assert OVER_MAX_SIDE >= 2048
+    save(_wide(1672, 94), tmp_path / "gen.png")
+    out = run("new", "pic", "--ref", "gen.png", "--mode", "over")
+    assert "canvas 1672x94" in out and "reduced" not in out
+    out = run("export", "final.png")
+    assert Image.open("final.png").size == (1672, 94) and "smaller than the original" not in out
+    # other modes keep their limit
+    p = Project.create(tmp_path / "trace", tmp_path / "gen.png")
+    assert max(p.W, p.H) == MAX_SIDE
+
+
+def test_over_export_says_when_the_picture_was_reduced(run, tmp_path):
+    save(_wide(2100, 60), tmp_path / "gen.png")
+    out = run("new", "pic", "--ref", "gen.png", "--mode", "over")
+    assert "reduced to 2048x59" in out
+    out = run("export", "final.png")
+    assert Image.open("final.png").size == (2048, 59)
+    assert "smaller than the original: the reference was 2100x60" in out and "2048" in out
+
+
+def test_stage_done_in_over_mode_names_no_todo_list(run, tmp_path):
+    img, _ = stripes()
+    save(img, tmp_path / "gen.png")
+    run("new", "pic", "--ref", "gen.png", "--mode", "over")
+    run("export", "final.png")
+    out = run("stage", "done")
+    assert "finished" in out and "todo" not in out.lower()

@@ -10,7 +10,7 @@ from pixelcanvas import skill_install as si
 
 from .shell_helpers import install_fake_engine, run, write_ref
 
-MODE_FILES = ["trace.md", "change.md", "refocus.md", "hand.md", "free.md", "new-picture.md", "portable-strokes.md"]
+MODE_FILES = ["trace.md", "change.md", "retouch.md", "refocus.md", "hand.md", "free.md", "new-picture.md", "portable-strokes.md"]
 
 
 def _table_files():
@@ -48,7 +48,7 @@ def test_installed_skill_holds_every_mode_file(tmp_path):
     (["--ref", "ref.png", "--mode", "trace"], "trace.md"),
     (["--ref", "ref.png"], "trace.md"),
     (["--ref", "ref.png", "--mode", "hand"], "hand.md"),
-    (["--ref", "ref.png", "--mode", "over"], "refocus.md"),
+    (["--ref", "ref.png", "--mode", "over"], "retouch.md"),
     (["--mode", "free", "--size", "200x200"], "free.md"),
 ])
 def test_new_names_the_skill_file_to_read(tmp_path, monkeypatch, args, want):
@@ -58,6 +58,24 @@ def test_new_names_the_skill_file_to_read(tmp_path, monkeypatch, args, want):
     code, out = run("new", "pic", *args)
     assert code == 0, out
     assert f"SKILL: read {want} (beside SKILL.md)" in out, out
+
+
+def test_new_over_next_is_the_first_step_of_retouch_md(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    install_fake_engine(monkeypatch)
+    write_ref(tmp_path / "ref.png")
+    code, out = run("new", "pic", "--ref", "ref.png", "--mode", "over")
+    assert code == 0, out
+    nxt = [ln for ln in out.splitlines() if ln.startswith("NEXT:")][-1]
+    assert nxt.startswith("NEXT: pixelcanvas look --show canvas") and "retouch.md" in nxt, nxt
+    text = (si.skill_source() / "retouch.md").read_text(encoding="utf-8")
+    first = re.search(r"```bash\n(.*?)```", text, re.S).group(1).splitlines()
+    assert first[0].startswith("pixelcanvas new pic --ref gen.png --mode over")
+    assert first[1].startswith("pixelcanvas look --show canvas")
+
+
+def test_retouch_md_is_small():
+    assert (si.skill_source() / "retouch.md").stat().st_size < 7000
 
 
 def test_change_prompt_names_change_md():
