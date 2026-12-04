@@ -26,7 +26,7 @@ off the grid of the view:
  "hot":   [[675, 212, 860, 318]],
  "props": [[830, 185, 1000, 275], [145, 225, 270, 350]],
  "quiet": [[0, 0, 330, 330]],
- "params": {"body": 0.85, "bg_near": 0.6, "bg_far": 0.5, "hot": 0.9, "prop": 0.85}}
+ "params": {"body": 0.85, "bg_near": 0.75, "bg_far": 0.65, "hot": 0.9, "prop": 0.85}}
 ```
 - `faces`: one tight box per face, forehead to chin, ear to ear. The head zone grows from it, hair included; its core
   keeps the original pixels.
@@ -37,24 +37,35 @@ off the grid of the view:
   small boxes along a diagonal), tails, wings, horns, a mount, signature props, big foreground objects. A small box
   lifts only the object inside it, not the background around it (`--cut off`: the whole box).
 - `quiet`: repetitive clutter that competes with the face (pipes, foliage, rubble, a crowd behind the head), pushed
-  down to `bg_far`; the figure inside stays. Never the landmark that says where we are, signage or lettering.
+  down to `bg_far`; the figure inside stays. Never the landmark that says where we are or real signage. A `quiet`
+  box overrides the lettering keeper: boxed over AI gibberish text, the gibberish is lowered with the rest.
 - The figure is kept at `body` without a box; the background falls from `bg_near` beside the figure to `bg_far`;
   `prop` is the level of the `props` boxes.
 - No person (a place, a poster): `"faces": []`, the landmark or focal objects as the figure (`--figure` polygon or a
-  mask), the sign or title as `hot`. A station kept its fence at `bg_near` 0.7, `bg_far` 0.55; a poster calmed its
-  sky at 0.72 / 0.62.
+  mask), the sign or title as `hot`. A station, a poster and a painted dragon scene stayed readable at the defaults
+  (0.75 / 0.65).
 
-What good looks like: low detail is fewer, bigger flat shapes with crisp anti-aliased borders, never blur (a distant
-street is still buildings, windows and trees, as clear shapes); hair keeps the person's priority to the tips; one
-clear focal zone (the face and what the character does), a supporting zone, then rest; the figure never looks pasted
-on (keep the gap moderate: raise `bg_near` / `bg_far` or lower `body`); key props stay readable. Lettering (signs,
-timetables, titles) keeps full detail by itself, in `quiet` boxes too. Ranges: `body` 0.8-0.95, `prop` 0.8-0.9,
-`hot` 0.85-1, `bg_near` 0.5-0.75, `bg_far` 0.4-0.7 (at most `bg_near`). 0.6 keeps most background shapes, 0.5 merges
-small ones, 0.42 keeps big silhouettes; a readable mid-ground landmark wants `bg_near` 0.68-0.72.
-`--tone 12` (the default) keeps the original's smooth gradients (sky, glow, bloom) inside the repainted background;
-`--tone 0` paints them as flat shapes too.
-The report measures the lowered area: `smoothly graded area 9% -> 8%, flat 0.0% -> 13%, edge area 65% -> 51%` (a
-station at the defaults). A `WARNING: ... became soft gradient` line means it reads as out of focus: undo, then raise
-`bg_near` / `bg_far` or `focus <soft area> --level 0.8`.
-After a refocus, `pixelcanvas focus <box> --level 1` raises one spot on the same map; `focus clear` returns to the
-picture as it was decomposed.
+What good looks like: low detail is fewer, bigger flat shapes with smooth anti-aliased borders, never blur and never
+stair steps (a distant street is still buildings, windows and trees, as clear shapes); hair keeps the person's
+priority to the tips; one clear focal zone (the face and what the character does), a supporting zone, then rest; the
+figure never looks pasted on (keep the gap moderate: raise `bg_near` / `bg_far` or lower `body`); key props stay
+readable. Lettering (signs, timetables, big titles) keeps full detail by itself; a `quiet` box overrides it.
+
+What each level looks like (a dragon over a valley, a sword fighter, a classroom, a station, a poster, a neon street):
+from 0.82 up the original pixels (a figure at `body` 0.85 is untouched: no shapes on skin or faces); 0.75 mild flat
+shapes; 0.65 moderate; 0.55 strong blocks; 0.45 big silhouettes. Ranges: `body` 0.82-0.95, `prop` 0.82-0.9, `hot`
+0.85-1, `bg_near` 0.65-0.8, `bg_far` 0.55-0.75 (at most `bg_near`). Lines are kept only where they match the
+original, the sun or a lamp (a small bright disc) stays, and shape borders stay as smooth as the original's at any
+picture size (682 px included).
+`--tone 12` (the default) keeps the original's own pixels where it is a smooth gradient (a clear sky, glow, bloom);
+`--tone 0` paints them as flat shapes too. Only on / off shows: a classroom's clear sky changed 4.5% of its pixels,
+a textured sky under 0.05%.
+The report measures the lowered area (focus < 0.82): `smoothly graded area 11% -> 14%, flat 0% -> 4%, edge area
+63% -> 54%` (a station at the defaults). A `WARNING: ... became soft gradient` line means it reads as out of focus;
+`WARNING: shape borders became stair-stepped (border roughness 0.032 -> 0.062)` means it reads as posterised (the
+old renderer on a classroom at 0.6 / 0.5; the defaults stay at 0.033). For either: undo, then raise `bg_near` /
+`bg_far` or `focus <area> --level 0.75`.
+After a refocus, `pixelcanvas focus <box> --level 1` gives that spot the original back on the same map, `fx` grain or
+paper staying on top; retouches made after decompose are pinned and stay, and the report counts them:
+`pixelcanvas restore <box>` puts the original back there too. `focus clear` returns to the picture as it was
+decomposed.

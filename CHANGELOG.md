@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Over mode, retouching instead of regenerating: the skill's description claims the "looks too AI / like a person
+  drew it" job and SKILL.md and `retouch.md` say plainly not to call an image generation or editing model for it,
+  even when the harness offers one; a Codex CLI run on a generated bust now drives `pixelcanvas` (`new --mode over`,
+  `tells`, `cel`, `look`, `export`) instead of its own image generator.
+- `pixelcanvas restore <area> [--feather px] [--amount 0..1] [--step N]` (alias `revert`): the original, or the
+  picture as it was after step N, back inside a box, polygon or region with a soft seam; one undoable step.
+- Every over-mode pixel command prints `VIEW-SPOT:` / `VIEW-SPOT-REF:` close-ups of its 1-2 largest changes
+  (`over.change_spots`). `look --show step` shows what the last step changed, `look --since N` everything after step
+  N; `look` with several boxes gives one VIEW per box; `look` takes a polygon. `--show diff` is titled "changed since
+  the original".
+- `help a,b,c` prints every named command.
+- `paintout` with several boxes or polygons makes a separate repair for each; the fill leaves a frame, trim or edge
+  on the border out of its sources and keeps it where it reaches into the area; the report gives the colour step at
+  the seam and says when it shows (over 12).
+- The NEXT after `export` says "changed since the export to ...: export again" once a later step changed the
+  picture.
+- `tells` on a picture with no plain ground says "a scene (no plain ground)" and points to `retouch.md` section 3
+  instead of assuming a figure; the grade and simplify NEXTs no longer assume one either.
+- Refocus / focus render: from focus 0.82 up the area is the original's own pixels (a figure at `body` 0.85 is
+  untouched, no shapes on skin); flat shapes cross-fade in from 0.82 to 0.72. Shape borders are smoothed at the
+  scale of the shapes and anti-aliased, and keep the original's own edge where it is strong, so they stay as smooth
+  as the original at any picture size. Structure lines are drawn only where they match the original (a dark hook
+  and bar on a station and a dash on a sky are gone); the sun or a lamp (a small bright disc) is kept. Defaults
+  `bg_near` 0.75, `bg_far` 0.65 (were 0.6 / 0.5). A `WARNING: shape borders became stair-stepped` names a
+  posterised result (border roughness up 1.4x and by 0.05). Big display titles are found as lettering, flower
+  clusters less often; a `quiet` box overrides the lettering keeper.
+- `fx` grain / paper over a refocused picture are kept as a difference added after every re-render, so `focus
+  <spot> --level 1` gives that spot the original back (it changed 0 px before); `focus` reports the pixels inside
+  the area that hold pinned retouches and points to `restore`.
 - `cel` (over mode) rebuilds the airbrushed gradients of a line-art figure as flat colour shapes under its own
   lines: the dark lines are kept, each shape takes the colour of its own pixels, a border the original does not
   draw is merged away or drawn as a soft blend, finest at the face (`--focus x,y`, `--keep <box>`); `--strength`

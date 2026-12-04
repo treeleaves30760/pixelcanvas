@@ -32,7 +32,7 @@ from . import strokes
 
 # the tuned defaults (experiment variant P: N + tone match + glints + subject only + face core)
 DEFAULTS: Dict[str, object] = dict(
-    face=1.0, hot=0.9, body=0.85, prop=0.85, bg_near=0.6, bg_far=0.5,
+    face=1.0, hot=0.9, body=0.85, prop=0.85, bg_near=0.75, bg_far=0.65,
     L=0.25,                     # background falloff length, share of the short side
     sigma=0.006,                # final smoothing of the focus map, share of the short side
     face_grow=1.6,              # head zone = face box ellipse grown by this factor
@@ -329,6 +329,37 @@ def glint_mask(orig: np.ndarray, f: np.ndarray) -> np.ndarray:
     return cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.8) * (f < 0.8)
 
 
+def light_sources(orig: np.ndarray, n: int = 3) -> np.ndarray:
+    """[H,W] 0..1: up to ``n`` light sources (a sun, a moon, a lamp: a bright, round blob 1-3% of the short side
+    across, much brighter than its surroundings), each as a disc twice its size with a soft edge. Lowering detail
+    keeps them: a flat shape would melt a sun into its glow."""
+    import cv2
+    g = np.asarray(orig, np.float32)[..., :3] @ np.array([0.299, 0.587, 0.114], np.float32)
+    H, W = g.shape
+    S = min(H, W)
+    found = []
+    for s in (0.01, 0.017, 0.028):
+        sg = s * S
+        blur = cv2.GaussianBlur(g, (0, 0), sg)
+        dog = blur - cv2.GaussianBlur(g, (0, 0), sg * 2.5)
+        k = int(sg * 3) | 1
+        peak = (dog >= cv2.dilate(dog, np.ones((k, k), np.uint8))) & (dog > 0.08) & (blur > 0.85)
+        ys, xs = np.nonzero(peak)
+        for y, x in zip(ys, xs):
+            if 2 * sg <= x < W - 2 * sg and 2 * sg <= y < H - 2 * sg:
+                found.append((float(dog[y, x]), int(x), int(y), sg))
+    m = np.zeros((H, W), np.float32)
+    taken: List[Tuple[int, int, float]] = []
+    for v, x, y, sg in sorted(found, reverse=True):
+        if len(taken) >= n:
+            break
+        if any((x - tx) ** 2 + (y - ty) ** 2 < (2 * max(sg, ts)) ** 2 for tx, ty, ts in taken):
+            continue
+        taken.append((x, y, sg))
+        cv2.circle(m, (x, y), int(round(2 * sg)), 1.0, -1)
+    return cv2.GaussianBlur(m, (0, 0), max(1.0, 0.004 * S)) if taken else m
+
+
 def structure_lines(d: strokes.Decomp, f: np.ndarray, opacity: float, lengths: Optional[np.ndarray] = None):
     """Structure lines over the repainted background: lower focus keeps only longer lines (``LINE_BANDS``), none
     from focus 0.9 up. -> (rgb, a)."""
@@ -346,6 +377,18 @@ def structure_lines(d: strokes.Decomp, f: np.ndarray, opacity: float, lengths: O
         lr = lr * (1 - a_[..., None]) + r_ * a_[..., None]
         la = la + a_ * (1 - la)
     return lr, la
+
+
+def line_agreement(lr: np.ndarray, src: np.ndarray, near: float = 5.0, far: float = 12.0) -> np.ndarray:
+    """[H,W] 0..1: how far a decomposed line's colour agrees with the original under it (1 within ``near``
+    L*a*b* units, 0 beyond ``far``). A line the decomposition fitted wider or darker than the picture draws it (the
+    residual corrected it there) is not drawn where the original has no such mark: lowering detail never adds a
+    dark hook or bar."""
+    import cv2
+    a = cv2.cvtColor(np.ascontiguousarray(np.clip(lr, 0, 1), np.float32), cv2.COLOR_RGB2Lab)
+    b = cv2.cvtColor(np.ascontiguousarray(np.clip(src, 0, 1), np.float32), cv2.COLOR_RGB2Lab)
+    de = np.sqrt(((a - b) ** 2).sum(-1))
+    return np.clip((far - de) / (far - near), 0, 1).astype(np.float32)
 
 
 def fit_source(orig: np.ndarray, W: int, H: int) -> np.ndarray:
@@ -385,13 +428,20 @@ def shape_cell(f: np.ndarray, v: dict) -> np.ndarray:
 
 
 def text_protect(src: np.ndarray, f: np.ndarray, v: dict, info: Optional[dict] = None):
-    """Focus with lettering (``lowdetail.text_mask``) raised to ``exact`` (feathered 2 px) when ``v["text"]``, quiet
-    boxes included: lettering simplified turns into garbage. ``info`` gets ``rows`` (rows of text found), ``kept``
+    """Focus with lettering (``lowdetail.text_mask``) raised to ``exact`` (feathered 2 px) when ``v["text"]``, except
+    inside the config's quiet boxes (``v["quiet_boxes"]``): lettering simplified turns into garbage. ``info`` gets ``rows`` (rows of text found), ``kept``
     and ``lowered`` (rows left below ``exact``: with text off)."""
     from . import lowdetail
     import cv2
     ti: dict = {}
     tm = lowdetail.text_mask(src, info=ti)
+    H, W = f.shape
+    for b in v.get("quiet_boxes") or []:
+        # a quiet box overrides the lettering keeper (fake lettering on notices and boards is calmed there)
+        x0, y0, x1, y1 = (int(round(t)) for t in box_px(b, W, H))
+        tm[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = False
+    ti["boxes"] = [bx for bx in ti.get("boxes", []) if tm[bx[1]:bx[3], bx[0]:bx[2]].any()]
+    ti["rows"] = len(ti["boxes"])
     if v.get("text") and tm.any():
         k = cv2.GaussianBlur(tm.astype(np.float32), (0, 0), 2.0)
         f = np.maximum(f, np.minimum(1.0, v["exact"] + 0.01) * np.clip(k * 2, 0, 1)).astype(np.float32)
@@ -413,9 +463,9 @@ def render(d: strokes.Decomp, orig: np.ndarray, f: np.ndarray, params: Optional[
     if v.get("text") and float(f.min()) < v["exact"]:
         f = text_protect(src, f, v, None if info is None else info.setdefault("text", {}))
     ln = line_lengths(d.lines)
-    img = render_strokes_focus(d, f, v, ln)
-    # shapes take over from the strokes below l0_at[0] + 0.04 (fully 0.1 lower): the figure (body 0.85) keeps its
-    # strokes and residual, untouched by the shapes
+    # from l0_at[0] + 0.04 up the picture is the original (a figure at body 0.85 looks as it is); below it the
+    # flat shapes take over within 0.1
+    img = src.copy()
     top = float(v["l0_at"][0]) + 0.04
     w = np.clip((top - f) / 0.1, 0, 1)
     if w.any():
@@ -423,12 +473,12 @@ def render(d: strokes.Decomp, orig: np.ndarray, f: np.ndarray, params: Optional[
                               feather=max(1.0, float(v["tone"]) * min(f.shape) / 4000.0), info=info)
         img = img * (1 - w[..., None]) + sh * w[..., None]
     if v["glints"]:
-        gm = glint_mask(src, f)[..., None]
+        gm = np.maximum(glint_mask(src, f), light_sources(src) * (f < 0.95))[..., None]
         img = img * (1 - gm) + src * gm
     if v["lines_over"]:
-        img = strokes.compose(img, *structure_lines(d, f, v["lines_over"], ln))
-    e = np.clip((f - v["exact"]) / (1 - v["exact"]), 0, 1)[..., None] if v["exact"] < 1 else 0.0
-    return np.clip(img * (1 - e) + src * e, 0, 1).astype(np.float32)
+        lr, la = structure_lines(d, f, v["lines_over"], ln)
+        img = strokes.compose(img, lr, la * line_agreement(lr, src))
+    return np.clip(img, 0, 1).astype(np.float32)
 
 
 def refocus(d: strokes.Decomp, orig: np.ndarray, person: np.ndarray, config: dict,
@@ -437,6 +487,7 @@ def refocus(d: strokes.Decomp, orig: np.ndarray, person: np.ndarray, config: dic
     defaults; ``params`` overrides both."""
     v = merged_params(config.get("params"))
     v.update(params or {})
+    v["quiet_boxes"] = list(config.get("quiet") or [])
     src = fit_source(orig, d.W, d.H)
     f = focus_map(fit_mask(person, d.W, d.H), config, v, src if v.get("box_cut") else None)
     f = text_protect(src, f, v) if v.get("text") else f
