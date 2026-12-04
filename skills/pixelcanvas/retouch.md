@@ -21,18 +21,20 @@ command here.
 
 ## 2. A figure in a scene, a place, a painted picture
 
-What wins here is fine texture removed (pores, knit, scratches, grain, leaf speckle) with faces, eyes and lettering
-sharp. In that order:
+The aim: fine texture removed, with faces, eyes and lettering sharp. In that order:
 ```bash
-pixelcanvas calm all                    # fine texture thinned; faces, eyes, lettering, small lights kept
-pixelcanvas simplify <busy background box>   # windows, gravel, foliage clutter as flat shapes
-pixelcanvas look --show both            # then local fixes from the table
+pixelcanvas deai --amount 0.5           # the whole recipe: flat shapes with crisp borders, lines kept
+pixelcanvas look --show both            # face, eyes, hands, lettering
+pixelcanvas restore <box>               # where the recipe hurt one; then `calm <box>` if still noisy
 ```
-Then `refocus.md` for a detail hierarchy. Check at full size: `export` prints `retouched N%`. Voted versions of
-these pictures changed 32-68%; sessions under 20% were judged unchanged. Below 20%: `calm all --amount 0.7`
-(hard surfaces, cloth, hair; fur and paper strokes go waxy above 0.6: keep 0.45 there), or `deai --amount 0.5`
-(the whole recipe, preferred to the original on figures in a scene; its flat patches in skin are disliked:
-`restore <face box>` after).
+`deai --amount 0.5` was preferred to the original on figures in a scene and on painted pictures. Then by tell:
+`calm <box>` for a material that is still noisy, `lights <area>`, `simplify <busy background box>`, and the table
+in section 4; `refocus.md` for a detail hierarchy. Check at full size: `export` prints `retouched N%`. Voted
+versions of these pictures changed 32-68%; sessions under 20% were judged unchanged.
+
+`calm all` is the gentle whole-picture step for a picture that only needs speckle taken off: it changes 1-3% of a
+scene picture (21% on paper grain) and keeps faces, eyes, lettering and small lights. Fur and paper strokes go waxy
+above `--amount 0.6`.
 
 ## 3. A figure on a plain ground, a sticker, a flat poster
 

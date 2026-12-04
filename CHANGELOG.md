@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `cel --ground` keeps soft effects drawn on the plain ground (a glow ring, a drop shadow, haze) and white that
+  belongs to the drawing (a letter's outline, a die-cut sticker border) as their own pixels, and reports the share
+  kept; fine marks on the ground stay; the face guess says `finest at ... unsure` when it finds no eye pair (then
+  `--fine <face box>`); from `--strength 0.7` dark material (a navy dress) is smoothed too, fold steps kept.
+  `rebuild.clean_ground(img, mask)` gives what `cel --ground` writes (restore uses it).
 - `pixelcanvas calm [area] [--amount 0.45] [--keep <area>] [--focus x,y]`: thins fine detail (grime, speckle,
   scratches, paper grain, knit, faint strands inside a hair mass) without blur or flat blocks: a weak mark with no
   strong mark near it goes to an edge-aware base, strong marks (lines, seams, chips, trims, fold edges, lock
@@ -36,14 +41,17 @@
   `reink --keep <area>`; no ink inside an open mouth; no second line beside an existing outline.
 - The dark end (darkest 5% L*) is reported by `calm`, `matte` and `simplify` on a plain-ground figure, with a
   WARNING when black turns grey (rise over 2).
-- `deai`: its cel step runs the flat-shape engine it was voted on (`rebuild_v1.py`, frozen at f7447ea) and simplify
-  runs at 0.5 x amount, so `deai --amount 0.5` changes as much as the voted version again (anime-band-19 61% of the
-  pixels vs 59%, kids-book-48 88% vs 89%; with the current `cel` it fell to 39% and 81%). Blind votes for
+- `deai`: its cel step is the earlier cel engine, kept as `rebuild_v1.py` (frozen at f7447ea), and simplify runs at
+  0.5 x amount. Today's `deai --amount 0.5` differs from the voted pictures on 18-31% of the pixels by more than
+  6/255 (anime-band-19 19%, anime-snow-16 18%, kids-book-48 31%); it keeps lines crisper. With the current `cel`
+  in its place it changed far less (anime-band-19 39% of the pixels against 61% now). Blind votes for the voted
   `deai --amount 0.5`: against the original 5-0 on figures in a scene, 3-0 on painted pictures, 1-1-2 on
   plain-ground figures (wins-losses-both bad); on a plain ground its report now names the other route.
-- retouch.md: routes by kind: a figure in a scene or a painted picture starts with `calm all`, then `simplify` on
-  background clutter, and checks the export's `retouched N%` (preferred versions changed 32-68%); a plain-ground
-  figure starts with `cel --ground` and works by tell, never with a whole-picture softener.
+- retouch.md: routes by kind: a figure in a scene or a painted picture starts with `deai --amount 0.5`, then
+  `restore` where it hurt a face, eyes, hands or lettering, then `calm`, `lights` and `simplify` by tell, and checks
+  the export's `retouched N%` (preferred versions changed 32-68%); `calm all` is the gentle step for speckle only
+  (1-3% of a scene picture changed, 21% on paper grain); a plain-ground figure starts
+  with `cel --ground` and works by tell, never with a whole-picture softener.
 
 - Over mode, retouching instead of regenerating: the skill's description claims the "looks too AI / like a person
   drew it" job and SKILL.md and `retouch.md` say plainly not to call an image generation or editing model for it,
