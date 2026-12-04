@@ -158,6 +158,84 @@ def smooth_borders(flat: np.ndarray, sigma: float = 1.0, aa: float = 0.45, passe
     return cv2.GaussianBlur(out, (0, 0), aa) if aa > 0 else out
 
 
+def _disk_shifts(r: int) -> List[Tuple[int, int]]:
+    return [(dy, dx) for dy in range(-r, r + 1) for dx in range(-r, r + 1) if dy * dy + dx * dx <= r * r + r]
+
+
+def smooth_outlines(flat: np.ndarray, sigma: np.ndarray, passes: int = 2) -> np.ndarray:
+    """Smooth outlines for a picture of flat shapes (float RGB): near a border each pixel takes the colour, among the
+    shapes within ~1.5 ``sigma`` px, closest to a Gaussian blur (``sigma``, a number or a [H,W] map) of the picture:
+    between two shapes that is the shape covering most of a ``sigma`` disc around the pixel, so a stair-stepped or
+    ragged border becomes a smooth curve at that scale while every shape stays one flat colour."""
+    out = np.ascontiguousarray(flat, np.float32)
+    H, W = out.shape[:2]
+    sig = np.broadcast_to(np.asarray(sigma, np.float32), (H, W))
+    levels = sorted(set(float(v) for v in np.unique(np.round(sig * 2) / 2) if v >= 0.5))
+    for _ in range(passes):
+        edge = np.zeros((H, W), bool)
+        edge[:, 1:] |= np.any(out[:, 1:] != out[:, :-1], -1)
+        edge[:, :-1] |= np.any(out[:, 1:] != out[:, :-1], -1)
+        edge[1:] |= np.any(out[1:] != out[:-1], -1)
+        edge[:-1] |= np.any(out[1:] != out[:-1], -1)
+        if not edge.any():
+            break
+        new = out.copy()
+        for s in levels:
+            r = max(1, int(np.ceil(1.5 * s)))
+            sel = (np.abs(np.round(sig * 2) / 2 - s) < 1e-3)
+            band = cv2.dilate(edge.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)) > 0
+            ys, xs = np.nonzero(band & sel)
+            if not len(ys):
+                continue
+            b = cv2.GaussianBlur(out, (0, 0), s)[ys, xs]
+            pad = cv2.copyMakeBorder(out, r, r, r, r, cv2.BORDER_REPLICATE)
+            best = out[ys, xs].copy()
+            bd = ((best - b) ** 2).sum(-1)
+            for dy, dx in _disk_shifts(r):
+                c = pad[ys + r + dy, xs + r + dx]
+                d = ((c - b) ** 2).sum(-1)
+                m = d < bd - 1e-9
+                best[m] = c[m]
+                bd = np.minimum(bd, d)
+            new[ys, xs] = best
+        out = new
+    return out
+
+
+def border_aa(flat: np.ndarray, aa: float = 0.6) -> np.ndarray:
+    """A 1-2 px anti-alias on the borders of a picture of flat shapes (the inside of every shape stays flat)."""
+    out = np.ascontiguousarray(flat, np.float32)
+    edge = np.zeros(out.shape[:2], bool)
+    edge[:, 1:] |= np.any(np.abs(out[:, 1:] - out[:, :-1]) > 1e-4, -1)
+    edge[:, :-1] |= np.any(np.abs(out[:, 1:] - out[:, :-1]) > 1e-4, -1)
+    edge[1:] |= np.any(np.abs(out[1:] - out[:-1]) > 1e-4, -1)
+    edge[:-1] |= np.any(np.abs(out[1:] - out[:-1]) > 1e-4, -1)
+    b = cv2.GaussianBlur(out, (0, 0), aa)
+    return np.where(edge[..., None], b, out)
+
+
+def _keep_strong_edges(flat: np.ndarray, img: np.ndarray, lab: np.ndarray, step: float = 18.0) -> np.ndarray:
+    """Where a border of the flat picture lies on a strong edge of the original (an L*a*b* step over ``step`` across
+    2 px), the original's own anti-aliased edge (a 3 px band) replaces the filled border: object outlines stay as
+    smooth as the original drew them."""
+    g = np.zeros(flat.shape[:2], np.float32)
+    for c, wgt in ((0, 1.0), (1, 0.6), (2, 0.6)):
+        ch = np.ascontiguousarray(lab[..., c])
+        gx = cv2.Sobel(ch, cv2.CV_32F, 1, 0, ksize=3) / 4.0
+        gy = cv2.Sobel(ch, cv2.CV_32F, 0, 1, ksize=3) / 4.0
+        g += wgt * (gx * gx + gy * gy)
+    strong = np.sqrt(g) > step
+    fl = _lab(flat)
+    fg = np.zeros(flat.shape[:2], np.float32)
+    for c in range(3):
+        ch = np.ascontiguousarray(fl[..., c])
+        fg += cv2.Sobel(ch, cv2.CV_32F, 1, 0, ksize=3) ** 2 + cv2.Sobel(ch, cv2.CV_32F, 0, 1, ksize=3) ** 2
+    border = fg > 1.0
+    m = cv2.dilate((strong & border).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32)
+    m = cv2.GaussianBlur(m, (0, 0), 0.7)
+    return flat * (1 - m[..., None]) + img * m[..., None]
+
+
 def smooth_map(rgb: np.ndarray, resid: float = 2.0) -> np.ndarray:
     """bool [H,W]: where the picture is a smooth gradient or flat (sky, glow, skin shading): the residual of a
     7x7 plane fit (``detail_measure``'s graded test) below ``resid`` Lab units, away from Canny edges. Flat fills
@@ -224,7 +302,11 @@ def shapes(img: np.ndarray, cell: np.ndarray, join: float = 6.0, keep_smooth: bo
     n = int(lab_id.max()) + 1
     mean, cnt = _region_means(lab_id, img, n)
     flat = mean.astype(np.float32)[lab_id]
-    flat = smooth_borders(flat)
+    # smooth outlines at the scale of the shapes (no stair steps at any picture size), anti-aliased; where the
+    # original has a clean strong edge on a shape border, its own anti-aliased edge is used
+    flat = smooth_outlines(flat, np.clip(0.3 * cell, 1.0, 3.0))
+    flat = border_aa(flat, 0.6)
+    flat = _keep_strong_edges(flat, img, lab)
     kept = 0.0
     if keep_smooth:
         sm = smooth_map(img, smooth_resid)
@@ -247,7 +329,7 @@ def _glyphs(L8: np.ndarray, short: int) -> List[Tuple[int, int, int, int, float,
     """Glyph-like MSER regions of the L* channel (uint8): (x, y, w, h, stroke width, contrast) of thin high-contrast shapes of
     even stroke width (letters, digits, kana and kanji strokes), both dark on light and light on dark."""
     H, W = L8.shape
-    hmin, hmax = 7, max(12, int(0.12 * short))
+    hmin, hmax = 7, max(12, int(0.25 * short))
     ms = cv2.MSER_create(5, 20, int(hmax * hmax * 1.5))
     regions, boxes = ms.detectRegions(L8)
     out: List[Tuple[int, int, int, int, float, float]] = []
@@ -303,6 +385,7 @@ def _two_tone(L8: np.ndarray, box: Tuple[int, int, int, int]) -> float:
     return float(near) / v.size
 
 
+
 def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None) -> np.ndarray:
     """bool [H,W]: lettering in ``img`` (float RGB 0..1): at least ``min_glyphs`` glyph-like shapes (thin
     high-contrast strokes of even width) of one size side by side in one row (or one column: vertical signs) on a
@@ -351,6 +434,12 @@ def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None)
                     c50, tt = float(np.median(np.abs(con))), _two_tone(L8, (x0, y0, x1, y1))
                     if not ((c50 >= 90 and tt >= (0.5 if kind == "row" else 0.65)) or (c50 >= 55 and tt >= 0.65)):
                         continue
+                    # three glyphs alone (a short word, a station name in kanji) need print contrast; leaves and
+                    # petals in a row of three pass the weaker tests
+                    if len(k) == 3 and not (c50 >= 95 and tt >= 0.55):
+                        continue
+                    if len(k) <= 4 and c50 < 90:
+                        continue
                     pad = int(round(0.25 * mh))
                     mask[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - pad):min(W, x1 + pad)] = True
                     rows.append((x0, y0, x1, y1))
@@ -365,6 +454,31 @@ def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None)
 # and to more than ``MUSH_FLOOR`` (see the CHANGELOG for the pictures it was set on)
 MUSH_RISE = 0.08
 MUSH_FLOOR = 0.12
+# the stair-step WARNING fires when the border roughness inside the area grew by more than this factor and ends
+# above JAG_FLOOR (set on the sword, classroom and dragon pictures: stair-stepped borders 0.126 / 0.061 against
+# their originals' 0.070 / 0.032; smooth shape borders 0.069 / 0.036)
+JAG_RATIO = 1.4
+JAG_FLOOR = 0.05
+
+
+def roughness(rgb: np.ndarray, area: Optional[np.ndarray] = None) -> float:
+    """Border roughness of a picture (float RGB 0..1) inside ``area``: along clear edges (L* step over 6 per px,
+    one direction over a 2 px neighbourhood), the strength-weighted mean |sin| of the angle between the edge's
+    direction per pixel and its direction over that neighbourhood. A stair-stepped (aliased, posterised) border
+    turns every few pixels and scores about twice an anti-aliased one."""
+    L = _lab(np.asarray(rgb, np.float32)[..., :3])[..., 0]
+    gx = cv2.Sobel(L, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(L, cv2.CV_32F, 0, 1, ksize=3)
+    jxx, jxy = gx * gx - gy * gy, 2 * gx * gy
+    sx, sy = cv2.GaussianBlur(jxx, (0, 0), 2.0), cv2.GaussianBlur(jxy, (0, 0), 2.0)
+    mag = np.sqrt(gx * gx + gy * gy) / 8.0
+    dev = np.abs(np.sin((np.arctan2(jxy, jxx) - np.arctan2(sy, sx)) / 2))
+    coh = np.sqrt(sx * sx + sy * sy) / (cv2.GaussianBlur(gx * gx + gy * gy, (0, 0), 2.0) + 1e-6)
+    e = (mag > 6) & (coh > 0.6)
+    if area is not None:
+        e &= np.asarray(area, bool)
+    w = mag[e]
+    return float((dev[e] * w).sum() / w.sum()) if w.size and w.sum() > 0 else 0.0
 
 
 def classes(rgb: np.ndarray) -> Dict[str, np.ndarray]:
@@ -386,8 +500,9 @@ def classes(rgb: np.ndarray) -> Dict[str, np.ndarray]:
 
 def mush(before: np.ndarray, after: np.ndarray, area: Optional[np.ndarray] = None) -> Dict[str, float]:
     """Class shares inside ``area`` (bool [H,W]; default: the pixels the change moved by more than 2/255) before
-    and after a change: {flat, graded, textured, edge}_{before, after}, ``share`` (the area's share of the picture)
-    and ``soft`` (True when the graded share rose by more than MUSH_RISE to more than MUSH_FLOOR)."""
+    and after a change: {flat, graded, textured, edge}_{before, after}, ``share`` (the area's share of the picture),
+    ``soft`` (True when the graded share rose by more than MUSH_RISE to more than MUSH_FLOOR), ``rough_before`` /
+    ``rough_after`` (``roughness``) and ``blocky`` (roughness up by more than JAG_RATIO to over JAG_FLOOR)."""
     b = np.asarray(before, np.float32)
     f = np.asarray(after, np.float32)
     if area is None:
@@ -402,6 +517,8 @@ def mush(before: np.ndarray, after: np.ndarray, area: Optional[np.ndarray] = Non
         out[k + "_before"] = float(cb[k][area].mean())
         out[k + "_after"] = float(ca[k][area].mean())
     out["soft"] = bool(out["graded_after"] - out["graded_before"] > MUSH_RISE and out["graded_after"] > MUSH_FLOOR)
+    out["rough_before"], out["rough_after"] = roughness(b, area), roughness(f, area)
+    out["blocky"] = bool(out["rough_after"] > JAG_RATIO * out["rough_before"] and out["rough_after"] > JAG_FLOOR)
     return out
 
 
@@ -413,6 +530,9 @@ def mush_lines(m: Dict[str, float], fix: str, where: str = "inside the changed a
     out = [f"{where} ({p(m['share'])} of the picture): smoothly graded area {p(m['graded_before'])} -> "
            f"{p(m['graded_after'])}, flat {p(m['flat_before'])} -> {p(m['flat_after'])}, edge area "
            f"{p(m['edge_before'])} -> {p(m['edge_after'])}"]
+    if m.get("blocky"):
+        out.append(f"WARNING: shape borders became stair-stepped (border roughness {m['rough_before']:.3f} -> "
+                   f"{m['rough_after']:.3f}): it reads as posterised, not painted; {fix}")
     if m.get("soft"):
         out.append(f"WARNING: texture and structure became soft gradient here (smoothly graded "
                    f"{p(m['graded_before'])} -> {p(m['graded_after'])}): it reads as out of focus, not simplified; "

@@ -6,6 +6,7 @@ from pixelcanvas import cli
 
 # alias -> the command it repeats (named in the overview under that name)
 ALIASES = {
+    "revert": "restore",
     "regions": "region",
     "layers": "layer",
     "changes": "change",

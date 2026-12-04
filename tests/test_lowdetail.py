@@ -84,3 +84,42 @@ def test_thin_marks_survive_simplify():
     for t in np.linspace(0.1, 0.9, 9):
         x, y = int(round(20 + 80 * t)), int(round(30 + 170 * t))
         assert out[y - 1:y + 2, x - 1:x + 2].mean(-1).max() > 0.8
+
+
+def _edge_picture(aa: bool, h=200, w=200):
+    """A shallow diagonal edge between two flat colours: anti-aliased, or stair-stepped (posterised)."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = yy - (0.3 * xx + 60)
+    t = np.clip(0.5 + d, 0, 1) if aa else (d > 0).astype(np.float32)
+    a, b = np.array([0.8, 0.6, 0.5], np.float32), np.array([0.3, 0.35, 0.5], np.float32)
+    return a * (1 - t[..., None]) + b * t[..., None]
+
+
+def test_roughness_tells_stair_steps_from_a_smooth_border_and_warns():
+    smooth, steps = _edge_picture(True), _edge_picture(False)
+    assert lowdetail.roughness(steps) > lowdetail.JAG_RATIO * lowdetail.roughness(smooth)
+    m = lowdetail.mush(smooth, steps, np.ones(smooth.shape[:2], bool))
+    assert m["blocky"]
+    lines = lowdetail.mush_lines(m, "raise the level")
+    assert any(ln.startswith("WARNING: shape borders became stair-stepped") for ln in lines)
+    assert not lowdetail.mush(smooth, smooth, np.ones(smooth.shape[:2], bool))["blocky"]
+
+
+def test_shape_borders_stay_smooth_on_a_small_picture():
+    rng = np.random.default_rng(2)
+    img = np.clip(_edge_picture(True) + rng.normal(0, 0.04, (200, 200, 1)).astype(np.float32), 0, 1)
+    out = lowdetail.shapes(img, 6.0)
+    # no rougher than the picture it came from, and far from a stair-stepped border
+    assert lowdetail.roughness(out) <= 1.05 * lowdetail.roughness(img)
+    assert lowdetail.roughness(out) < 0.75 * lowdetail.roughness(_edge_picture(False))
+
+
+def test_big_title_lettering_is_found():
+    img = (textured(360, 600, seed=5) * 255 + 0.5).astype(np.uint8)
+    img[40:200, 20:580] = 30
+    cv2.putText(img, "MOON", (40, 170), cv2.FONT_HERSHEY_TRIPLEX, 4.0, (240, 230, 200), 14, cv2.LINE_AA)
+    info: dict = {}
+    tm = lowdetail.text_mask(img.astype(np.float32) / 255, info=info)
+    ink = (img.mean(-1) > 200)
+    ink[200:] = False
+    assert tm[ink].mean() > 0.8

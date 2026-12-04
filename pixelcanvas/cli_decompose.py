@@ -2,16 +2,18 @@
 
 ``decompose`` describes the visible picture as coarse-to-fine brush strokes, line art and a residual; rendered
 with focus 1 everywhere it gives the picture back exactly. ``focus <area|all> --level 0..1`` lowers or raises the
-detail per area: where focus drops a little the fine stroke levels drop out and the residual fades; lower down the
-area is repainted as fewer, bigger flat shapes with crisp anti-aliased borders (``refocus.render``,
-``lowdetail.shapes``), its smooth gradients, structure lines, glints and lettering kept. Every re-render is baked into
-the edit layer ``paint`` as one undoable step; the report gives the class shares of the lowered area before and
-after, and a WARNING when it turned soft.
+detail per area: from 0.82 up the area is the original's own pixels; below it is repainted as fewer, bigger flat
+shapes with smooth anti-aliased borders (``refocus.render``, ``lowdetail.shapes``), cross-faded in between 0.82 and
+0.72, its smooth gradients, structure lines (only where they agree with the original), glints, light sources and
+lettering kept. Every re-render is baked into the edit layer ``paint`` as one undoable step; the report gives the
+class shares and border roughness of the lowered area before and after, and a WARNING when it turned soft or
+stair-stepped.
 
 Project files (``<proj>/strokes/``): ``strokes.npz`` + ``residual.npy`` (the decomposition), ``focus.npy`` (float16
-[H,W], absent = 1) and ``pins.npz`` (rgb, a float16; absent = none). A pin holds a retouch made after decompose
-(paintout, clone, adjust ...: every ``over.bake_step``) and drawing merged into the picture, so a re-render keeps
-them."""
+[H,W], absent = 1) and ``pins.npz`` (rgb, a float16; fx, the effect layers as a difference; absent = none). A pin
+holds a retouch made after decompose (paintout, clone, adjust ...: every ``over.bake_step``) and drawing merged into
+the picture, so a re-render keeps them; effect layers (``fx`` grain, paper) are added on top of every re-render, so a
+spot raised to 1 shows the original under the grain."""
 from __future__ import annotations
 
 import json
@@ -55,11 +57,12 @@ NOTES = {
                   "big repairs: it replaces the earlier strokes, focus and pins"],
     "focus": ["focus <box|region|polygon|all> --level 0..1 [--feather px]: inside the area the focus moves to "
               "--level (faded in over --feather px, default 8% of the area's short side); 1 = every stroke and the "
-              "residual (the picture as it is), 0.85 = the strokes without the residual, below 0.8 flat shapes with crisp "
-              "borders that grow as the level drops (0 = the biggest); smooth gradients, long lines and lettering stay; "
-              "focus clear resets it to 1. Typical: focus all --level 0.6, then the subject at --level 1",
+              "residual: from 0.82 up the picture as it is; 0.75 mild flat shapes, 0.65 moderate, 0.55 strong blocks, "
+              "0.45 silhouettes (0 = the biggest shapes); smooth gradients, lines that agree with the original, light "
+              "sources and lettering stay; a WARNING names a soft or stair-stepped result. focus clear resets it to 1. "
+              "Typical: focus all --level 0.7, then the subject at --level 1",
               "retouches after decompose (paintout, clone, adjust, cel ... and drawing) are pinned: they stay "
-              "through every focus change"],
+              "through every focus change (restore <area> puts the original back); fx grain / paper stay on top"],
     "show": ["show strokes | level <k> (levels 0..k) | residual (x4 around grey) | lines | focus (white = 1) | "
              "pins [area]: a picture of one part of the decomposition; changes nothing"],
     "refocus": ["refocus <config.json> [--mask person.png | --figure x0,y0,x1,y1 | --figure \"x,y x,y x,y ...\"] "
@@ -71,8 +74,10 @@ NOTES = {
                 "--figure x0,y0,x1,y1 cuts the figure out of its box instead; --figure \"x,y x,y x,y ...\" (a polygon "
                 "around the figure, like paintout's) is the mask itself with a soft edge; hot and prop boxes lift only "
                 "the object inside them (--cut off: the whole box)",
-                "--tone N (default 12, 0 = off): the original's smooth gradients (sky, glow, bloom) are kept inside the "
-                "repainted background, faded in over N/4 per mille; off paints them as flat shapes too",
+                "--tone N (default 12, 0 = off): where the original is a smooth gradient (a clear sky, glow, bloom) its "
+                "own pixels stay instead of banded shapes, faded in at the edge over N/4 per mille; 0 paints them as "
+                "flat shapes too. Only on/off shows: a classroom's clear sky, 0 vs 12: 4.5% of the pixels differ; "
+                "textured skies (a painted dragon scene, neon, a print-grain poster): under 0.05%",
                 "lettering (rows of glyphs: signs, timetables) keeps full detail unless params {\"text\": false}",
                 "--show: the focus map over the picture (low detail tinted in the colour the report names, picked "
                 "against the picture's own colours; lines at the level borders) with the config's boxes; the picture "
@@ -121,40 +126,77 @@ def _save_focus(p, focus) -> None:
     np.save(ff, np.clip(focus, 0, 1).astype(np.float16))
 
 
-def _save_pins(p, pins) -> None:
+_KEEP_FX = object()
+EFFECT_LAYERS = ("fx",)      # layers whose change is an effect over the picture (grain, paper): kept as a difference
+
+
+def _load_fx(p) -> Optional[np.ndarray]:
+    """The finishing effects (``fx`` grain, paper ...) merged since decompose, as a difference over the rendered
+    picture (float32 [H,W,3]), or None."""
     pf = p.root / PINS
-    if pins is None or not (pins[1] > 0).any():
+    if not pf.exists():
+        return None
+    with np.load(pf) as z:
+        return z["fx"].astype(np.float32) if "fx" in z.files else None
+
+
+def _save_pins(p, pins, fx=_KEEP_FX) -> None:
+    pf = p.root / PINS
+    if fx is _KEEP_FX:
+        fx = _load_fx(p)
+    has_pins = pins is not None and bool((pins[1] > 0).any())
+    has_fx = fx is not None and bool(np.any(np.abs(fx) > 0.5 / 255))
+    if not has_pins and not has_fx:
         if pf.exists():
             pf.unlink()
         return
     pf.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(pf, rgb=pins[0].astype(np.float16), a=np.clip(pins[1], 0, 1).astype(np.float16))
+    H, W = (pins[1].shape if has_pins else fx.shape[:2])
+    rgb = pins[0] if has_pins else np.zeros((H, W, 3), np.float32)
+    a = pins[1] if has_pins else np.zeros((H, W), np.float32)
+    extra = {"fx": fx.astype(np.float16)} if has_fx else {}
+    np.savez_compressed(pf, rgb=rgb.astype(np.float16), a=np.clip(a, 0, 1).astype(np.float16), **extra)
 
 
-def _absorb_drawing(p, pins):
-    """Pin what the drawing layers above ``paint`` add to the picture (they are merged by the next bake)."""
-    if not over.merged_layers(p):
-        return pins
+def _absorb_drawing(p, pins, fx=None):
+    """What the layers above ``paint`` add to the picture (the next bake merges them): drawing is pinned (its
+    pixels stay through every re-render); an effect layer (``EFFECT_LAYERS``: grain, paper) is kept as a
+    difference added over every re-render, so a later focus or refocus still changes the picture under it.
+    -> (pins, fx)."""
+    layers = over.merged_layers(p)
+    if not layers:
+        return pins, fx
+    from . import compose
     pic = over.picture(p)
+    effects = [n for n in layers if n in EFFECT_LAYERS]
+    if effects:
+        without = np.clip(compose.composite(p.state["layers"], p.layers_dict(), p.H, p.W, background=p.background(),
+                                            skip=["sketch", *effects]), 0, 1).astype(np.float32)
+        delta = pic - without
+        fx = delta if fx is None else fx + delta
+        pic = without
     below = over.under(p, over.EDIT_LAYER).astype(np.float32) / 255.0
     m = np.abs(pic - below).max(-1) > 0.5 / 255
     if not m.any():
-        return pins
+        return pins, fx
     rgb, a = pins if pins is not None else (np.zeros_like(pic), np.zeros(pic.shape[:2], np.float32))
     rgb, a = rgb.copy(), a.copy()
     rgb[m] = pic[m]
     a[m] = 1.0
-    return rgb, a
+    return (rgb, a), fx
 
 
 def pin_after_bake(p, out: np.ndarray, w: np.ndarray) -> None:
-    """Called by ``over.bake_step`` inside its step: the baked pixels (weight ``w`` > 0) become pins."""
-    pins = _absorb_drawing(p, _load_pins(p))
+    """Called by ``over.bake_step`` inside its step: the baked pixels (weight ``w`` > 0) become pins (they hold
+    the effects there already, so the effect difference is cleared under them)."""
+    pins, fx = _absorb_drawing(p, _load_pins(p), _load_fx(p))
     rgb, a = pins if pins is not None else (np.zeros((p.H, p.W, 3), np.float32), np.zeros((p.H, p.W), np.float32))
     m = w > 0
     rgb = rgb.copy()
     rgb[m] = out[m]
-    _save_pins(p, (rgb, np.maximum(a, w.astype(np.float32))))
+    if fx is not None:
+        fx = fx * (1 - w.astype(np.float32))[..., None]
+    _save_pins(p, (rgb, np.maximum(a, w.astype(np.float32))), fx)
 
 
 def load_refocus(p) -> Optional[dict]:
@@ -171,15 +213,21 @@ def load_source(p, d) -> np.ndarray:
     return strokes.reconstruct(d)
 
 
-def render_state(p, d, focus, pins, cfg: Optional[dict], info: Optional[dict] = None) -> np.ndarray:
-    """The picture for a state: refocus rendering when a refocus config is in use, else plain focus rendering."""
+def render_state(p, d, focus, pins, cfg: Optional[dict], info: Optional[dict] = None,
+                 fx: Optional[np.ndarray] = None) -> np.ndarray:
+    """The picture for a state: refocus rendering when a refocus config is in use, else plain focus rendering;
+    pins over it, then the effect difference ``fx`` (grain, paper) added."""
     if cfg is None and float(np.min(focus)) >= 1.0:
-        return strokes.render(d, None, pins)
-    out = refocus.render(d, load_source(p, d), focus, None if cfg is None else cfg.get("params"), info=info)
-    if pins is not None:
-        pa = pins[1][..., None]
-        out = out * (1.0 - pa) + pins[0] * pa
-    return out.astype(np.float32)
+        out = strokes.render(d, None, pins).astype(np.float32)
+    else:
+        params = None if cfg is None else dict(cfg.get("params") or {}, quiet_boxes=list(cfg.get("quiet") or []))
+        out = refocus.render(d, load_source(p, d), focus, params, info=info)
+        if pins is not None:
+            pa = pins[1][..., None]
+            out = out * (1.0 - pa) + pins[0] * pa
+    if fx is not None:
+        out = out + fx
+    return np.clip(out, 0, 1).astype(np.float32)
 
 
 KEEP = object()
@@ -192,18 +240,19 @@ def rerender(ctx, label: str, region, mutate: Callable, extra_lines: List[str] =
     from now on (KEEP = the one in use, None = plain focus rendering)."""
     p = ctx.project
     d0, focus, pins = load_state(p)
-    pins = _absorb_drawing(p, pins)
+    pins, fx = _absorb_drawing(p, pins, _load_fx(p))
     d, focus, pins = mutate(d0, focus, pins)
     if cfg is KEEP:
         cfg = load_refocus(p)
-    new = render_state(p, d, focus, pins, cfg)
-    mush = _mush(p, d, focus, new)
+    new = render_state(p, d, focus, pins, cfg, fx=fx)
+    # measured without the effect layers (grain, paper): their noise is not a lowering result
+    mush = _mush(p, d, focus, new if fx is None else np.clip(new - fx, 0, 1))
 
     def on_write(out, changed):
         if d is not d0:
             strokes.save(d, p.root / DIR)
         _save_focus(p, focus)
-        _save_pins(p, pins)
+        _save_pins(p, pins, fx)
         rf = p.root / REFOCUS
         if cfg is None:
             if rf.exists():
@@ -215,14 +264,15 @@ def rerender(ctx, label: str, region, mutate: Callable, extra_lines: List[str] =
     rep = over.bake_step(ctx, label, None, lambda pic: new, feather=0, snapshot=FILES, on_write=on_write, pin=False)
     rep.lines[1:1] = list(extra_lines) + lowdetail.mush_lines(
         mush, "raise the level there (focus <box> --level 0.8, or bg_near / bg_far in the config) or undo",
-        "inside the lowered area (focus < 0.95)")
-    rep.soft = bool(mush.get("soft"))
+        "inside the lowered area (focus < 0.82)")
+    rep.soft = bool(mush.get("soft") or mush.get("blocky"))
     return rep
 
 
 def _mush(p, d, focus, new) -> dict:
-    """The class shares of the lowered area (focus < 0.95) in the picture as decomposed and in ``new``."""
-    area = np.asarray(focus) < 0.95
+    """The class shares of the lowered area (focus < 0.82: where flat shapes are painted) in the picture as
+    decomposed and in ``new``."""
+    area = np.asarray(focus) < 0.82
     if not area.any():
         return {}
     src = load_source(p, d).astype(np.float32) / 255.0
@@ -273,7 +323,7 @@ def cmd_decompose(ctx, args: List[str]):
         strokes.save(d, p.root / DIR)
         Image.fromarray(img).save(p.root / SOURCE)
         _save_focus(p, None)
-        _save_pins(p, None)
+        _save_pins(p, None, None)
         if (p.root / REFOCUS).exists():
             (p.root / REFOCUS).unlink()
     per = stats["n_strokes_per_level"]
@@ -327,13 +377,20 @@ def cmd_focus(ctx, args: List[str]):
         f = np.ones_like(focus) if w is None else focus * (1.0 - w) + level * w
         info["below"] = float((f < 0.5).mean())
         info["mean"] = float(f.mean())
+        if w is not None and pins is not None:
+            info["pinned"] = int(((w > 0.5) & (pins[1] > 0.5)).sum())
         return d, f, pins
     label = "focus " + (what if w is None else f"{what} -> {level:g}")
     rep = rerender(ctx, label, None, mutate, cfg=None if w is None else KEEP)
     rep.lines.insert(1, f"focus {what}" + ("" if w is None else f" set to {level:g}") + f"; "
                      f"{100 * info['below']:.0f}% of the picture below 0.5 (mean focus {info['mean']:.2f})")
+    if info.get("pinned"):
+        rep.lines.insert(2, f"{info['pinned']} px inside the area hold retouches made after decompose (paintout, grade, "
+                            f"... are pinned and stay): restore <area> puts the original back there")
     if getattr(rep, "soft", False):
-        rep.next = "pixelcanvas undo   (then focus <area> with a higher --level: 0.8 lowers detail without the soft look)"
+        rep.next = "pixelcanvas undo   (then focus <area> with a higher --level: 0.75 lowers detail without the soft look)"
+    elif info.get("pinned") and level >= 0.95:
+        rep.next = f"pixelcanvas restore {spec}   (the original there, retouches included)"
     else:
         rep.next = "pixelcanvas show focus   (the focus map; raise the subject with  focus <box> --level 1)"
     return rep
@@ -470,8 +527,8 @@ def _person_mask(ctx, p, a, src_u8: np.ndarray, usage: str):
 def _read_config(path: str, usage: str) -> dict:
     if not os.path.exists(path):
         raise UsageError(f"no config file {path!r}; it holds {{\"faces\": [[x0,y0,x1,y1]], \"hot\": [...], "
-                         "\"props\": [...], \"quiet\": [...], \"params\": {\"body\": 0.85, \"bg_near\": 0.6, "
-                         "\"bg_far\": 0.5}} in 0-1000 boxes", usage)
+                         "\"props\": [...], \"quiet\": [...], \"params\": {\"body\": 0.85, \"bg_near\": 0.75, "
+                         "\"bg_far\": 0.65}} in 0-1000 boxes", usage)
     try:
         with open(path, encoding="utf-8") as fh:
             cfg = json.load(fh)

@@ -11,7 +11,7 @@ from PIL import Image
 from pixelcanvas import refocus
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cli_decompose import pic, picture, proj, run, visible  # noqa: F401  (fixtures)
+from test_cli_decompose import bigpic, pic, picture, proj, run, visible  # noqa: F401  (fixtures)
 
 NOCUT = {"box_cut": False}
 
@@ -87,11 +87,12 @@ def test_render_full_focus_is_the_picture():
     assert np.abs(np.round(out * 255) - img.astype(int)).max() <= 1
 
 
-def test_refocus_command(run, pic, tmp_path):  # noqa: F811
+def test_refocus_command(run, bigpic, tmp_path):  # noqa: F811
+    pic = bigpic
     run("decompose")
     H, W = pic.shape[:2]
     mask = np.zeros((H, W), np.uint8)
-    mask[(np.mgrid[0:H, 0:W][1] - 40) ** 2 + (np.mgrid[0:H, 0:W][0] - 30) ** 2 < 14 ** 2] = 255
+    mask[(np.mgrid[0:H, 0:W][1] - 160) ** 2 + (np.mgrid[0:H, 0:W][0] - 120) ** 2 < 56 ** 2] = 255
     Image.fromarray(mask).save(tmp_path / "person.png")
     cfg = {"faces": [[250, 250, 420, 500]], "props": [[650, 200, 900, 400]], "quiet": [[650, 700, 950, 950]],
            "params": {"bg_near": 0.55, "bg_far": 0.4}}
@@ -106,7 +107,8 @@ def test_refocus_command(run, pic, tmp_path):  # noqa: F811
     for f in ("refocus.json", "person.png", "focus.npy", "source.png"):
         assert (root / f).exists(), f
     after = visible()
-    assert np.abs(after - before).max() > 10                       # the background changed
+    patch = np.abs(after - before)[240:300, 320:440].max(-1)        # the speckled patch in the quiet box
+    assert patch.max() > 10 and (patch > 3).mean() > 0.2            # was calmed
     out = run("refocus", "--show")
     assert "refocus config" in out
     out = run("refocus", "config.json", "--tone", "0", "--show")
@@ -244,3 +246,56 @@ def test_focus_view_tint_contrasts_with_the_picture():
     assert (col.max(-1) >= 0.999).any() and (col.max(-1) <= 0.001).any()        # the border line: white + black
     assert np.abs(out[H // 2, W - 5] - blue[0, 0]).max() < 1e-5                   # focus 1 untouched
     assert np.abs(out[H // 2, 3] - blue[0, 0]).max() > 0.1                        # low focus tinted
+
+
+def test_render_near_full_focus_is_the_picture():
+    """A level close to 1 (a figure at body 0.85) looks like the original: no shapes painted on skin."""
+    from pixelcanvas import strokes_fit
+    img = picture()
+    d, _ = strokes_fit.decompose(img, n_levels=3, seed=0)
+    for lv in (0.85, 0.9):
+        out = refocus.render(d, img, np.full((80, 120), lv, np.float32))
+        diff = np.abs(np.round(out * 255) - img.astype(int))
+        assert diff.max() <= 3 and diff.mean() < 0.2
+
+
+def test_structure_lines_never_add_a_mark_the_original_lacks():
+    src = np.full((40, 40, 3), 0.8, np.float32)
+    src[19:21] = 0.2                                     # a thin dark wire
+    lr = np.full((40, 40, 3), 0.2, np.float32)           # the decomposition's line, drawn too wide and dark
+    ag = refocus.line_agreement(lr, src)
+    assert ag[20, 20] == 1.0                             # on the wire: drawn
+    assert ag[10, 20] == 0.0                             # beside it, over the light ground: not drawn
+
+
+def test_light_source_survives_lowering():
+    rng = np.random.default_rng(0)
+    H = W = 300
+    yy, xx = np.mgrid[0:H, 0:W]
+    img = np.zeros((H, W, 3), np.float32)
+    img[...] = (0.85, 0.55, 0.45)
+    img += rng.normal(0, 0.03, (H, W, 1)).astype(np.float32)
+    sun = (xx - 200) ** 2 + (yy - 120) ** 2 < 7 ** 2
+    img[sun] = (1.0, 0.98, 0.9)
+    img = np.clip(img, 0, 1)
+    m = refocus.light_sources(img)
+    assert m[120, 200] > 0.9 and m[30, 30] == 0
+    from pixelcanvas import strokes_fit
+    u8 = (img * 255 + 0.5).astype(np.uint8)
+    d, _ = strokes_fit.decompose(u8, n_levels=3, seed=0)
+    out = refocus.render(d, u8, np.full((H, W), 0.4, np.float32))
+    assert np.abs(out[sun] - img[sun]).max() < 0.03
+
+
+def test_quiet_box_overrides_the_lettering_keeper():
+    import cv2
+    img = np.full((200, 300, 3), 200, np.uint8)
+    for i, row in enumerate(("12:05 TOKYO", "13:40 OSAKA")):
+        cv2.putText(img, row, (20, 60 + 50 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 30), 2, cv2.LINE_AA)
+    src = img.astype(np.float32) / 255
+    f = np.full((200, 300), 0.5, np.float32)
+    v = refocus.merged_params({})
+    kept = refocus.text_protect(src, f, v)
+    assert kept.max() >= v["exact"]
+    v["quiet_boxes"] = [[0, 0, 1000, 1000]]
+    assert refocus.text_protect(src, f, v).max() < v["exact"]

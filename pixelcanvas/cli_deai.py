@@ -181,8 +181,8 @@ def _run(ctx, name: str, args: List[str]):
                            region=region, pixel_fn=pixel_fn)
     for i, n in enumerate(notes):
         rep.lines.insert(1 + i, n)
-    nxt = {"grade": "pixelcanvas simplify --focus <face x,y>   (then cel / reink on the figure)",
-           "simplify": "pixelcanvas cel <figure box>",
+    nxt = {"grade": "pixelcanvas look --show both   (compare; the next tell from the retouch.md table)",
+           "simplify": "pixelcanvas look --show both   (compare; the next tell from the retouch.md table)",
            "cel": "pixelcanvas look <face box> --show both   (face, hands, trims kept? undo, then cel --strength 0.1 "
                   "for finer shapes or 0.7 for calmer ones)",
            "matte": "pixelcanvas cel <figure box>",
@@ -258,10 +258,11 @@ def _tells(ctx, args: List[str]):
                     + "   (rebuilds the figure as flat shapes under its own lines; refocus does not apply on a "
                     "plain ground)")
     elif not g["found"]:
-        rep.add("tell: a figure in a scene: the detail hierarchy first")
-        rep.next = ("read refocus.md: pixelcanvas decompose, then pixelcanvas refocus; for the figure itself "
-                    "pixelcanvas cel \"<polygon round it>\" --keep <face box>   (no plain ground: cel runs at "
-                    "strength 0.1 and keeps patterns)")
+        rep.add("tell: a scene (no plain ground): a place, or a figure in a place; retouch.md section 3 gives the "
+                "route for each (a figure: refocus.md, the detail hierarchy; a place: single tells, refocus with "
+                "the landmark as the figure)")
+        rep.next = ("pixelcanvas look --show canvas   (a figure or a place? then retouch.md section 3: a figure -> "
+                    "decompose and refocus (refocus.md); a place -> the tells table)")
     else:
         rep.add("the figure already has flat fills and calm edges: look for single tells (retouch.md table)")
         rep.next = "pixelcanvas look --show canvas"

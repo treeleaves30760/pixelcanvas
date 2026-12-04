@@ -20,10 +20,12 @@ Repair commands (pure operations in ``over_ops``):
   clone <src box> --to <x,y | dst box | "4 corners"> [--flip h|v|hv] [--scale s] [--keep all|dark|light|detail]
   nudge <box|region> --by dx,dy [--rotate deg] [--scale s] [--falloff units]
   straighten "x0,y0 x1,y1" [--width units]
+  restore <box|region|"x,y x,y x,y ..."> [--feather px] [--amount 0..1] [--step N]
 """
 from __future__ import annotations
 
 import re
+import shlex
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -119,6 +121,138 @@ def picture(p) -> np.ndarray:
     return np.clip(p.composite("export"), 0, 1).astype(np.float32)
 
 
+def applied_steps(p) -> List[int]:
+    """The steps in the undo history that are applied now (undone ones left out), oldest first."""
+    return [int(s) for s in p._stack().get("applied", [])]
+
+
+def picture_after(p, n: int, check: bool = True, example: Optional[str] = None) -> np.ndarray:
+    """The visible picture (float32 RGB 0..1, like ``picture``) as it was right after step ``n`` (0 = before the
+    first step: the original in over mode), rebuilt from the undo history: each layer file comes from the
+    ``history/<s>/before/`` of the first applied step s > n that snapshotted it (a file absent then is an empty layer),
+    else it is the current file; the layer list, order, visibility and empty flags come from the state.json of the
+    first applied step after n (or the current state when n is the last step).
+
+    ``check``: a step that was undone or never existed raises UsageError (with ``example``, default a restore)."""
+    import json
+    from PIL import Image
+    from . import compose
+    n = int(n)
+    applied = applied_steps(p)
+    if check and n != 0 and n not in applied:
+        last = applied[-1] if applied else 0
+        why = "was undone" if (p.root / "history" / str(n)).exists() else "does not exist"
+        raise UsageError(f"step {n} {why}; the applied steps are "
+                         + (", ".join(str(s) for s in applied[-12:]) if applied else "none yet") + " (0 = the original)",
+                         example or f"pixelcanvas restore 100,100,300,300 --step {max(0, last - 1)}")
+    later = [s for s in applied if s > n]
+    if not later:
+        return picture(p)
+    first = later[0]
+    hroot = p.root / "history"
+    st = json.loads((hroot / str(first) / "before" / "state.json").read_text(encoding="utf-8"))
+    metas = {}
+    for s in later:
+        try:
+            metas[s] = json.loads((hroot / str(s) / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            metas[s] = {"files": [], "absent_before": []}
+    H, W = p.H, p.W
+    layers = {}
+    for e in st["layers"]:
+        rel = f"layers/{e['name']}.png"
+        src = None
+        gone = False
+        for s in later:
+            if rel in metas[s].get("files", []):
+                if rel in metas[s].get("absent_before", []):
+                    gone = True
+                else:
+                    src = hroot / str(s) / "before" / rel
+                break
+        else:
+            src = p.root / rel
+        if gone or e.get("empty") or src is None or not src.exists():
+            layers[e["name"]] = None
+            continue
+        arr = np.asarray(Image.open(src).convert("RGBA"), np.float32) / 255.0
+        layers[e["name"]] = arr if arr.shape[:2] == (H, W) else None
+    bg = tuple(v / 255.0 for v in st.get("paper", (255, 255, 255)))
+    rgb = compose.composite(st["layers"], layers, H, W, background=bg, skip=["sketch"])
+    return np.clip(rgb, 0, 1).astype(np.float32)
+
+
+SPOT_WIN_MIN = 48          # change_spots: the window is max(48 px, 6% of the canvas's short side)
+SPOT_WIN_SHARE = 0.06
+SPOT_VIEW_PX = 640         # a close-up is drawn about this many screen px wide (integer zoom 1..4)
+
+
+def change_spots(ctx: Ctx, rep: Report, before_u8: np.ndarray, after_u8: np.ndarray, step: int, n: int = 2) -> int:
+    """The 1..n spots where a step changed the picture most, each saved full-size as ``VIEW-SPOT:`` (the picture
+    after the step, zoom >= 1, the standard 0-1000 rulers) with the original at the same box as ``VIEW-SPOT-REF:``.
+
+    ``before_u8`` / ``after_u8``: the visible picture before and after the step (uint8 RGB, H x W x 3). The change
+    energy |after - before|^2 is box-filtered over a window of max(48 px, 6% of the short side); the top spot and
+    the next one that does not overlap it (and holds at least a quarter of its energy) are shown, each over a box of
+    twice the window around its centre. The first spot fills ``rep.view_spot`` (when free), the others go to
+    ``rep.spots_extra``; each note names its 0-1000 box. Nothing is added when no pixel changed by more than 6/255.
+    Returns the number of spots added. Callers: ``cli.paint_step`` in over mode (every over-mode pixel command),
+    ``cel``."""
+    import cv2
+    from .cli import _area_note, _ref_view
+    from .project import save_png
+    from . import view
+    p = ctx.project
+    b = np.asarray(before_u8, np.float32)
+    a = np.asarray(after_u8, np.float32)
+    if b.shape != a.shape or b.ndim != 3:
+        return 0
+    H, W = a.shape[:2]
+    dmax = np.abs(a - b).max(-1)
+    if not (dmax > 6).any():
+        return 0
+    win = int(max(SPOT_WIN_MIN, round(SPOT_WIN_SHARE * min(H, W))))
+    win = max(4, min(win, H, W))
+    energy = cv2.blur(((a - b) ** 2).sum(-1), (win, win), borderType=cv2.BORDER_CONSTANT)
+    found = []
+    e = energy.copy()
+    top = float(e.max())
+    for _ in range(max(1, int(n))):
+        k = int(np.argmax(e))
+        cy, cx = divmod(k, W)
+        val = float(e[cy, cx])
+        if val <= 0 or (found and val < 0.25 * top):
+            break
+        x0 = int(np.clip(cx - win, 0, max(0, W - 2 * win)))
+        y0 = int(np.clip(cy - win, 0, max(0, H - 2 * win)))
+        box = (x0, y0, min(W, x0 + 2 * win), min(H, y0 + 2 * win))
+        if found and not (dmax[box[1]:box[3], box[0]:box[2]] > 6).any():
+            break
+        found.append(box)
+        # non-overlapping: no later centre within one box side of this one
+        e[max(0, cy - 2 * win):cy + 2 * win + 1, max(0, cx - 2 * win):cx + 2 * win + 1] = 0
+    if not hasattr(rep, "spots_extra"):
+        rep.spots_extra = []
+    for i, box in enumerate(found, 1):
+        side = max(box[2] - box[0], box[3] - box[1])
+        zoom = float(int(np.clip(SPOT_VIEW_PX // max(1, side), 1, 4)))
+        x0, y0, x1, y1 = box
+        d = dmax[y0:y1, x0:x1]
+        moved = d > 6
+        mean = float(d[moved].mean()) if moved.any() else 0.0
+        pan = view.Panel(np.asarray(after_u8, np.uint8), f"STEP {step}: CHANGE {i} UP CLOSE")
+        path = p.view_path(f"step-{int(step):04d}-spot{i}")
+        save_png(path, view.render([pan], box, max_side=view.MAX_SIDE, zoom=zoom))
+        note = (f"largest change {i}: {_area_note(p, box)}, scale {zoom:g}:1, {100.0 * moved.mean():.0f}% of it "
+                f"changed, mean {mean:.0f}/255")
+        ref = _ref_view(ctx, box, zoom) if p.ref is not None else None
+        if i == 1 and not rep.view_spot:
+            rep.view_spot, rep.view_spot_note, rep.view_spot_ref = p.rel(path), note, ref
+        else:
+            rep.spots_extra.append((p.rel(path), note, ref))
+    return len(found)
+
+
 def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: List[str] = (),
               feather: Optional[float] = DEFAULT_FEATHER, area_px=None, snapshot: Tuple[str, ...] = (),
               on_write: Optional[Callable[[np.ndarray, np.ndarray], None]] = None, pin: bool = True):
@@ -152,8 +286,12 @@ def bake_step(ctx: Ctx, label: str, region: Optional[Region], compute, extra: Li
     changed = np.abs(out - pic).max(-1) > 0.5 / 255
     box = coords.mask_bbox_px(changed) or (region.box_px if region is not None else (0, 0, p.W, p.H))
     box = area_px or coords.pad_box_px(box, p.W, p.H, 0.02, min_side=8)
-    reg = region if region is not None else Region("all", np.ones((p.H, p.W), bool), (0, 0, p.W, p.H),
-                                                   "the picture", False)
+    if region is not None:
+        reg = region
+    elif box[2] - box[0] >= 0.9 * p.W and box[3] - box[1] >= 0.9 * p.H:
+        reg = Region("all", np.ones((p.H, p.W), bool), (0, 0, p.W, p.H), "the picture", False)
+    else:       # a local change of a whole-picture compute (paintout, clone ...): the VIEW shows where it changed
+        reg = Region("changed", np.ones((p.H, p.W), bool), box, "the picture", False)
     reg = Region(reg.name, reg.mask, box, reg.label, reg.named)
 
     def pixel_fn(arr):
@@ -252,7 +390,41 @@ USAGE = {
     "clone": "pixelcanvas clone 300,230,500,560 --to 500,230,650,560",
     "nudge": "pixelcanvas nudge 360,90,410,130 --by 0,-6",
     "straighten": 'pixelcanvas straighten "0,585 650,570" --width 6',
+    "restore": "pixelcanvas restore 100,40,240,120 --feather 6",
 }
+
+
+def _positional(args: List[str], sp: Spec) -> List[str]:
+    """The positional tokens of ``args`` as the shell gave them (options and their values left out)."""
+    out, i = [], 0
+    while i < len(args):
+        t = str(args[i])
+        if t.startswith("-") and len(t) > 1 and not re.match(r"^-\d", t):
+            key = t.lstrip("-").split("=", 1)[0].lower().replace("_", "-")
+            key = sp.alias.get(key, key)
+            if "=" not in t and sp.opts.get(key) == "value":
+                i += 1
+        else:
+            out.append(t)
+        i += 1
+    return out
+
+
+def _area_specs(tokens: List[str], joined: str) -> List[str]:
+    """Several areas when every token is one on its own (a box x0,y0,x1,y1, a quoted polygon "x,y x,y x,y ...", a
+    region name); otherwise the tokens are one area the shell split ("100, 200, 300, 400", unquoted points)."""
+    def whole(t: str) -> bool:
+        if re.search(r"[a-zA-Z]{2,}", t):
+            return " " not in t.strip()
+        n = len(coords._numbers(t))
+        return n == 4 and coords.looks_like_box(t) or (n >= 6 and n % 2 == 0 and " " in t.strip())
+    if len(tokens) >= 2 and all(whole(t) for t in tokens):
+        return list(tokens)
+    return [joined]
+
+
+def _fill_shows(info: dict) -> bool:
+    return float(info.get("seam") or 0) > over_ops.SEAM_SHOWS
 
 
 def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
@@ -261,7 +433,8 @@ def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
               alias={"donor": "from", "source": "from", "src": "from"}, min_pos=1)
     a = parse(args, sp)
     p = _require_canvas(ctx, USAGE["paintout"])
-    region = _area(ctx, a["area"], USAGE["paintout"])
+    specs = _area_specs(_positional(args, sp), a["area"])
+    areas = [_area(ctx, s_, USAGE["paintout"]) for s_ in specs]
     method = str(a.get("method") or "patch").lower()
     method = {"inpaint": "telea", "membrane": "smooth", "grain": "texture", "synth": "texture"}.get(method, method)
     if method not in over_ops.METHODS:
@@ -275,32 +448,68 @@ def cmd_paintout(ctx: Ctx, args: List[str]) -> Report:
     feather = _num(a, "feather", 3.0, 0, 40, ctx, USAGE["paintout"])
     grow = int(_num(a, "grow", 2, 0, 30, ctx, USAGE["paintout"]))
     layer = p.layer_entry(a["layer"])["name"] if a.get("layer") else REPAIR_LAYER
-    info: dict = {}
+    infos: List[dict] = []
 
     def make(base):
-        rgb, al, inf = over_ops.paintout(base, region.mask, method, feather, donor, grow)
-        info.update(inf)
-        return rgb, al
-    rep = _repair_step(ctx, f"paintout {region.label} ({method})", layer, region, make)
-    if info.get("from_why"):
-        rep.lines.insert(1, f"--from not used: {info['from_why']}; searched around the hole instead")
-    if info.get("donor"):
-        dx, dy = info["donor"]
-        src = coords.fmt_box(coords.px_box_to_units(
-            (region.box_px[0] + dx, region.box_px[1] + dy, region.box_px[2] + dx, region.box_px[3] + dy), p.W, p.H))
-        rep.lines.insert(1, f"copied from {src} ({1000 * dx / p.W:+.0f},{1000 * dy / p.H:+.0f} units away"
-                            + (", inside --from" if donor and not info.get("from_why") else
-                               ", the best match of the pixels around it")
-                            + f"; seam colour error {info.get('err', 0):.0f})"
-                            + ("" if donor else "; another source: --from x0,y0,x1,y1"))
-    elif method == "patch":
-        rep.lines.insert(1, f"no window copied: {info.get('why', 'no donor')}; filled with --method texture instead "
-                            "(smooth colours + grain" + (" from the --from box)" if donor else " of the surroundings)"))
-    if info.get("method") == "texture" and info.get("grain") is False:
-        rep.lines.insert(1, "no clean area for grain was found (lines or edges everywhere): the fill is smooth")
+        cur = np.asarray(base, np.float32)
+        changed = np.zeros(base.shape[:2], bool)
+        infos.clear()
+        for reg in areas:      # each area its own repair, each seeing the ones before it
+            rgb, al, inf = over_ops.paintout(np.clip(cur + 0.5, 0, 255).astype(np.uint8), reg.mask, method,
+                                             feather, donor, grow)
+            infos.append(inf)
+            cur = cur * (1 - al[..., None]) + np.asarray(rgb, np.float32) * al[..., None]
+            changed |= al > 1e-4
+        return cur, changed.astype(np.float32)
+    if len(areas) == 1:
+        region = areas[0]
+        label = f"paintout {region.label} ({method})"
+    else:
+        m = np.zeros((p.H, p.W), bool)
+        for r in areas:
+            m |= r.mask
+        region = Region("areas", m, coords.mask_bbox_px(m), f"{len(areas)} areas", False)
+        label = f"paintout {len(areas)} areas ({method})"
+    rep = _repair_step(ctx, label, layer, region, make)
+    lines = []
+    for k, (reg, info) in enumerate(zip(areas, infos), 1):
+        tag = f"area {k} ({reg.label}): " if len(areas) > 1 else ""
+        if info.get("from_why"):
+            lines.append(f"{tag}--from not used: {info['from_why']}; searched around the hole instead")
+        if info.get("donor"):
+            dx, dy = info["donor"]
+            src = coords.fmt_box(coords.px_box_to_units(
+                (reg.box_px[0] + dx, reg.box_px[1] + dy, reg.box_px[2] + dx, reg.box_px[3] + dy), p.W, p.H))
+            lines.append(f"{tag}copied from {src} ({1000 * dx / p.W:+.0f},{1000 * dy / p.H:+.0f} units away"
+                         + (", inside --from" if donor and not info.get("from_why") else
+                            ", the best match of the pixels around it")
+                         + f"; seam colour error {info.get('err', 0):.0f})"
+                         + ("" if donor else "; another source: --from x0,y0,x1,y1"))
+        elif method == "patch":
+            lines.append(f"{tag}no window copied: {info.get('why', 'no donor')}; filled with --method texture "
+                         "instead (smooth colours + grain" + (" from the --from box)" if donor else
+                                                             " of the surroundings)"))
+        if info.get("method") == "texture" and info.get("grain") is False:
+            lines.append(f"{tag}no clean area for grain was found (lines or edges everywhere): the fill is smooth")
+        if info.get("left_out"):
+            lines.append(f"{tag}{info['left_out']}% of the border is another colour (a frame, a trim, an edge): "
+                         "not used as a source, the fill takes the surface's own colour"
+                         + (f"; {info['kept_edge_px']} px of that edge inside the area kept"
+                            if info.get("kept_edge_px") else ""))
+        if info.get("seam") is not None:
+            sv = float(info["seam"])
+            other = "smooth" if info.get("method") != "smooth" else "texture"
+            lines.append(f"{tag}fill vs surroundings: colour step {sv:.0f} at the seam "
+                         + (f"(<= {over_ops.SEAM_SHOWS:.0f}: it blends)" if not _fill_shows(info) else
+                            f"(> {over_ops.SEAM_SHOWS:.0f}: it shows; undo, or try --method {other}, or a box that "
+                            "stays off the frame / edge)"))
+    for k, ln in enumerate(lines):
+        rep.lines.insert(1 + k, ln)
+    bad = [i for i in infos if _fill_shows(i)]
     rep.next = ("pixelcanvas look " + coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(
-        region.box_px, p.W, p.H, 0.5, 48), p.W, p.H)) + " --show both   (compare with the original; undo if it "
-                "reads worse)")
+        region.box_px, p.W, p.H, 0.5, 48), p.W, p.H)) + " --show both   ("
+                + ("the fill shows at its seam: undo if it reads worse than the original" if bad else
+                   "compare with the original; undo if it reads worse") + ")")
     return rep
 
 
@@ -432,6 +641,47 @@ def cmd_straighten(ctx: Ctx, args: List[str]) -> Report:
     return rep
 
 
+def cmd_restore(ctx: Ctx, args: List[str]) -> Report:
+    """``restore <area> [--feather px] [--amount 0..1] [--step N]``: the original's pixels (or the picture as it was
+    after step N) come back inside the area, faded in over --feather px at its edge; one undoable step."""
+    usage = USAGE["restore"]
+    sp = Spec(usage, ["area*"], {"feather": "value", "amount": "value", "step": "value"},
+              alias={"soft": "feather", "strength": "amount", "opacity": "amount", "from-step": "step",
+                     "at": "step"}, min_pos=1)
+    a = parse(args, sp)
+    p = _require_canvas(ctx, usage)
+    if not is_over(p):
+        raise UsageError("restore puts the original back in over mode (the original lives on the paper layer)",
+                         "pixelcanvas new pic --ref picture.png --mode over")
+    region = _area(ctx, a["area"], usage)
+    amount = _num(a, "amount", 1.0, 0, 1, ctx, usage)
+    feather = _num(a, "feather", DEFAULT_FEATHER, 0, 60, ctx, usage)
+    n = 0
+    if a.get("step") is not None:
+        n = int(round(coords.parse_float(a["step"], "step", 0, 10 ** 7, ctx.notes, usage)))
+    src = picture_after(p, n, check=True)
+    what = "the original" if n == 0 else f"the picture after step {n}"
+    stats: dict = {}
+
+    def compute(pic):
+        out = pic + (src - pic) * float(amount)
+        m = region.mask
+        d = np.abs(src - pic).max(-1)[m] * 255.0
+        stats["differ"] = float((d > 6).mean()) if d.size else 0.0
+        stats["mean"] = float(d[d > 6].mean()) if (d > 6).any() else 0.0
+        return out
+    lbl = f"restore {region.label} to {what}" + (f" amount {amount:g}" if amount < 1 else "")
+    rep = bake_step(ctx, lbl, region, compute, feather=feather)
+    f_px = feather if feather is not None else auto_feather(region.mask)
+    rep.lines.insert(1, f"{what} back in {region.label}: {100 * stats.get('differ', 0):.0f}% of the area differed "
+                        f"(mean {stats.get('mean', 0):.0f}/255 there) and {100 * amount:.0f}% of that difference "
+                        f"was returned; seam faded over {f_px:.0f} px")
+    rep.next = ("pixelcanvas look " + coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(
+        region.box_px, p.W, p.H, 0.3, 48), p.W, p.H)) + " --show both   (the original is back inside; the seam "
+                "should not show)")
+    return rep
+
+
 def smooth(ctx: Ctx, a: dict, region: Region) -> Report:
     """``smooth`` in over mode: an edge-preserving smoothing of the visible picture inside the region (grain,
     speckle and photographic noise melt, outlines and object edges stay)."""
@@ -489,13 +739,21 @@ HELP_NOTES = {
                  "texture (smooth + the grain of the surroundings: large areas, floors, walls, cast shadows) | telea | "
                  "ns (OpenCV inpainting)",
                  "--from x0,y0,x1,y1: the source box (patch: the moved hole must fit in it; texture: the grain comes "
-                 "from it); --feather px (default 3); --grow px around the area (default 2, 0 for tight polygons)"],
+                 "from it); --feather px (default 3); --grow px around the area (default 2, 0 for tight polygons)",
+                 "several areas in one call (several boxes, several quoted polygons): each is repaired on its own, "
+                 "one undoable step"],
+    "restore": ["restore <box|\"x,y x,y x,y ...\" (filled)|region>: the original's pixels come back inside the area "
+                "(over mode; one undoable step)",
+                "--feather px: the seam fades in over px inside the area (default 8% of its short side, 3-24 px); "
+                "--amount 0..1 returns part of the way (default 1); --step N: the picture as it was after step N "
+                "(0 = the original)"],
 }
 for _k, _v in HELP_NOTES.items():
     from . import cli as _cli
     _cli.HELP_NOTES.setdefault(_k, _v)
 
-COMMANDS = {"paintout": cmd_paintout, "clone": cmd_clone, "nudge": cmd_nudge, "straighten": cmd_straighten}
+COMMANDS = {"paintout": cmd_paintout, "clone": cmd_clone, "nudge": cmd_nudge, "straighten": cmd_straighten,
+            "restore": cmd_restore, "revert": cmd_restore}
 
 
 # ---------------------------------------------------------------------------------------------- workflow
@@ -511,4 +769,22 @@ def next_action(p) -> Tuple[str, str]:
                     "pixelcanvas tells")
         return ("repair or redraw the next spot, compare with the original (look <box> --show both), then export",
                 "pixelcanvas export final.png")
-    return (f"exported to {st['exported']}; more fixes go on top, then export again", "pixelcanvas look --show both")
+    out = _short_path(st["exported"])
+    from .workflow_draw import _export_stale
+    if _export_stale(p):
+        return (f"changed since the export to {out}: export again", "pixelcanvas export " + shlex.quote(out))
+    if not st.get("finished"):
+        return (f"exported to {out}; compare the whole picture with the original (look --show both), then close "
+                "the session", "pixelcanvas stage done")
+    return (f"finished and exported to {out}; a further fix goes on top, then export again",
+            "pixelcanvas look --show both")
+
+
+def _short_path(path: str) -> str:
+    """The exported file as the user would type it: relative to the working folder when it is inside it."""
+    import os
+    try:
+        rel = os.path.relpath(str(path))
+    except ValueError:
+        return str(path)
+    return rel if not rel.startswith("..") else str(path)
