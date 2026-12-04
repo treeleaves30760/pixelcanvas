@@ -49,7 +49,9 @@ What good looks like: low detail is fewer, bigger flat shapes with smooth anti-a
 stair steps (a distant street is still buildings, windows and trees, as clear shapes); hair keeps the person's
 priority to the tips; one clear focal zone (the face and what the character does), a supporting zone, then rest; the
 figure never looks pasted on (keep the gap moderate: raise `bg_near` / `bg_far` or lower `body`); key props stay
-readable. Lettering (signs, timetables, big titles) keeps full detail by itself; a `quiet` box overrides it.
+readable. Lettering (signs, timetables, whole titles to their end letters, rows tilted up to about 14 degrees)
+keeps full detail by itself; a `quiet` box overrides it. Small, blurred or steeply tilted lettering (a banner in a
+photo-like background) is not found: `focus <its box> --level 1` after the render.
 
 What each level looks like (a dragon over a valley, a sword fighter, a classroom, a station, a poster, a neon street):
 from 0.82 up the original pixels (a figure at `body` 0.85 is untouched: no shapes on skin or faces); 0.75 mild flat
@@ -67,5 +69,6 @@ old renderer on a classroom at 0.6 / 0.5; the defaults stay at 0.033). For eithe
 `bg_far` or `focus <area> --level 0.75`.
 After a refocus, `pixelcanvas focus <box> --level 1` gives that spot the original back on the same map, `fx` grain or
 paper staying on top; retouches made after decompose are pinned and stay, and the report counts them:
-`pixelcanvas restore <box>` puts the original back there too. `focus clear` returns to the picture as it was
-decomposed.
+`pixelcanvas restore <box>` puts the original back there too. A later `refocus` run applies those focus edits again
+on its new map and says so (`kept 2 earlier focus edits (...)`); `focus clear` drops them and returns to the
+picture as it was decomposed.

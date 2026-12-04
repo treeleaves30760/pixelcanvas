@@ -17,9 +17,9 @@ MEASURED = {"simplify": "lower --amount (0.25) or undo", "deai": "lower --amount
 USAGE = {
     "cel": "pixelcanvas cel --keep 380,40,640,260",
     "simplify": "pixelcanvas simplify --keep 150,0,600,1000 --amount 0.4 --focus 380,180",
-    "reink": "pixelcanvas reink 150,0,600,1000 --weight 1.2",
+    "reink": "pixelcanvas reink 150,0,600,1000 --keep 380,40,640,260",
     "grade": "pixelcanvas grade --amount 0.6",
-    "matte": "pixelcanvas matte 150,300,600,1000",
+    "matte": "pixelcanvas matte 150,300,600,1000 --keep 420,60,470,110",
     "deai": 'pixelcanvas deai --figure 150,0,600,1000 --focus 380,180',
 }
 
@@ -27,9 +27,9 @@ OPTS = {
     "cel": {"strength": "value", "amount": "value", "focus": "value", "keep": "value", "fine": "value",
             "ground": "flag", "flat": "flag"},
     "simplify": {"amount": "value", "focus": "value", "keep": "value"},
-    "reink": {"weight": "value", "amount": "value", "contrast": "value"},
+    "reink": {"weight": "value", "amount": "value", "contrast": "value", "keep": "value"},
     "grade": {"amount": "value", "knee": "value"},
-    "matte": {"amount": "value"},
+    "matte": {"amount": "value", "keep": "value", "size": "value", "objects": "flag"},
     "deai": {"figure": "value", "focus": "value", "amount": "value", "recipe": "value"},
 }
 
@@ -71,10 +71,26 @@ NOTES = {
               "highlight or shadow shapes inside one material, not textures); the old light fringe beside a line is "
               "absorbed; never on a light plain ground or the fringe beside it; --weight line width factor; --contrast the "
               "smallest edge step to ink (default 20; 45 inks only the strongest outlines, below 15 the mouth and "
-              "grey marks get inked too)"],
+              "grey marks get inked too); never inside an open mouth (a pink or dark hollow in the face holding "
+              "light teeth: teeth and lips keep their drawing) and never a second line beside an existing one running "
+              "the same way (a contour 1-2 px off the face's outline re-inks that outline on its centre, one 2-4 px "
+              "off is skipped: no doubled jaw); --keep <area> (box, polygon or region; several areas in one argument) "
+              "keeps the original exactly there"],
     "grade": ["calmer palette: big saturated fields lose chroma most, small accents and the key light keep theirs; "
               "darks share one coloured dark; --amount 0-1"],
-    "matte": ["glossy highlights (specular streaks on skin, lacquered shoes) flattened to a matte sheen"],
+    "matte": ["lowers glossy highlights toward their own material's level and colour, inside that material only: the "
+              "figure is cut into parts by its dark lines and colour edges; in each part a pixel lighter (or more "
+              "bleached) than the mean of its part round it (over --size, default 25 in 0-1000 units, leaving out "
+              "tones far darker) is pulled 65% of the way down (--amount 1), a per-pixel tone change (edges stay "
+              "crisp). For specular streaks on skin, cloth, lacquered shoes and chrome armour (polished plate, "
+              "--amount 1: the lowered streaks' peak L* 98-100 -> 80-86, metal brighter than L* 90 4.8% -> 2.9%, "
+              "the metal's darkest 5% kept: painted metal; pure-white rims along the outline stay). Never written: "
+              "the plain ground and its fringe (0 px), the lines, a light shape ringed by an outline or by a much "
+              "darker material (a white clip, a glowing logo, a print), a part that is mostly light (a blade); kept "
+              "unless --objects: the shine of glossy objects (a highlight on a saturated material: glass, gems, "
+              "gold, sauce glaze, fruit, coloured hair; or on a white material: rice, porcelain); --keep <area> "
+              "keeps the original exactly there. Reports the highlights' L* mean and peak before -> after and the "
+              "dark end (darkest 5% L*)"],
     "deai": ["the recipe: grade, simplify (focus), matte + cel + reink inside --figure; --recipe \"op [box] "
              "--opt v; ...\" runs your own ops (cel simplify reink grade matte)"],
 }
@@ -108,6 +124,22 @@ def _point(C, val, notes, usage):
     xy = C.coords.parse_point(str(val), notes, usage) if hasattr(C.coords, "parse_point") else \
         tuple(float(v) for v in str(val).replace(" ", "").split(","))
     return float(xy[0]) / 1000.0, float(xy[1]) / 1000.0
+
+
+def _keep_area(ctx, a, name: str):
+    """reink / matte --keep <area>: the shared over-mode area parser (box, polygon, region; several areas in one
+    argument), a box outside over mode."""
+    if not a.get("keep"):
+        return None
+    C = _cli()
+    p = ctx.project
+    from . import over as _over
+    if _over.is_over(p):
+        return _over._area(ctx, str(a["keep"]), USAGE[name]).mask
+    kb = C.coords.box_to_px(C.coords.parse_box(str(a["keep"]), ctx.notes, USAGE[name]), p.W, p.H)
+    km = np.zeros((p.H, p.W), bool)
+    km[kb[1]:kb[3], kb[0]:kb[2]] = True
+    return km
 
 
 def _run(ctx, name: str, args: List[str]):
@@ -147,11 +179,15 @@ def _run(ctx, name: str, args: List[str]):
         kw = dict(amount=num("amount", 0.4, 0, 1), focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]))
     elif name == "reink":
         kw = dict(weight=num("weight", 1.0, 0.2, 4), amount=num("amount", 0.85, 0, 1),
-                  min_contrast=num("contrast", 20.0, 4, 80))
+                  min_contrast=num("contrast", 20.0, 4, 80), keep=_keep_area(ctx, a, name))
     elif name == "grade":
         kw = dict(amount=num("amount", 0.6, 0, 1), knee=num("knee", 22.0, 5, 80))
     elif name == "matte":
-        kw = dict(amount=num("amount", 0.7, 0, 1))
+        sz = num("size", None, 2, 200)
+        kw = dict(amount=num("amount", 0.7, 0, 1), keep=_keep_area(ctx, a, name),
+                  size=None if sz is None else sz * max(p.W, p.H) / 1000.0)
+        if a.get("objects"):
+            kw["objects"] = True
     notes: List[str] = []
     soft = {"soft": False}
     seen: Dict[str, np.ndarray] = {}
@@ -163,6 +199,18 @@ def _run(ctx, name: str, args: List[str]):
         m = lowdetail.mush(before, after)
         soft["soft"] = bool(m.get("soft"))
         notes.extend(reversed(lowdetail.mush_lines(m, MEASURED[op])))
+        from . import rebuild
+        g = rebuild.ground(before)
+        if g.get("found"):
+            # a plain-ground figure: black must stay black; and deai is not the route there
+            fig = ~np.asarray(g["mask"], bool)
+            notes.extend(lowdetail.dark_end_lines(lowdetail.dark_end(before, after, fig),
+                                                  "undo, or keep the dark cloth and hair out (--keep)"))
+            soft["plain"] = True
+            if op == "deai":
+                notes.append("plain ground: the deai recipe is not the route for a figure on a plain ground (blind "
+                             "votes prefer the original to it there); undo, then retouch.md section 3: tells, "
+                             "cel --ground, and local ops on the figure's tells")
 
     def pixel_fn(arr: np.ndarray) -> np.ndarray:
         pic = p.composite("export")
@@ -227,6 +275,8 @@ def _run(ctx, name: str, args: List[str]):
                     "deai": "pixelcanvas undo   (then deai again with --amount 0.6)"}[name]
     elif not getattr(rep, "worse", None):
         rep.next = nxt
+    if name == "deai" and soft.get("plain"):
+        rep.next = "pixelcanvas undo   (a plain-ground figure: retouch.md section 3, starting with tells)"
     if name == "cel" and "before" in seen and not kw.get("ground_only"):
         _damage_spots(ctx, rep, seen["before"], seen["after"], mask, 1 + len(notes))
     if name == "cel" and kw.get("ground_only"):

@@ -12,6 +12,13 @@ from . import coords, overhand, overpaint
 
 # hairmass leaves the hair as it was below this share of the fine structure (see the hairmass guard)
 HAIR_FINE_KEPT = 0.55
+# with no --amount, hairmass takes the strongest of HAIR_AMOUNTS that keeps HAIR_FINE_TARGET of the fine structure:
+# the hair the sessions accepted (anime-cafe-12 at --amount 0.7, fantasy-mage-42 at 0.5, both --gloss 0) kept 67% and
+# 69% of it and 89% / 85% of the sun patches' edge contrast; the rejected full-strength default kept 53% / 41%
+# (edge contrast 84% / 69%); 0.6 on the mage hair kept 64%
+HAIR_AMOUNTS = (0.7, 0.6, 0.5, 0.4, 0.3)
+HAIR_FINE_TARGET = 0.65
+HAIR_GLOSS = 0.0           # thin highlight streaks (the sun patches' bright strands) stay; 1 merges them
 
 USAGE = {
     "flatten": 'pixelcanvas flatten "0,600 270,600 275,1000 0,1000" --values 3',
@@ -53,12 +60,17 @@ NOTES = {
     "hairmass": ["groups spaghetti strands into a few clean locks: gaps and glossy streaks thinner than --merge units "
                  "close, the hair is smoothed along its own strand flow over --length units, the strongest lock "
                  "separations stay as clean lines (--keep share, default 0.08); --gloss 0 keeps thin highlight "
-                 "streaks, 1 merges them. Box or polygon inside the hair mass: the outer silhouette and flyaways "
-                 "outside it stay. When the merged locks would come out blurred (the smoothly graded share jumps, or less "
-                 "than 55% of the fine structure stays), the hair is left as it was and the report says so"],
+                 "streaks (default), 1 merges them. Box, polygon or region inside the hair mass: the outer silhouette and "
+                 "flyaways outside it stay. --amount 0-1: with none given, the strongest of 0.7/0.6/0.5/0.4/0.3 that "
+                 "keeps 65% of the hair's fine structure (lock borders, strand lines, sun patches' edges). When the "
+                 "merged locks would come out blurred (the smoothly graded share jumps, or less than 55% of the fine "
+                 "structure stays at the --amount given), the hair is left as it was and NEXT names an amount that "
+                 "keeps it crisp"],
     "folds": ["--calm: over-busy zigzag folds: the small fold wedges (dark and light, against the cloth's smooth "
               "shading) are painted over with the cloth tone around each one, the --keep N biggest dark folds (and "
-              "N/2 light) stay; buttons, prints and other colours stay; --scale units of the cloth's base shading"],
+              "N/2 light) stay; it works inside one material, the area's main cloth colour: trims, skin, buttons, prints, "
+              "drawn lines and other colours stay and are never a source (under half the area in one colour: the "
+              "area is left as it was); --scale units of the cloth's base shading"],
     "hand2d": ["redraws a malformed hand at the box in 2D, in the picture's style: the old hand (its skin past the "
                "wrist) painted out, a new hand built from a posed 3D hand skeleton and drawn flat: skin base + one cel "
                "shadow tier (lit from the side the old hand was lit from), a coloured outline at the picture's own "
@@ -166,13 +178,8 @@ def _run(ctx, name: str, args: List[str]):
                 return overpaint.castshadow(base, mask, num("strength", 0.4, 0, 0.95), units(num("softness", 5, 0, 80)),
                                             _colour(p, a.get("color"), usage), frm, num("fade", 0.7, 0, 1))
         elif name == "hairmass":
-            def make(base):
-                rgb, al = overpaint.hairmass(base, mask, units(num("merge", 3.0, 0.5, 40)),
-                                             units(num("length", 8, 1, 120)), num("amount", 1.0, 0, 1),
-                                             num("gloss", 0.6, 0, 1), num("keep", 0.08, 0, 0.5),
-                                             units(num("feather", 4, 0, 40)))
-                # locks must come out as shapes with clean borders: when the hair turned into soft gradient
-                # (lowdetail.mush), the hair is left as it was
+            def judge(base, rgb, al):
+                """lowdetail.mush inside the hair plus the fine structure kept (mean |Laplacian| of lightness)."""
                 from . import lowdetail
                 b = np.asarray(base, np.float32)[..., :3] / 255.0
                 a3 = np.clip(al, 0, 1)[..., None]
@@ -180,16 +187,49 @@ def _run(ctx, name: str, args: List[str]):
                 area = (al > 0.05) & mask
                 mz = lowdetail.mush(b, aft, area=area)
                 # a blur along the strands keeps the graded share low but wipes the lock borders: the fine
-                # structure (mean |Laplacian| of lightness) inside the hair; the session-rejected banner hair kept
-                # 50% of it, the accepted idol and banner locks 59% and 60%
+                # structure inside the hair; the session-rejected banner hair kept 50% of it, the accepted idol and
+                # banner locks 59% and 60%
                 if area.sum() >= 64:
                     lap = lambda x: np.abs(cv2.Laplacian(x.mean(-1).astype(np.float32), cv2.CV_32F))[area].mean()  # noqa: E731
                     mz["fine_kept"] = float(lap(aft) / max(1e-6, lap(b)))
                     mz["blurred"] = mz["fine_kept"] < HAIR_FINE_KEPT
+                return mz
+
+            def make(base):
+                # the merged locks at full strength; --amount only scales the alpha (the op is linear in it)
+                rgb, al1 = overpaint.hairmass(base, mask, units(num("merge", 3.0, 0.5, 40)),
+                                              units(num("length", 8, 1, 120)), 1.0,
+                                              num("gloss", HAIR_GLOSS, 0, 1), num("keep", 0.08, 0, 0.5),
+                                              units(num("feather", 4, 0, 40)))
+                if a.get("amount") is not None:
+                    amt = num("amount", 1.0, 0, 1)
+                    mz = judge(base, rgb, al1 * amt)
+                    mz["amount"] = amt
+                    if mz.get("soft") or mz.get("blurred"):
+                        # name a strength that keeps the locks crisp, if there is one
+                        for t in HAIR_AMOUNTS:
+                            if t < amt:
+                                m2 = judge(base, rgb, al1 * t)
+                                if not m2.get("soft") and m2.get("fine_kept", 1.0) >= HAIR_FINE_TARGET:
+                                    mz["works"] = (t, m2.get("fine_kept", 1.0))
+                                    break
+                else:
+                    mz, amt = None, 0.0
+                    for t in HAIR_AMOUNTS:      # the strongest that keeps the hair crisp
+                        m2 = judge(base, rgb, al1 * t)
+                        m2["amount"], m2["auto"] = t, True
+                        if mz is None:
+                            mz = m2
+                        if not m2.get("soft") and m2.get("fine_kept", 1.0) >= HAIR_FINE_TARGET:
+                            mz, amt = m2, t
+                            break
+                    else:
+                        mz["soft"] = mz.get("soft") or False
+                        mz["blurred"] = True
                 info["mush"] = mz
                 if mz.get("soft") or mz.get("blurred"):
-                    return base, np.zeros_like(al)
-                return rgb, al
+                    return base, np.zeros_like(al1)
+                return rgb, al1 * amt
         elif name == "folds":
             if not a.get("calm"):
                 ctx.notes.append("folds: --calm is the mode (softens the minor fold wedges)")
@@ -222,7 +262,13 @@ def _run(ctx, name: str, args: List[str]):
                 info.update(inf)
                 return rgb, al
         label = f"{name} {region.label}"
-    rep = over._repair_step(ctx, label, layer, region, make, extra)
+    # the area ops that fade themselves in report the seam at the area's edge (over.seam_lines)
+    seam_f = {"flatten": ("feather", 4), "unshadow": ("feather", 4), "hairmass": ("feather", 4),
+              "folds": (None, 3.0)}.get(name)
+    seam_px = None
+    if seam_f is not None:
+        seam_px = units(num(seam_f[0], seam_f[1], 0, 40)) if seam_f[0] else seam_f[1]
+    rep = over._repair_step(ctx, label, layer, region, make, extra, seam_feather=seam_px)
     if name in ("hand2d", "finger") and info.get("skin") is not None:
         hexs = lambda v: coords.hex_colour(np.asarray(v))  # noqa: E731
         rep.lines.insert(1, f"colours: skin {hexs(info['skin'])}  shadow {hexs(info['shadow'])}  line "
@@ -234,20 +280,44 @@ def _run(ctx, name: str, args: List[str]):
         lines = lowdetail.mush_lines(mz, "lower --merge (2) and --length (4), or leave the hair as it is",
                                      "inside the hair")
         if "fine_kept" in mz:
-            lines.append(f"fine structure (lock borders, strand lines) kept: {100 * mz['fine_kept']:.0f}% "
+            lines.append(f"fine structure (lock borders, strand lines) kept: {100 * mz['fine_kept']:.0f}% at amount "
+                         f"{mz.get('amount', 1.0):g}, gloss {num('gloss', HAIR_GLOSS, 0, 1):g} "
                          f"(below {100 * HAIR_FINE_KEPT:.0f}% the locks read blurred)")
+        if mz.get("auto"):
+            ladder = "/".join(f"{t:g}" for t in HAIR_AMOUNTS)
+            lines.append(f"amount {mz['amount']:g}: the strongest of {ladder} that keeps "
+                         f"{100 * HAIR_FINE_TARGET:.0f}% of the fine structure (--amount sets it)"
+                         if not (mz.get("soft") or mz.get("blurred")) else
+                         f"no amount of {ladder} keeps {100 * HAIR_FINE_TARGET:.0f}% of the fine structure")
         if mz.get("soft") or mz.get("blurred"):
             lines.append("hairmass left the hair as it was: the merged locks came out soft, not crisp")
         rep.lines[1:1] = lines
     if name == "folds":
-        rep.lines.insert(1, f"painted over {info.get('dark', 0)} dark and {info.get('light', 0)} light minor "
-                            f"wedges; kept {info.get('kept', 0)} major folds")
+        share = 100 * float(info.get("cloth", 1.0))
+        if info.get("refused"):
+            rep.lines.insert(1, f"folds left the area as it was: only {share:.0f}% of it is one cloth colour (below "
+                                f"{100 * overpaint.FOLD_CLOTH_MIN:.0f}%: trims, skin or another garment fill the rest)")
+        else:
+            rep.lines.insert(1, f"painted over {info.get('dark', 0)} dark and {info.get('light', 0)} light minor "
+                                f"wedges; kept {info.get('kept', 0)} major folds; worked inside the cloth's own colour "
+                                f"({share:.0f}% of the area): trims, skin, prints and drawn lines left as they are")
     box = coords.fmt_box(coords.px_box_to_units(coords.pad_box_px(region.box_px, p.W, p.H, 0.4, 48), p.W, p.H))
-    rep.next = NEXT[name].replace("<area>", box)
+    rep.next = over.seam_next(p, rep, NEXT[name].replace("<area>", box))
+    if name == "folds" and info.get("refused"):
+        rep.next = (f"pixelcanvas look {box} --show canvas   (nothing changed; then folds <a box or polygon inside "
+                    "one garment, off its trims> --calm)")
     if name == "hairmass" and (info.get("mush", {}).get("soft") or info.get("mush", {}).get("blurred")):
-        gentle = a.get("merge") is not None and float(str(a.get("merge"))) <= 2
-        rep.next = ("pixelcanvas undo   (nothing changed: this hair is best left as drawn)" if gentle else
-                    "pixelcanvas undo   (nothing changed; or hairmass again with --merge 2 --length 4)")
+        import shlex
+        works = info["mush"].get("works")
+        if works:
+            rep.next = (f"pixelcanvas hairmass {shlex.quote(str(a['area']))} --amount {works[0]:g} --gloss {num('gloss', HAIR_GLOSS, 0, 1):g}   "
+                        f"(nothing changed; at --amount {works[0]:g} the hair keeps {100 * works[1]:.0f}% of its fine "
+                        "structure)")
+        else:
+            # hairmass would blur this hair; calm thins its hair-thin strands and keeps lock outlines exact (vtuber
+            # hair: fine detail 1.34 -> 1.19 at 0.8, edge width 1.55 -> 1.52, against hairmass 1.15 and 1.55 -> 1.65)
+            rep.next = (f"pixelcanvas calm {shlex.quote(str(a['area']))} --amount 0.8   (nothing changed: hairmass "
+                        "would blur these locks; calm thins the strands and keeps the lock outlines)")
     return rep
 
 

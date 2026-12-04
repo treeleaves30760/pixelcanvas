@@ -333,6 +333,10 @@ def hairmass(img: np.ndarray, mask: np.ndarray, merge: float = 3.0, length: floa
 
 # ------------------------------------------------------------------------------------------------ folds
 
+FOLD_CLOTH_AB = 10.0       # calm_folds: the cloth = the area's pixels within this a,b distance of its median colour
+FOLD_CLOTH_MIN = 0.5       # below this share of the area in one material, calm_folds leaves it (a box over trims)
+
+
 def calm_folds(img: np.ndarray, mask: np.ndarray, keep: int = 4, amount: float = 1.0, scale: float = 12.0,
                feather: float = 3.0, min_depth: float = 3.0) -> Tuple[np.ndarray, np.ndarray, dict]:
     """Minor fold wedges inside ``mask`` (dark and light shapes against the cloth's smooth shading over ``scale`` px,
@@ -346,12 +350,24 @@ def calm_folds(img: np.ndarray, mask: np.ndarray, keep: int = 4, amount: float =
     lab = _lab(crop)
     L = lab[..., 0]
     s = max(2.0, float(scale))
-    base = _mblur(lab, m, s)
+    # one material: the cloth is the area's main colour (its median a,b); trims, skin, prints and anything else of
+    # another colour are neither painted nor used as a source, so nothing of theirs smears into the cloth
+    med = np.median(lab[m][:, 1:], 0)
+    cloth = m & (np.hypot(lab[..., 1] - med[0], lab[..., 2] - med[1]) < FOLD_CLOTH_AB)
+    # drawn lines (seams, the outline) are neutral like white or grey cloth but are not cloth: kept, never a source
+    from .over_ops import line_pixels
+    ink = line_pixels(crop, 22.0) & (L < float(np.median(L[cloth])) - 35.0) if cloth.any() else np.zeros_like(m)
+    cloth &= ~(cv2.dilate(ink.astype(np.uint8), _disk(1)) > 0)
+    info = {"dark": 0, "light": 0, "kept": 0, "cloth": float(cloth.sum()) / max(1, int(m.sum()))}
+    if info["cloth"] < FOLD_CLOTH_MIN:
+        info["refused"] = True
+        return np.asarray(img, np.float32), np.zeros(mask.shape, np.float32), info
+    other = cv2.dilate((m & ~cloth).astype(np.uint8), _disk(2)) > 0
+    base = _mblur(lab, cloth, s)
     det = L - base[..., 0]
-    info = {"dark": 0, "light": 0, "kept": 0}
     paint = np.zeros(L.shape, bool)
     for sign, key, nkeep in ((-1, "dark", int(keep)), (1, "light", max(0, int(keep) // 2))):
-        blob = (sign * det > min_depth) & m
+        blob = (sign * det > min_depth) & cloth
         blob = cv2.morphologyEx(blob.astype(np.uint8), cv2.MORPH_OPEN, _disk(1)) > 0
         n, cc, st, _ = cv2.connectedComponentsWithStats(blob.astype(np.uint8), connectivity=8)
         if n <= 1:
@@ -363,9 +379,10 @@ def calm_folds(img: np.ndarray, mask: np.ndarray, keep: int = 4, amount: float =
         edge = np.zeros(n, bool)
         border = m & ~(cv2.erode(m.astype(np.uint8), _disk(1)) > 0)
         edge[np.unique(cc[border])] = True
+        edge[np.unique(cc[other])] = True          # touches another material (a trim, skin): not a cloth wedge
         # beside a strongly coloured thing (a button, a print): its halo, not a fold
         chroma = np.hypot(lab[..., 1], lab[..., 2])
-        near_col = cv2.dilate((chroma > np.median(chroma[m]) + 18).astype(np.uint8), _disk(4)) > 0
+        near_col = cv2.dilate((chroma > np.median(chroma[cloth]) + 18).astype(np.uint8), _disk(4)) > 0
         hue_off = np.maximum(hue_off, 100.0 * np.bincount(cc.ravel(), weights=near_col.ravel().astype(float),
                                                           minlength=n) / np.maximum(st[:, 4], 1))
         score = depth.copy()
@@ -374,7 +391,7 @@ def calm_folds(img: np.ndarray, mask: np.ndarray, keep: int = 4, amount: float =
         major = set(order[:nkeep])
         minor = np.zeros(n, bool)
         for i in range(1, n):
-            if i in major or hue_off[i] > 10.0 or edge[i] or st[i, 4] > 0.15 * m.sum():
+            if i in major or hue_off[i] > 10.0 or edge[i] or st[i, 4] > 0.15 * cloth.sum():
                 continue
             minor[i] = True
         info[key] = int(minor.sum())
@@ -382,8 +399,8 @@ def calm_folds(img: np.ndarray, mask: np.ndarray, keep: int = 4, amount: float =
         paint |= minor[cc]
     if not paint.any():
         return np.asarray(img, np.float32), np.zeros(mask.shape, np.float32), info
-    hole = (cv2.dilate(paint.astype(np.uint8), _disk(2)) > 0) & m
-    known = m & ~hole
+    hole = (cv2.dilate(paint.astype(np.uint8), _disk(2)) > 0) & cloth
+    known = cloth & ~hole
     fill = _fill_field(f, known, hole | known)
     # each wedge takes one flat tone (the cloth around it), not a gradient smear
     n, cc = cv2.connectedComponents(hole.astype(np.uint8), connectivity=8)

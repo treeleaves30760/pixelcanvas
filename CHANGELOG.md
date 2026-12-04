@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- `cel --ground` keeps soft effects drawn on the plain ground (a glow ring, a drop shadow, haze) and white that
+  belongs to the drawing (a letter's outline, a die-cut sticker border) as their own pixels, and reports the share
+  kept; fine marks on the ground stay; the face guess says `finest at ... unsure` when it finds no eye pair (then
+  `--fine <face box>`); from `--strength 0.7` dark material (a navy dress) is smoothed too, fold steps kept.
+  `rebuild.clean_ground(img, mask)` gives what `cel --ground` writes (restore uses it).
+- `pixelcanvas calm [area] [--amount 0.45] [--keep <area>] [--focus x,y]`: thins fine detail (grime, speckle,
+  scratches, paper grain, knit, faint strands inside a hair mass) without blur or flat blocks: a weak mark with no
+  strong mark near it goes to an edge-aware base, strong marks (lines, seams, chips, trims, fold edges, lock
+  outlines) keep their pixels exactly. Lettering, line art, small lights, the eyes, a plain ground and, over the
+  whole picture (`calm all`), the faces keep their pixels. Report: fine detail before -> after, strong edges kept
+  exactly and their worst contrast loss, edge width (never higher), new hard edges, dark end, with WARNINGs naming a
+  box. At 0.45 on mecha armour, a mage robe, fox fur, a paper boat and cafe pastries: fine detail -42% to -80%,
+  96-100% of strong edges exact, no new hard edges; on six plain-ground figures 0 ground pixels changed. For hair
+  with too many lines `calm <hair box> --amount 0.8` beats `hairmass` (vtuber hair: edge width 1.55 -> 1.52 against
+  1.65, all lock outlines kept against 65%).
+- `pixelcanvas lights [area] [--share 0.5] [--glow 0.6] [--keep <area>]`: fewer stars, sparkles, lit windows, leaf
+  gloss and drips, weakest and smallest first and spread evenly, each filled from its surround; the glow of kept
+  lights dimmed. Lettering, eye highlights, designed big stars and objects' shine on a plain ground stay. A novel
+  cover: 392 of 848 marks taken out; mid-distance city windows 892 of 1784.
+- Several areas in one call are separate areas in every over-mode command (eight numbers are two boxes, never a
+  polygon); the report says `N areas`. Every area command takes a box, a polygon or a region name (`adjust` and
+  `smooth` included).
+- Area edits report the edge seam (the colour step the edit adds across the area's edge) and widen their default
+  fade while it shows; a WARNING names the box above 12. `adjust --contrast` pivots on the area's median.
+- `look <box>` prints the box the view actually shows (`the view shows 0,0,525,525 (asked 0,0,500,500)`).
+- `refocus` run again applies the earlier `focus` edits on its new map and lists them; `focus clear` drops them.
+- Lettering: whole titles are kept to their end letters (two letters seen as one shape, a swash letter), tilted
+  rows are found; rows of hair strands, jacket folds or shapes wider than tall are no longer taken for lettering
+  (false rows on 19 test pictures: classroom face 6.3% -> 0.1% of the picture, a bust 21% -> 6%, a chibi 3.8% ->
+  0.4%).
+- `hairmass` default `--gloss 0` and the strongest amount of 0.7/0.6/0.5/0.4/0.3 that keeps 65% of the fine
+  structure (cafe hair 0.7, mage hair 0.5); when every amount would blur, NEXT names `calm --amount 0.8`.
+- `folds --calm` works inside one cloth colour and refuses an area of several; `paintout` picks `smooth` for thin
+  marks by itself; `restore` after `cel --ground` cleans the ground again (`rebuild.clean_ground`).
+- `matte` lowers a highlight toward its own material's colour inside that material: never on a plain ground, never
+  on a white part with its own outline, objects' shine (glass, gems, glaze, rice) kept unless `--objects`.
+  `reink --keep <area>`; no ink inside an open mouth; no second line beside an existing outline.
+- The dark end (darkest 5% L*) is reported by `calm`, `matte` and `simplify` on a plain-ground figure, with a
+  WARNING when black turns grey (rise over 2).
+- `deai`: its cel step is the earlier cel engine, kept as `rebuild_v1.py` (frozen at f7447ea), and simplify runs at
+  0.5 x amount. Today's `deai --amount 0.5` differs from the voted pictures on 18-31% of the pixels by more than
+  6/255 (anime-band-19 19%, anime-snow-16 18%, kids-book-48 31%); it keeps lines crisper. With the current `cel`
+  in its place it changed far less (anime-band-19 39% of the pixels against 61% now). Blind votes for the voted
+  `deai --amount 0.5`: against the original 5-0 on figures in a scene, 3-0 on painted pictures, 1-1-2 on
+  plain-ground figures (wins-losses-both bad); on a plain ground its report now names the other route.
+- retouch.md: routes by kind: a figure in a scene or a painted picture starts with `deai --amount 0.5`, then
+  `restore` where it hurt a face, eyes, hands or lettering, then `calm`, `lights` and `simplify` by tell, and checks
+  the export's `retouched N%` (preferred versions changed 32-68%); `calm all` is the gentle step for speckle only
+  (1-3% of a scene picture changed, 21% on paper grain); a plain-ground figure starts
+  with `cel --ground` and works by tell, never with a whole-picture softener.
+
 - Over mode, retouching instead of regenerating: the skill's description claims the "looks too AI / like a person
   drew it" job and SKILL.md and `retouch.md` say plainly not to call an image generation or editing model for it,
   even when the harness offers one; a Codex CLI run on a generated bust now drives `pixelcanvas` (`new --mode over`,

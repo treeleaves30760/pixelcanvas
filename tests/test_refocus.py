@@ -299,3 +299,24 @@ def test_quiet_box_overrides_the_lettering_keeper():
     assert kept.max() >= v["exact"]
     v["quiet_boxes"] = [[0, 0, 1000, 1000]]
     assert refocus.text_protect(src, f, v).max() < v["exact"]
+
+
+def test_refocus_again_keeps_earlier_focus_edits(run, bigpic, tmp_path):  # noqa: F811
+    run("decompose")
+    (tmp_path / "config.json").write_text(json.dumps({"faces": [], "params": {"bg_near": 0.6, "bg_far": 0.5}}))
+    run("refocus", "config.json", "--figure", "200,200,500,500")
+    run("focus", "600,600,900,900", "--level", "1")
+    run("focus", '"0,0 300,0 0,300"', "--level", "0.3")
+    f1 = np.load(proj().root / "strokes" / "focus.npy").astype(np.float32)
+    (tmp_path / "config.json").write_text(json.dumps({"faces": [], "params": {"bg_near": 0.7, "bg_far": 0.6}}))
+    out = run("refocus", "config.json")
+    assert "kept 2 earlier focus edits" in out and "600,600,900,900 -> 1" in out, out
+    f2 = np.load(proj().root / "strokes" / "focus.npy").astype(np.float32)
+    H, W = f2.shape
+    inner = (slice(int(0.68 * H), int(0.82 * H)), slice(int(0.68 * W), int(0.82 * W)))
+    assert np.allclose(f2[inner], 1.0, atol=0.01)                  # the raised box stays raised
+    assert abs(float(f2[5, 5]) - 0.3) < 0.02 and abs(float(f1[5, 5]) - 0.3) < 0.02
+    run("undo")
+    run("focus", "clear")
+    out = run("refocus", "config.json")
+    assert "earlier focus edit" not in out, out

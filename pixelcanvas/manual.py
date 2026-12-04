@@ -299,11 +299,12 @@ def smooth_layer(layer: np.ndarray, mask: np.ndarray, amount: float) -> np.ndarr
 
 
 def adjust_layer(layer: np.ndarray, mask: np.ndarray, brightness=0.0, contrast=0.0, saturation=0.0,
-                 hue=0.0) -> np.ndarray:
-    """brightness / contrast / saturation in -1..1, hue in degrees; only inside the mask."""
+                 hue=0.0, pivot: float = 0.5) -> np.ndarray:
+    """brightness / contrast / saturation in -1..1, hue in degrees; only inside the mask. Contrast scales the
+    values around ``pivot`` (0..1; over mode passes the area's median value, so a dark sky keeps its darkness)."""
     rgb = np.clip(layer[..., :3], 0, 1)
     out = rgb + float(brightness) * 0.5
-    out = (out - 0.5) * (1.0 + float(contrast)) + 0.5
+    out = (out - float(pivot)) * (1.0 + float(contrast)) + float(pivot)
     hsv = cv2.cvtColor(np.clip(out, 0, 1).astype(np.float32), cv2.COLOR_RGB2HSV)
     hsv[..., 0] = (hsv[..., 0] + float(hue)) % 360.0
     hsv[..., 1] = np.clip(hsv[..., 1] * (1.0 + float(saturation)), 0, 1)

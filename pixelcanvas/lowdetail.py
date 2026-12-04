@@ -325,12 +325,12 @@ def shapes(img: np.ndarray, cell: np.ndarray, join: float = 6.0, keep_smooth: bo
 
 # ------------------------------------------------------------------------------------------------ lettering
 
-def _glyphs(L8: np.ndarray, short: int) -> List[Tuple[int, int, int, int, float, float]]:
+def _glyphs(L8: np.ndarray, short: int, min_con: float = 45.0, delta: int = 5) -> List[Tuple[int, int, int, int, float, float]]:
     """Glyph-like MSER regions of the L* channel (uint8): (x, y, w, h, stroke width, contrast) of thin high-contrast shapes of
     even stroke width (letters, digits, kana and kanji strokes), both dark on light and light on dark."""
     H, W = L8.shape
     hmin, hmax = 7, max(12, int(0.25 * short))
-    ms = cv2.MSER_create(5, 20, int(hmax * hmax * 1.5))
+    ms = cv2.MSER_create(delta, 20, int(hmax * hmax * 1.5))
     regions, boxes = ms.detectRegions(L8)
     out: List[Tuple[int, int, int, int, float, float]] = []
     seen = set()
@@ -364,7 +364,7 @@ def _glyphs(L8: np.ndarray, short: int) -> List[Tuple[int, int, int, int, float,
             continue
         inside = float(L8[pts[:, 1], pts[:, 0]].mean())
         around = float(L8[ys[ok], xs[ok]].mean())
-        if abs(inside - around) < 45:          # ~18 L* (L8 is L* scaled to 0..255)
+        if abs(inside - around) < min_con:     # 45: ~18 L* (L8 is L* scaled to 0..255)
             continue
         out.append((int(x), int(y), int(w), int(h), sw, inside - around))
     return out
@@ -386,6 +386,84 @@ def _two_tone(L8: np.ndarray, box: Tuple[int, int, int, int]) -> float:
 
 
 
+def _absorb_row(a, cx, cy, h, k, sl, ic, mh):
+    """The glyphs of a row plus its neighbours on the same line: shapes of a similar height (letters the detector
+    merged, RN as one shape, or a wide swash letter) next to the row's ends, one polarity with it, added until none
+    is left within 0.8 of the row's height."""
+    k = list(k)
+    pol = np.sign(np.median(a[k, 5]))
+    cand = np.where((h >= 0.6 * mh) & (h <= 1.8 * mh) & (np.sign(a[:, 5]) == pol)
+                    & (np.abs(cy - (sl * cx + ic)) <= 0.4 * mh))[0]
+    cand = [c for c in cand if c not in set(k)]
+    grew = True
+    while grew and cand:
+        grew = False
+        lo, hi = float(a[k, 0].min()), float((a[k, 0] + a[k, 2]).max())
+        for c in list(cand):
+            gx0, gx1 = a[c, 0], a[c, 0] + a[c, 2]
+            gap = max(lo - gx1, gx0 - hi, 0.0)
+            if gap <= 0.8 * mh and not (gx0 >= lo and gx1 <= hi):
+                k.append(c)
+                cand.remove(c)
+                grew = True
+            elif gx0 >= lo and gx1 <= hi:
+                cand.remove(c)
+    return np.array(sorted(set(k)))
+
+
+def _ink_ends(lab, a, k, sl, ic, mh, pad) -> list:
+    """Corner points of the ink beside a row's ends that the glyph detector missed (a display letter with a swash,
+    a letter touching an ornament): pixels of the row's own ink colour on the row's line, connected, letter-sized
+    and within 0.8 of the row's height of its first or last glyph."""
+    H, W = lab.shape[:2]
+    x0, x1 = float(a[k, 0].min()), float((a[k, 0] + a[k, 2]).max())
+    yb0, yb1 = float(a[k, 1].min()), float((a[k, 1] + a[k, 3]).max())
+    X0, X1 = int(max(0, x0 - 2.0 * mh)), int(min(W, x1 + 2.0 * mh))
+    Y0, Y1 = int(max(0, yb0 - 0.6 * mh - abs(sl) * 2 * mh)), int(min(H, yb1 + 0.6 * mh + abs(sl) * 2 * mh))
+    if X1 - X0 < 4 or Y1 - Y0 < 4:
+        return []
+    inner = np.zeros((H, W), bool)
+    for t in k:
+        inner[int(a[t, 1]):int(a[t, 1] + a[t, 3]), int(a[t, 0]):int(a[t, 0] + a[t, 2])] = True
+    Lr = lab[..., 0][inner]
+    if Lr.size < 16:
+        return []
+    t_, _ = cv2.threshold(np.clip(Lr * 2.55, 0, 255).astype(np.uint8).reshape(-1, 1), 0, 255,
+                          cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    t_ = float(t_) / 2.55                                         # ink and ground split (Otsu)
+    ink = lab[inner][(Lr > t_) if np.median(a[k, 5]) > 0 else (Lr <= t_)]
+    if len(ink) < 8:
+        return []
+    ic_ = np.median(ink, 0)
+    sub = lab[Y0:Y1, X0:X1]
+    near = (np.linalg.norm(sub - ic_, axis=-1) < 20).astype(np.uint8)
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(near, connectivity=8)
+    yy, xx = np.mgrid[Y0:Y1, X0:X1]
+    band = np.abs(yy - (sl * xx + ic)) <= 0.75 * mh               # on the row's line
+    out = []
+    for c in range(1, n):
+        bx, by, bw, bh, area = st[c]
+        if area < 0.04 * mh * mh:
+            continue
+        gx0, gx1 = X0 + bx, X0 + bx + bw
+        if gx0 >= x0 and gx1 <= x1:
+            continue
+        if gx1 < x0 - 0.8 * mh or gx0 > x1 + 0.8 * mh:
+            continue
+        # the part of the shape beside the row's ends and on its line (a swash running on under the row is cut off)
+        part = (lbl == c) & band & ((xx < x0) | (xx > x1))
+        if part.sum() < 0.04 * mh * mh:
+            continue
+        ys, xs = np.nonzero(part)
+        py0, py1, px0, px1 = Y0 + ys.min(), Y0 + ys.max() + 1, X0 + xs.min(), X0 + xs.max() + 1
+        # letter-sized and stroke-like (a wall or a sky of the ink's colour fills its box)
+        if not (py1 - py0 >= 0.4 * mh and px1 - px0 <= 2.0 * mh
+                and part.sum() <= 0.55 * (py1 - py0) * (px1 - px0)):
+            continue
+        out += [(px0 - pad, py0 - pad), (px1 + pad, py0 - pad), (px1 + pad, py1 + pad), (px0 - pad, py1 + pad)]
+    return out
+
+
 def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None) -> np.ndarray:
     """bool [H,W]: lettering in ``img`` (float RGB 0..1): at least ``min_glyphs`` glyph-like shapes (thin
     high-contrast strokes of even width) of one size side by side in one row (or one column: vertical signs) on a
@@ -397,7 +475,8 @@ def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None)
     from scipy.spatial import cKDTree
     img = np.asarray(img, np.float32)
     H, W = img.shape[:2]
-    L8 = np.ascontiguousarray(_lab(img)[..., 0] * 2.55).clip(0, 255).astype(np.uint8)
+    lab = _lab(img)
+    L8 = np.ascontiguousarray(lab[..., 0] * 2.55).clip(0, 255).astype(np.uint8)
     g = _glyphs(L8, min(H, W))
     mask = np.zeros((H, W), bool)
     rows: List[Tuple[int, int, int, int]] = []
@@ -421,8 +500,15 @@ def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None)
                     mh, mw = float(np.median(h[k])), float(np.median(w[k]))
                     x0, y0 = int(a[k, 0].min()), int(a[k, 1].min())
                     x1, y1 = int((a[k, 0] + w[k]).max()), int((a[k, 1] + h[k]).max())
-                    if kind == "row" and not (y1 - y0 <= 1.7 * mh and x1 - x0 >= max(2.2 * mw, 1.2 * mh)):
+                    # letters are taller than wide, but not hair-strand thin; huge glyphs need a sign's ground
+                    if kind == "row" and not 0.3 <= float(np.median(w[k] / h[k])) <= 1.1:
                         continue
+                    if kind == "row":
+                        # a straight row, level or tilted (a banner hung at an angle): the glyph centres on one line
+                        sl, ic = np.polyfit(cx[k], cy[k], 1) if np.ptp(cx[k]) > 0 else (9.0, 0.0)
+                        if not (abs(sl) < 0.5 and np.abs(cy[k] - (sl * cx[k] + ic)).max() <= 0.35 * mh
+                                and x1 - x0 >= max(2.2 * mw, 1.2 * mh)):
+                            continue
                     if kind == "col" and not (x1 - x0 <= 1.7 * mw and y1 - y0 >= 2.2 * mh):
                         continue
                     # lettering: one polarity (ink darker, or lighter, than its ground throughout), strong contrast
@@ -432,6 +518,8 @@ def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None)
                     if max((con > 0).mean(), (con < 0).mean()) < 0.9:
                         continue
                     c50, tt = float(np.median(np.abs(con))), _two_tone(L8, (x0, y0, x1, y1))
+                    if mh > 0.15 * min(H, W) and tt < 0.7:
+                        continue
                     if not ((c50 >= 90 and tt >= (0.5 if kind == "row" else 0.65)) or (c50 >= 55 and tt >= 0.65)):
                         continue
                     # three glyphs alone (a short word, a station name in kanji) need print contrast; leaves and
@@ -440,8 +528,22 @@ def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None)
                         continue
                     if len(k) <= 4 and c50 < 90:
                         continue
+                    if kind == "row":
+                        k = _absorb_row(a, cx, cy, h, k, sl, ic, mh)
                     pad = int(round(0.25 * mh))
-                    mask[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - pad):min(W, x1 + pad)] = True
+                    pts = []
+                    for t in k:
+                        gx0, gy0 = a[t, 0] - pad, a[t, 1] - pad
+                        gx1, gy1 = a[t, 0] + w[t] + pad, a[t, 1] + h[t] + pad
+                        pts += [(gx0, gy0), (gx1, gy0), (gx1, gy1), (gx0, gy1)]
+                    if kind == "row":
+                        pts += _ink_ends(lab, a, k, sl, ic, mh, pad)
+                    hull = cv2.convexHull(np.round(np.array(pts)).astype(np.int32))
+                    m8 = np.zeros((H, W), np.uint8)
+                    cv2.fillConvexPoly(m8, hull, 1)
+                    mask |= m8 > 0
+                    x0, y0 = int(a[k, 0].min()), int(a[k, 1].min())
+                    x1, y1 = int((a[k, 0] + w[k]).max()), int((a[k, 1] + h[k]).max())
                     rows.append((x0, y0, x1, y1))
     if info is not None:
         info.update(rows=len(rows), boxes=rows)
@@ -537,4 +639,31 @@ def mush_lines(m: Dict[str, float], fix: str, where: str = "inside the changed a
         out.append(f"WARNING: texture and structure became soft gradient here (smoothly graded "
                    f"{p(m['graded_before'])} -> {p(m['graded_after'])}): it reads as out of focus, not simplified; "
                    f"{fix}")
+    return out
+
+
+# the dark end of a figure (black clothes, hair, lines): a retouch that lifts it turns black grey
+DARK_RISE = 2.0
+
+
+def dark_end(before: np.ndarray, after: np.ndarray, area: Optional[np.ndarray] = None) -> dict:
+    """The darkest 5% of L* inside ``area`` (default: everywhere), before and after, over the same pixels (the
+    darkest 5% of ``before``); ``lifted`` when it rose by more than ``DARK_RISE``."""
+    lb, la = _lab(np.asarray(before, np.float32)[..., :3])[..., 0], _lab(np.asarray(after, np.float32)[..., :3])[..., 0]
+    m = np.ones(lb.shape, bool) if area is None else np.asarray(area, bool)
+    if m.sum() < 100:
+        return {}
+    t = np.percentile(lb[m], 5)
+    sel = m & (lb <= t)
+    b, a = float(lb[sel].mean()), float(la[sel].mean())
+    return {"before": b, "after": a, "lifted": a - b > DARK_RISE}
+
+
+def dark_end_lines(d: dict, fix: str) -> List[str]:
+    """Report lines for ``dark_end``: the measure, and a WARNING when the dark end was lifted."""
+    if not d:
+        return []
+    out = [f"dark end (darkest 5% L*): {d['before']:.1f} -> {d['after']:.1f}"]
+    if d["lifted"]:
+        out.append(f"WARNING: the darks were lifted by {d['after'] - d['before']:.1f} L* (black turns grey); {fix}")
     return out
