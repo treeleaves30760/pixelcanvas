@@ -8,11 +8,12 @@ at ``face``. The picture is then repainted from its stroke decomposition (``stro
 
 - strokes with per-level gates (level k fades in over [gate_k, gate_k + 0.2] of focus); long structure lines kept
   almost everywhere, short lines fading with focus^2; the residual (texture) weighted by focus^res_pow;
-- low focus replaced by L0-gradient-minimised layers of the original (Xu et al. 2011): fewer, flatter shapes as
-  focus falls, every kept edge where it was, a crisp unsharp on those layers;
+- low focus repainted as flat shapes of the original (``lowdetail.shapes``): fewer, bigger shapes as focus falls
+  (``shape_size`` at the ``l0_at`` focus knots), each filled with the original's mean colour, borders along the
+  original's edges and anti-aliased over 1-2 px; no blur and no tone-match blur (they read as out of focus);
+- the original's own smooth gradients (sky, glow, bloom) kept as they are (``tone`` > 0);
+- lettering (rows of glyph-like strokes, ``lowdetail.text_mask``) kept at full detail, inside quiet boxes too;
 - structure lines drawn back over the repainted background, longer ones only as focus falls;
-- a low-frequency tone match: the blurred difference to the original is added back below focus 0.95, so the
-  colour, light, glow and bloom of the original return while the shapes stay simple (``tone``);
 - small bright points (lights, sparks, glints) of the original stamped back where focus < 0.8 (``glints``);
 - the original pixels where focus >= ``exact`` (the face core keeps its full contrast).
 
@@ -40,22 +41,24 @@ DEFAULTS: Dict[str, object] = dict(
     band=0.02,                  # silhouette band kept at body focus, share of the short side
     res_pow=2.0,                # residual weight = focus ** res_pow
     long_line=0.04,             # lines at least this long (share of the short side) are structure
-    l0_lambdas=[0.006, 0.02, 0.05, 0.1],  # L0 smoothing strength of the background layers
-    l0_at=[0.78, 0.66, 0.54, 0.42],       # focus at which each layer takes over
-    crisp=0.8,                  # unsharp amount on the L0 layers
-    tone=12.0,                  # low-frequency tone match blur (per mille of the short side; 0 = off)
+    shape_size=[2.5, 4.5, 7.0, 10.0],     # size of the flat shapes at each l0_at focus (per mille of the short side)
+    l0_at=[0.78, 0.66, 0.54, 0.42],       # focus at which each shape size applies (shapes take over below 0.82)
+    l0_lambdas=[0.006, 0.02, 0.05, 0.1],  # (configs of older versions; unused)
+    crisp=0.8,                  # (configs of older versions; unused)
+    tone=12.0,                  # the original's smooth gradients (sky, glow, bloom) kept, faded in over N per mille / 4
+    text=True,                  # lettering (rows of glyphs) kept at full detail, inside quiet boxes too
     glints=True,                # small bright points of the original stamped back into the background
     lines_over=0.75,            # opacity of structure lines over the repainted background
     exact=0.95,                 # focus from which the original pixels are used
     face_core=True,             # after the map's smoothing each face ellipse stays at ``face`` (small faces stay exact)
-    tone_edge=False,            # edge-aware tone match (guided filter, guide = the simplified picture)
+    tone_edge=False,            # (configs of older versions; unused)
     subject_only=True,          # only mask parts touching a face or prop box are the figure (passers-by = background)
     box_cut=True,               # hot / prop boxes lift only the object inside them
     cut_max=0.03,               # ... when the box is at most this share of the picture (a big box is mostly object)
 )
 BOX_KEYS = ("faces", "hot", "props", "quiet")
 TUNABLE = ("face", "hot", "body", "prop", "bg_near", "bg_far", "L", "sigma", "face_grow", "head_feather", "band",
-           "res_pow", "long_line", "crisp", "lines_over", "exact")
+           "res_pow", "long_line", "lines_over", "exact")
 # lines kept over the repainted background: (min length share of the short side, focus from, focus to)
 LINE_BANDS = ((0.04, 0.62, 0.9), (0.07, 0.5, 0.62), (0.12, 0.0, 0.5))
 
@@ -371,24 +374,61 @@ def fit_mask(mask: np.ndarray, W: int, H: int) -> np.ndarray:
     return np.asarray(im, np.float32) / 255
 
 
-def render(d: strokes.Decomp, orig: np.ndarray, f: np.ndarray, params: Optional[dict] = None) -> np.ndarray:
+def shape_cell(f: np.ndarray, v: dict) -> np.ndarray:
+    """Shape size in px [H,W] for focus ``f``: ``shape_size`` (per mille of the short side) at the ``l0_at`` knots,
+    linear between them, the first size above the first knot and the last below the last."""
+    at = np.asarray(v["l0_at"], np.float32)
+    sz = np.asarray(v.get("shape_size", DEFAULTS["shape_size"]), np.float32)
+    n = min(len(at), len(sz))
+    o = np.argsort(at[:n])
+    return np.interp(f, at[:n][o], sz[:n][o]).astype(np.float32) * min(f.shape) / 1000.0
+
+
+def text_protect(src: np.ndarray, f: np.ndarray, v: dict, info: Optional[dict] = None):
+    """Focus with lettering (``lowdetail.text_mask``) raised to ``exact`` (feathered 2 px) when ``v["text"]``, quiet
+    boxes included: lettering simplified turns into garbage. ``info`` gets ``rows`` (rows of text found), ``kept``
+    and ``lowered`` (rows left below ``exact``: with text off)."""
+    from . import lowdetail
+    import cv2
+    ti: dict = {}
+    tm = lowdetail.text_mask(src, info=ti)
+    if v.get("text") and tm.any():
+        k = cv2.GaussianBlur(tm.astype(np.float32), (0, 0), 2.0)
+        f = np.maximum(f, np.minimum(1.0, v["exact"] + 0.01) * np.clip(k * 2, 0, 1)).astype(np.float32)
+    low = sum(1 for (x0, y0, x1, y1) in ti.get("boxes", []) if float(f[y0:y1, x0:x1].mean()) < v["exact"])
+    if info is not None:
+        info.update(rows=ti.get("rows", 0), kept=ti.get("rows", 0) - low, lowered=low)
+    return f
+
+
+def render(d: strokes.Decomp, orig: np.ndarray, f: np.ndarray, params: Optional[dict] = None,
+           info: Optional[dict] = None) -> np.ndarray:
     """The refocused picture float32 RGB 0..1 [H,W,3] for focus map ``f`` [H,W]; ``orig`` = the source picture
-    (any size, resized to the decomposition)."""
+    (any size, resized to the decomposition); lettering is kept (``text_protect``) when ``text`` is on. ``info``
+    gets ``shapes`` and ``kept_smooth`` (lowdetail.shapes) and ``text`` (text_protect's info)."""
+    from . import lowdetail
     v = merged_params(params)
-    f = np.asarray(f)
+    f = np.asarray(f, np.float32)
     src = fit_source(orig, d.W, d.H)
+    if v.get("text") and float(f.min()) < v["exact"]:
+        f = text_protect(src, f, v, None if info is None else info.setdefault("text", {}))
     ln = line_lengths(d.lines)
     img = render_strokes_focus(d, f, v, ln)
-    img = blend_by_focus(img, l0_layers(src, v["l0_lambdas"], v["crisp"]), f, v["l0_at"])
-    if v["tone"]:
-        img = tone_match(img, src, f, v["tone"], bool(v.get("tone_edge")))
+    # shapes take over from the strokes below l0_at[0] + 0.04 (fully 0.1 lower): the figure (body 0.85) keeps its
+    # strokes and residual, untouched by the shapes
+    top = float(v["l0_at"][0]) + 0.04
+    w = np.clip((top - f) / 0.1, 0, 1)
+    if w.any():
+        sh = lowdetail.shapes(src, shape_cell(f, v), keep_smooth=bool(v["tone"]),
+                              feather=max(1.0, float(v["tone"]) * min(f.shape) / 4000.0), info=info)
+        img = img * (1 - w[..., None]) + sh * w[..., None]
     if v["glints"]:
         gm = glint_mask(src, f)[..., None]
         img = img * (1 - gm) + src * gm
     if v["lines_over"]:
         img = strokes.compose(img, *structure_lines(d, f, v["lines_over"], ln))
-    w = np.clip((f - v["exact"]) / (1 - v["exact"]), 0, 1)[..., None] if v["exact"] < 1 else 0.0
-    return np.clip(img * (1 - w) + src * w, 0, 1).astype(np.float32)
+    e = np.clip((f - v["exact"]) / (1 - v["exact"]), 0, 1)[..., None] if v["exact"] < 1 else 0.0
+    return np.clip(img * (1 - e) + src * e, 0, 1).astype(np.float32)
 
 
 def refocus(d: strokes.Decomp, orig: np.ndarray, person: np.ndarray, config: dict,
@@ -399,6 +439,7 @@ def refocus(d: strokes.Decomp, orig: np.ndarray, person: np.ndarray, config: dic
     v.update(params or {})
     src = fit_source(orig, d.W, d.H)
     f = focus_map(fit_mask(person, d.W, d.H), config, v, src if v.get("box_cut") else None)
+    f = text_protect(src, f, v) if v.get("text") else f
     return render(d, src, f, v), f
 
 
@@ -475,8 +516,8 @@ def check_config(cfg) -> List[str]:
     else:
         for k, val in pr.items():
             if k not in DEFAULTS:
-                out.append(f"params: unknown {k!r} (known: {', '.join(TUNABLE)}, gates, l0_lambdas, l0_at, tone, "
-                           "tone_edge, glints, subject_only, face_core, box_cut, cut_max)")
+                out.append(f"params: unknown {k!r} (known: {', '.join(TUNABLE)}, gates, shape_size, l0_at, tone, "
+                           "text, glints, subject_only, face_core, box_cut, cut_max)")
         v = merged_params(pr)
         if isinstance(v["bg_far"], (int, float)) and isinstance(v["bg_near"], (int, float))                 and v["bg_far"] > v["bg_near"]:
             out.append("params: bg_far must be <= bg_near")

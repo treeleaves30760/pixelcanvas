@@ -1,0 +1,86 @@
+"""Lowering detail without mush (lowdetail.py): flat shapes with crisp borders instead of soft gradients, lettering
+kept, and the report lines / WARNING that measure the change."""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from pixelcanvas import deai, lowdetail
+
+
+def textured(h=240, w=240, seed=0):
+    """Two big fields of fine, busy texture (grass, grime) with a straight border between them."""
+    rng = np.random.default_rng(seed)
+    img = np.zeros((h, w, 3), np.float32)
+    img[:, : w // 2] = (0.35, 0.55, 0.25)
+    img[:, w // 2:] = (0.6, 0.5, 0.4)
+    img += rng.normal(0, 0.05, (h, w, 1)).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+def lettered(h=240, w=360):
+    """A busy ground with a sign: three rows of dark digits on a light plate."""
+    img = (textured(h, w, seed=4) * 255 + 0.5).astype(np.uint8)
+    img[40:200, 40:320] = 235
+    for i, row in enumerate(("12:05 TOKYO", "12:40 OSAKA", "13:10 KYOTO")):
+        cv2.putText(img, row, (52, 85 + 45 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (25, 25, 38), 2, cv2.LINE_AA)
+    return img.astype(np.float32) / 255
+
+
+def test_textured_field_lowered_becomes_flat_shapes_not_gradient():
+    img = textured()
+    out = lowdetail.shapes(img, 8.0)
+    c = lowdetail.classes(out)
+    inner = np.zeros(img.shape[:2], bool)
+    inner[10:-10, 10:110] = True
+    inner[10:-10, 130:-10] = True
+    assert c["flat"][inner].mean() > 0.5
+    assert c["graded"][inner].mean() < 0.1
+    # the border between the fields stays a step of a pixel or two, not a ramp
+    assert np.abs(out[120, 122] - out[120, 117]).max() > 0.15
+    m = lowdetail.mush(img, out)
+    assert not m["soft"]
+
+
+def test_blur_is_measured_as_soft_and_warned():
+    img = textured()
+    blur = cv2.GaussianBlur(img, (0, 0), 4.0)
+    m = lowdetail.mush(img, blur)
+    assert m["soft"] and m["graded_after"] > m["graded_before"] + lowdetail.MUSH_RISE
+    lines = lowdetail.mush_lines(m, "lower --amount or undo")
+    assert lines[0].startswith("inside the changed area (")
+    assert "smoothly graded area" in lines[0] and "flat" in lines[0] and "edge area" in lines[0]
+    assert lines[1].startswith("WARNING:") and lines[1].endswith("lower --amount or undo")
+
+
+def test_simplify_reports_no_warning_on_texture():
+    img = textured()
+    out, _ = deai.simplify(img, amount=0.8)
+    m = lowdetail.mush(img, out)
+    lines = lowdetail.mush_lines(m, "x")
+    assert len(lines) == 1 and "WARNING" not in lines[0]
+
+
+def test_lettering_is_found_and_survives_simplify():
+    img = lettered()
+    info: dict = {}
+    tm = lowdetail.text_mask(img, info=info)
+    assert len(info["boxes"]) >= 3
+    plate = np.zeros(img.shape[:2], bool)
+    plate[40:200, 40:320] = True
+    ink = (img.mean(-1) < 0.3) & plate
+    assert tm[ink].mean() > 0.8
+    out, notes = deai.simplify(img, amount=1.0)
+    assert "lettering kept" in notes[0]
+    assert np.abs(out[ink] - img[ink]).max() < 0.05
+    # the busy ground around the sign was simplified
+    assert np.abs(out[210:, :] - img[210:, :]).mean() > 0.01
+
+
+def test_thin_marks_survive_simplify():
+    img = textured()
+    cv2.line(img, (20, 30), (100, 200), (0.95, 0.95, 0.95), 1, cv2.LINE_AA)   # a light strand / rain streak
+    out, _ = deai.simplify(img, amount=1.0)
+    for t in np.linspace(0.1, 0.9, 9):
+        x, y = int(round(20 + 80 * t)), int(round(30 + 170 * t))
+        assert out[y - 1:y + 2, x - 1:x + 2].mean(-1).max() > 0.8

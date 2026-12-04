@@ -1,0 +1,420 @@
+"""Lowering detail without blur (pure functions; no disk, no ML).
+
+A person who simplifies a picture by hand paints fewer, bigger shapes, each one flat, with a crisp border where the
+picture had an edge: flat cel shapes in a line-art picture, broad brush marks in a painted one. A soft gradient
+where the picture had texture or structure reads as out of focus. ``shapes`` does the former:
+
+- the picture is cut into small shapes along its own colour edges (Felzenszwalb on an edge-preserving smoothed
+  copy);
+- specks smaller than the shape size join their nearest neighbour (grime and fussy bits go);
+- neighbouring shapes of nearly one colour are joined, the more the larger ``cell`` (a map: bigger shapes where
+  detail falls further); a few rounds of nearest-neighbour joins, a shape that drifts from its group's colour stays
+  apart, so a slope never becomes one shape;
+- each shape is filled with the picture's mean colour over it: flat, the colour and light of the original;
+- a shape the original paints as a smooth gradient or a flat area (sky, glow, bloom) keeps the original pixels:
+  there is no detail to remove and flat fills would band it;
+- the borders are smoothed (each pixel snaps to the neighbouring shape colour nearest a blur of the fill: smooth
+  outlines, no stair steps, no slivers, every shape still flat) and anti-aliased over 1-2 px.
+
+``text_mask`` finds lettering (high-contrast thin strokes of even width, several of one size in a row or a column)
+so the callers keep it at full detail. ``mush`` measures what a change did to an area with ``detail_measure``'s
+classes (flat / smoothly graded / textured / edge) and says when it turned structure into soft gradient.
+"""
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+from scipy import ndimage as ndi
+
+# ------------------------------------------------------------------------------------------------ shapes
+
+
+def _lab(rgb: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(np.ascontiguousarray(np.clip(rgb, 0, 1), np.float32), cv2.COLOR_RGB2Lab)
+
+
+def _region_means(lab_id: np.ndarray, x: np.ndarray, n: int) -> Tuple[np.ndarray, np.ndarray]:
+    flat = lab_id.ravel()
+    cnt = np.bincount(flat, minlength=n).astype(np.float64)
+    mean = np.stack([np.bincount(flat, weights=x[..., c].ravel().astype(np.float64), minlength=n)
+                     for c in range(x.shape[-1])], -1) / np.maximum(cnt, 1)[:, None]
+    return mean, cnt
+
+
+def _pairs(lab_id: np.ndarray, n: int) -> np.ndarray:
+    """Unique adjacent label pairs (lo, hi) as int64 keys lo * n + hi."""
+    keys = []
+    for a, b in ((lab_id[:, :-1], lab_id[:, 1:]), (lab_id[:-1, :], lab_id[1:, :])):
+        d = a != b
+        lo = np.minimum(a[d], b[d]).astype(np.int64)
+        hi = np.maximum(a[d], b[d]).astype(np.int64)
+        keys.append(lo * n + hi)
+    return np.unique(np.concatenate(keys)) if keys else np.zeros(0, np.int64)
+
+
+def merge(lab_id: np.ndarray, lab: np.ndarray, limit: np.ndarray, rounds: int = 4) -> np.ndarray:
+    """Join neighbouring shapes whose mean Lab colours differ by less than ``limit`` ([H,W] Lab units; per pair the
+    smaller of the two shapes' values). Each round every shape joins its nearest neighbour within the limit; a
+    shape whose colour then lies more than the limit from its group's new mean stays on its own, so a slope never
+    collapses into one shape through a chain of small steps."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    for _ in range(rounds):
+        n = int(lab_id.max()) + 1
+        mean, cnt = _region_means(lab_id, lab, n)
+        lim = _region_means(lab_id, limit[..., None], n)[0][:, 0]
+        keys = _pairs(lab_id, n)
+        if not len(keys):
+            break
+        a, b = keys // n, keys % n
+        d = np.sqrt(((mean[a] - mean[b]) ** 2).sum(-1))
+        ok = d < np.minimum(lim[a], lim[b])
+        if not ok.any():
+            break
+        a, b, d = a[ok], b[ok], d[ok]
+        # each shape's nearest neighbour within the limit
+        aa, bb, dd = np.concatenate([a, b]), np.concatenate([b, a]), np.concatenate([d, d])
+        o = np.lexsort((dd, aa))
+        first = np.ones(len(o), bool)
+        first[1:] = aa[o][1:] != aa[o][:-1]
+        src, dst = aa[o][first], bb[o][first]
+        g = coo_matrix((np.ones(len(src)), (src, dst)), shape=(n, n))
+        _, comp = connected_components(g, directed=True, connection="weak")
+        cmean, ccnt = _region_means(comp[lab_id], lab, int(comp.max()) + 1)
+        far = np.sqrt(((mean - cmean[comp]) ** 2).sum(-1)) > lim
+        solo = (ccnt[comp] <= 0) | far
+        new = np.where(solo, comp.max() + 1 + np.arange(n), comp)
+        if len(np.unique(new)) == n:
+            break
+        lab_id = new[lab_id]
+        _, inv = np.unique(lab_id, return_inverse=True)
+        lab_id = inv.reshape(lab_id.shape).astype(np.int32)
+    _, inv = np.unique(lab_id, return_inverse=True)
+    return inv.reshape(lab_id.shape).astype(np.int32)
+
+
+def absorb_small(lab_id: np.ndarray, lab: np.ndarray, min_px: np.ndarray, rounds: int = 3,
+                 max_step: float = 20.0) -> np.ndarray:
+    """Shapes smaller than ``min_px`` ([H,W] px, read as each shape's mean) join the neighbour nearest in colour
+    when it is within ``max_step`` Lab units: specks, grime and fussy bits go; a small mark that stands out
+    strongly (an eye highlight, a glint, an earring) stays, and bigger shapes are untouched."""
+    for _ in range(rounds):
+        n = int(lab_id.max()) + 1
+        mean, cnt = _region_means(lab_id, lab, n)
+        lim = _region_means(lab_id, min_px[..., None], n)[0][:, 0]
+        small = cnt < lim
+        if not small.any():
+            break
+        keys = _pairs(lab_id, n)
+        if not len(keys):
+            break
+        a, b = keys // n, keys % n
+        d = np.sqrt(((mean[a] - mean[b]) ** 2).sum(-1))
+        aa, bb, dd = np.concatenate([a, b]), np.concatenate([b, a]), np.concatenate([d, d])
+        sel = small[aa] & (dd < max_step)
+        aa, bb, dd = aa[sel], bb[sel], dd[sel]
+        if not len(aa):
+            break
+        o = np.lexsort((dd, aa))
+        first = np.ones(len(o), bool)
+        first[1:] = aa[o][1:] != aa[o][:-1]
+        src, dst = aa[o][first], bb[o][first]
+        parent = np.arange(n)
+        # a small shape joins its nearest neighbour; two small shapes pointing at each other join once
+        keep = ~(small[dst] & (dst < src) & np.isin(dst, src))
+        parent[src[keep]] = dst[keep]
+        for _ in range(4):
+            parent = parent[parent]
+        lab_id = parent[lab_id]
+        _, inv = np.unique(lab_id, return_inverse=True)
+        lab_id = inv.reshape(lab_id.shape).astype(np.int32)
+    return lab_id
+
+
+def smooth_borders(flat: np.ndarray, sigma: float = 1.0, aa: float = 0.45, passes: int = 2) -> np.ndarray:
+    """Smooth, crisp borders for a picture of flat shapes (float RGB): each pixel takes the colour of the 3x3
+    neighbour closest to a Gaussian blur (``sigma``) of the picture, so a border follows the blurred outline (no
+    stair steps, no one-pixel slivers) while every shape stays one flat colour and thin shapes stay; then a
+    1-2 px anti-alias (``aa``)."""
+    out = np.ascontiguousarray(flat, np.float32)
+    H, W = out.shape[:2]
+    for _ in range(passes):
+        b = cv2.GaussianBlur(out, (0, 0), sigma)
+        pad = cv2.copyMakeBorder(out, 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+        best = out.copy()
+        bd = ((out - b) ** 2).sum(-1)
+        for dy in (0, 1, 2):
+            for dx in (0, 1, 2):
+                if dy == 1 and dx == 1:
+                    continue
+                c = pad[dy:dy + H, dx:dx + W]
+                d = ((c - b) ** 2).sum(-1)
+                m = d < bd
+                best[m] = c[m]
+                bd = np.minimum(bd, d)
+        out = best
+    return cv2.GaussianBlur(out, (0, 0), aa) if aa > 0 else out
+
+
+def smooth_map(rgb: np.ndarray, resid: float = 2.0) -> np.ndarray:
+    """bool [H,W]: where the picture is a smooth gradient or flat (sky, glow, skin shading): the residual of a
+    7x7 plane fit (``detail_measure``'s graded test) below ``resid`` Lab units, away from Canny edges. Flat fills
+    would band these; they keep the original."""
+    from skimage import feature as skfeature
+    lab = _lab(rgb)
+    xs = np.arange(-3, 4, dtype=np.float32)
+    kx = np.tile(xs[None, :], (7, 1)) / (7 * 28.0)
+    ky = kx.T.copy()
+    res = np.zeros(lab.shape[:2], np.float32)
+    for c in range(3):
+        ch = np.ascontiguousarray(lab[..., c])
+        m1 = cv2.boxFilter(ch, -1, (7, 7))
+        m2 = cv2.boxFilter(ch * ch, -1, (7, 7))
+        sx = cv2.filter2D(ch, -1, kx, borderType=cv2.BORDER_REFLECT)
+        sy = cv2.filter2D(ch, -1, ky, borderType=cv2.BORDER_REFLECT)
+        res += np.maximum(np.maximum(m2 - m1 * m1, 0) - 4.0 * (sx * sx + sy * sy), 0)
+    edges = skfeature.canny(lab[..., 0] / 100.0, sigma=1.0, low_threshold=0.025, high_threshold=0.06)
+    near = cv2.dilate(edges.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    return (np.sqrt(res) < resid) & ~near
+
+
+def thin_marks(rgb: np.ndarray, step: float = 12.0, min_len: int = 6) -> np.ndarray:
+    """bool [H,W]: thin marks (at most ~4 px across) that stand ``step`` L* units off their surroundings, darker or
+    lighter, at least ``min_len`` px long: hair strands, lashes, earrings, rain streaks, glints. Flat shapes would
+    swallow them; they keep the original."""
+    L = _lab(rgb)[..., 0]
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    th = np.maximum(cv2.morphologyEx(L, cv2.MORPH_TOPHAT, k), cv2.morphologyEx(L, cv2.MORPH_BLACKHAT, k))
+    n, cc, st, _ = cv2.connectedComponentsWithStats((th > step).astype(np.uint8), connectivity=8)
+    keep = np.zeros(n, bool)
+    keep[1:] = np.maximum(st[1:, 2], st[1:, 3]) >= min_len
+    return keep[cc]
+
+
+def shapes(img: np.ndarray, cell: np.ndarray, join: float = 6.0, keep_smooth: bool = True,
+           feather: float = 1.5, seed_scale: float = 30.0, rounds: int = 4, speck: float = 1.0,
+           smooth_resid: float = 2.0, info: Optional[dict] = None) -> np.ndarray:
+    """``img`` (float RGB 0..1 [H,W,3]) repainted as flat shapes; ``cell`` (px, a [H,W] map or a number; < 2 px
+    leaves the picture as it is) sets how far: neighbouring shapes closer in Lab colour than ``join`` * (cell - 2) / 6
+    join, and shapes under ``speck`` * (cell - 2)^2 px are absorbed by their nearest neighbour.
+    ``keep_smooth``: shapes the picture paints as a smooth gradient keep its pixels, faded over ``feather`` px.
+    ``info`` gets ``shapes`` (count) and ``kept_smooth`` (share of the picture)."""
+    img = np.ascontiguousarray(np.asarray(img, np.float32)[..., :3])
+    H, W = img.shape[:2]
+    cell = np.broadcast_to(np.asarray(cell, np.float32), (H, W)).astype(np.float32)
+    act = cell >= 2.0
+    if not act.any():
+        if info is not None:
+            info.update(shapes=0, kept_smooth=0.0)
+        return img.copy()
+    cell = np.maximum(cell, 2.0)
+    lab = _lab(img)
+    pre_rgb = cv2.bilateralFilter(img, 0, 0.06, 1.5)            # noise is not an edge
+    # small shapes along the picture's own edges (Felzenszwalb on an edge-preserving smoothed copy), then
+    # neighbours of nearly one colour join: shapes grow where colour is even and stop at every edge, so a strong
+    # edge (a tower against the sky, a lit plane against a shadow, a pole) stays a border
+    from skimage.segmentation import felzenszwalb
+    lab_id = felzenszwalb(pre_rgb.astype(np.float64), scale=seed_scale, sigma=0.5,
+                          min_size=int(max(4, seed_scale / 5))).astype(np.int32)
+    limit = (join * np.clip((cell - 2.0) / 6.0, 0.0, 2.5)).astype(np.float32)
+    lab_id = merge(lab_id, lab, limit, rounds=rounds)
+    lab_id = absorb_small(lab_id, lab, (speck * np.maximum(cell - 2.0, 0.0) ** 2).astype(np.float32))
+    n = int(lab_id.max()) + 1
+    mean, cnt = _region_means(lab_id, img, n)
+    flat = mean.astype(np.float32)[lab_id]
+    flat = smooth_borders(flat)
+    kept = 0.0
+    if keep_smooth:
+        sm = smooth_map(img, smooth_resid)
+        share = _region_means(lab_id, sm[..., None].astype(np.float32), n)[0][:, 0]
+        # a smooth shape keeps the original where the original itself is smooth (an absorbed speck does not)
+        keep = ((share > 0.5)[lab_id] & sm).astype(np.float32)
+        if feather > 0:
+            keep = cv2.GaussianBlur(keep, (0, 0), feather)
+        flat = flat * (1 - keep[..., None]) + img * keep[..., None]
+        kept = float((keep > 0.5)[act].mean())
+    out = np.where(act[..., None], flat, img)
+    if info is not None:
+        info.update(shapes=n, kept_smooth=kept)
+    return np.clip(out, 0, 1).astype(np.float32)
+
+
+# ------------------------------------------------------------------------------------------------ lettering
+
+def _glyphs(L8: np.ndarray, short: int) -> List[Tuple[int, int, int, int, float, float]]:
+    """Glyph-like MSER regions of the L* channel (uint8): (x, y, w, h, stroke width, contrast) of thin high-contrast shapes of
+    even stroke width (letters, digits, kana and kanji strokes), both dark on light and light on dark."""
+    H, W = L8.shape
+    hmin, hmax = 7, max(12, int(0.12 * short))
+    ms = cv2.MSER_create(5, 20, int(hmax * hmax * 1.5))
+    regions, boxes = ms.detectRegions(L8)
+    out: List[Tuple[int, int, int, int, float, float]] = []
+    seen = set()
+    for pts, (x, y, w, h) in zip(regions, boxes):
+        if not (hmin <= h <= hmax and 3 <= w <= 3 * h):
+            continue
+        key = (x // 3, y // 3, w // 3, h // 3)
+        if key in seen:
+            continue
+        seen.add(key)
+        m = np.zeros((h + 6, w + 6), np.uint8)
+        m[pts[:, 1] - y + 3, pts[:, 0] - x + 3] = 1
+        area = len(pts)
+        fill = area / float(w * h)
+        if not 0.12 <= fill <= 0.8:
+            continue
+        dt = cv2.distanceTransform(m, cv2.DIST_L2, 3)
+        ridge = (dt >= cv2.dilate(dt, np.ones((3, 3), np.uint8))) & (m > 0)
+        v = dt[ridge]
+        if len(v) < 3:
+            continue
+        sw = 2.0 * float(np.median(v))
+        if not (1.0 <= sw <= max(2.0, 0.3 * h)) or float(np.std(v)) > 0.6 * float(np.mean(v)):
+            continue
+        ring = cv2.dilate(m, np.ones((5, 5), np.uint8)) - m
+        y0, x0 = y - 3, x - 3
+        ys, xs = np.nonzero(ring)
+        ys, xs = ys + y0, xs + x0
+        ok = (ys >= 0) & (ys < H) & (xs >= 0) & (xs < W)
+        if ok.sum() < 4:
+            continue
+        inside = float(L8[pts[:, 1], pts[:, 0]].mean())
+        around = float(L8[ys[ok], xs[ok]].mean())
+        if abs(inside - around) < 45:          # ~18 L* (L8 is L* scaled to 0..255)
+            continue
+        out.append((int(x), int(y), int(w), int(h), sw, inside - around))
+    return out
+
+
+def _two_tone(L8: np.ndarray, box: Tuple[int, int, int, int]) -> float:
+    """Share of the box's pixels within 14 (of 255) of its two main tones (Otsu split): lettering on a sign is ink
+    and ground, a texture spreads over many tones."""
+    x0, y0, x1, y1 = box
+    v = L8[y0:y1, x0:x1].ravel().astype(np.float32)
+    if v.size < 16:
+        return 0.0
+    t, _ = cv2.threshold(L8[y0:y1, x0:x1], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    lo, hi = v[v <= t], v[v > t]
+    if not len(lo) or not len(hi):
+        return 0.0
+    near = (np.abs(lo - np.median(lo)) < 14).sum() + (np.abs(hi - np.median(hi)) < 14).sum()
+    return float(near) / v.size
+
+
+def text_mask(img: np.ndarray, min_glyphs: int = 3, info: Optional[dict] = None) -> np.ndarray:
+    """bool [H,W]: lettering in ``img`` (float RGB 0..1): at least ``min_glyphs`` glyph-like shapes (thin
+    high-contrast strokes of even width) of one size side by side in one row (or one column: vertical signs) on a
+    ground of few tones, each grown by a quarter of its height. A texture of glyph-like specks (gravel, foliage,
+    petals) spreads in two directions and over many tones and is not lettering. ``info`` gets ``rows`` (the rows /
+    columns found) and ``boxes`` (their px boxes)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    img = np.asarray(img, np.float32)
+    H, W = img.shape[:2]
+    L8 = np.ascontiguousarray(_lab(img)[..., 0] * 2.55).clip(0, 255).astype(np.uint8)
+    g = _glyphs(L8, min(H, W))
+    mask = np.zeros((H, W), bool)
+    rows: List[Tuple[int, int, int, int]] = []
+    if len(g) >= min_glyphs:
+        a = np.array(g, np.float64)
+        cx, cy, w, h = a[:, 0] + a[:, 2] / 2, a[:, 1] + a[:, 3] / 2, a[:, 2], a[:, 3]
+        n = len(g)
+        pairs = cKDTree(np.c_[cx, cy]).query_pairs(r=2.0 * float(np.maximum(w, h).max()), output_type="ndarray")
+        if len(pairs):
+            i, j = pairs[:, 0], pairs[:, 1]
+            sim = (np.maximum(h[i], h[j]) / np.minimum(h[i], h[j]) < 1.6) & \
+                (np.maximum(w[i], w[j]) / np.minimum(w[i], w[j]) < 2.5)
+            dx, dy = np.abs(cx[i] - cx[j]), np.abs(cy[i] - cy[j])
+            hm, wm = np.maximum(h[i], h[j]), np.maximum(w[i], w[j])
+            for kind, link in (("row", sim & (dy < 0.25 * hm) & (dx < 1.8 * hm) & (dx > 0.3 * wm)),
+                               ("col", sim & (dx < 0.25 * wm) & (dy < 1.6 * hm) & (dy > 0.5 * hm))):
+                gr = coo_matrix((np.ones(int(link.sum())), (i[link], j[link])), shape=(n, n))
+                _, comp = connected_components(gr, directed=False)
+                for c in np.where(np.bincount(comp) >= min_glyphs)[0]:
+                    k = np.where(comp == c)[0]
+                    mh, mw = float(np.median(h[k])), float(np.median(w[k]))
+                    x0, y0 = int(a[k, 0].min()), int(a[k, 1].min())
+                    x1, y1 = int((a[k, 0] + w[k]).max()), int((a[k, 1] + h[k]).max())
+                    if kind == "row" and not (y1 - y0 <= 1.7 * mh and x1 - x0 >= max(2.2 * mw, 1.2 * mh)):
+                        continue
+                    if kind == "col" and not (x1 - x0 <= 1.7 * mw and y1 - y0 >= 2.2 * mh):
+                        continue
+                    # lettering: one polarity (ink darker, or lighter, than its ground throughout), strong contrast
+                    # on a ground of few tones (a sign), or a softer contrast (a glowing neon sign) on a ground of
+                    # very few tones; hair strands, petals and gravel fail one of these
+                    con = a[k, 5]
+                    if max((con > 0).mean(), (con < 0).mean()) < 0.9:
+                        continue
+                    c50, tt = float(np.median(np.abs(con))), _two_tone(L8, (x0, y0, x1, y1))
+                    if not ((c50 >= 90 and tt >= (0.5 if kind == "row" else 0.65)) or (c50 >= 55 and tt >= 0.65)):
+                        continue
+                    pad = int(round(0.25 * mh))
+                    mask[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - pad):min(W, x1 + pad)] = True
+                    rows.append((x0, y0, x1, y1))
+    if info is not None:
+        info.update(rows=len(rows), boxes=rows)
+    return mask
+
+
+# ------------------------------------------------------------------------------------------------ the measure
+
+# the WARNING fires when, inside the changed area, the smoothly graded share rose by more than this (share points)
+# and to more than ``MUSH_FLOOR`` (see the CHANGELOG for the pictures it was set on)
+MUSH_RISE = 0.08
+MUSH_FLOOR = 0.12
+
+
+def classes(rgb: np.ndarray) -> Dict[str, np.ndarray]:
+    """``detail_measure``'s pixel classes (flat / graded / textured / edge, bool [H,W]) of a picture (float RGB 0..1
+    or uint8), on its pixels as they are: ``measure``'s JPEG 80 round trip is left out, its ringing beside every
+    border would count small flat shapes as smoothly graded."""
+    from . import detail_measure as dm
+    from skimage import color as skcolor
+    from skimage import feature as skfeature
+    a = np.asarray(rgb)
+    if a.dtype != np.uint8:
+        a = np.clip(np.asarray(a, np.float32) * 255 + 0.5, 0, 255).astype(np.uint8)
+    a = np.ascontiguousarray(a[..., :3])
+    lab = skcolor.rgb2lab(a.astype(np.float64) / 255.0).astype(np.float32)
+    edges = skfeature.canny(lab[..., 0] / 100.0, sigma=1.0, low_threshold=0.025, high_threshold=0.06)
+    c = dm._classes(a, lab, edges)
+    return {k: c[k] for k in ("flat", "graded", "textured", "edge")}
+
+
+def mush(before: np.ndarray, after: np.ndarray, area: Optional[np.ndarray] = None) -> Dict[str, float]:
+    """Class shares inside ``area`` (bool [H,W]; default: the pixels the change moved by more than 2/255) before
+    and after a change: {flat, graded, textured, edge}_{before, after}, ``share`` (the area's share of the picture)
+    and ``soft`` (True when the graded share rose by more than MUSH_RISE to more than MUSH_FLOOR)."""
+    b = np.asarray(before, np.float32)
+    f = np.asarray(after, np.float32)
+    if area is None:
+        area = np.abs(f - b).max(-1) > 2.0 / 255
+    area = np.asarray(area, bool)
+    out: Dict[str, float] = {"share": float(area.mean())}
+    if area.sum() < 64:
+        out["soft"] = False
+        return out
+    cb, ca = classes(b), classes(f)
+    for k in ("flat", "graded", "textured", "edge"):
+        out[k + "_before"] = float(cb[k][area].mean())
+        out[k + "_after"] = float(ca[k][area].mean())
+    out["soft"] = bool(out["graded_after"] - out["graded_before"] > MUSH_RISE and out["graded_after"] > MUSH_FLOOR)
+    return out
+
+
+def mush_lines(m: Dict[str, float], fix: str, where: str = "inside the changed area") -> List[str]:
+    """Report lines for ``mush``: the class shares, and a WARNING naming ``fix`` when the area turned soft."""
+    if "graded_before" not in m:
+        return []
+    p = lambda v: f"{100 * v:.0f}%" if v >= 0.01 or v == 0 else f"{100 * v:.1f}%"  # noqa: E731
+    out = [f"{where} ({p(m['share'])} of the picture): smoothly graded area {p(m['graded_before'])} -> "
+           f"{p(m['graded_after'])}, flat {p(m['flat_before'])} -> {p(m['flat_after'])}, edge area "
+           f"{p(m['edge_before'])} -> {p(m['edge_after'])}"]
+    if m.get("soft"):
+        out.append(f"WARNING: texture and structure became soft gradient here (smoothly graded "
+                   f"{p(m['graded_before'])} -> {p(m['graded_after'])}): it reads as out of focus, not simplified; "
+                   f"{fix}")
+    return out

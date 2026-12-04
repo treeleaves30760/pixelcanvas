@@ -26,7 +26,7 @@ Read boxes off the whole-picture view; a zoomed view has finer ticks.
 | Soft, even outlines | `reink <figure box> --contrast 45` | the default 20 also inks blush marks and highlight shapes |
 | Wispy, spaghetti strand hair | `hairmass <box inside the hair mass>` | strands merge into locks; flyaways outside the box stay |
 | Zigzag folds | `folds <box on the cloth> --calm --keep 4` | raise `--keep` when the cloth goes flat |
-| Grime, speckle, noisy gravel | `simplify <box> --amount 0.45` (`--keep <figure box>`) | `flatten "<polygon round the surface>" --values 3` for a wall or floor |
+| Grime, speckle, noisy gravel | `simplify <box>` (`--keep <figure box>`) | flat shapes with crisp borders; lettering, strands, lashes and rain stay; default `--amount 0.4`, a `WARNING` -> `--amount 0.25`; `flatten "<polygon round the surface>" --values 3` for a wall or floor |
 | Fake lettering | `paintout <box inside the sign, short of its edge> --method smooth` | a box touching the sign's frame smears the frame in; real words: `text` |
 | Malformed hand | `hand2d <hand box + a little forearm> --shape grip --facing back --angle 90 --side r` | the NEXT asks: thumb side right? try `--side`, `--facing` |
 | Missing or extra finger | `finger "knuckle x,y ... tip x,y" --width 12` (`--remove` for an extra one) | colours come from the hand around it |
@@ -44,7 +44,7 @@ every option.
   `refocus.md` gives the hierarchy; then the figure's own tells from the table: `reink <figure box> --contrast 45`, `hairmass`, `matte`.
   The face stays as it is.
 - **A place with no figure** (a station, a landscape): fake signage -> `paintout ... --method smooth`, gravel and
-  foliage noise -> `simplify <box> --amount 0.45`, a loud sky -> `grade <sky box>`. Refocus only with the landmark as
+  foliage noise -> `simplify <box>`, a loud sky -> `grade <sky box>`. Refocus only with the landmark as
   the figure, `--figure "<polygon round it>"`, `bg_near` 0.7 and `bg_far` 0.55 (0.65 / 0.5 turned a fence into a
   blank slab). Dappled shade belongs to the place: `unshadow` over it turned a shaded platform flat and pale.
 - **A line-art figure, sticker or cut-out on a plain ground**: `refocus` does not apply (there is no background to

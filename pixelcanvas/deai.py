@@ -7,9 +7,9 @@ Every operation is a pure function on an RGB picture (float32 H x W x 3, sRGB 0.
 - cel:      the figure rebuilt as flat colour shapes under its own lines (rebuild.py: a plain ground made exactly
             one colour, one palette per material with base / shadow / highlight tiers, a minimum shape size,
             finer near the face).
-- simplify: uniform hyper-detail (grime, speckle, fussy cloudlets, melting windows) is removed by edge-preserving
-            abstraction (small-feature removal, then mean-shift flattening), stronger away from a focal point; the
-            picture's line art is kept.
+- simplify: uniform hyper-detail (grime, speckle, fussy cloudlets, melting windows) is repainted as fewer, bigger
+            flat shapes with crisp borders (lowdetail.shapes; no blur), stronger away from a focal point; the
+            picture's line art and lettering are kept.
 - reink:    clean, tapered, hue-matched (dark-coloured, never black) lines over the picture's main contours; weight
             grows with the contrast across the contour (silhouettes and overlaps heavy, interior lines light).
 - grade:    a restrained grade: large over-saturated areas are pulled toward a calmer palette (small accents keep
@@ -111,44 +111,46 @@ def focus_weight(shape, focus: Optional[Tuple[float, float]], inner: float = 0.1
     return (near + (1 - near) * _smooth(d, inner, outer)).astype(np.float32)
 
 
-def simplify(img: np.ndarray, mask: Optional[np.ndarray] = None, amount: float = 0.6,
-             focus: Optional[Tuple[float, float]] = None, keep_lines: bool = True) -> Tuple[np.ndarray, List[str]]:
-    """Edge-preserving abstraction: small bright/dark features (specks, grime, cloudlets, window clutter) are
-    removed by area opening/closing, then texture is flattened by mean-shift; big shapes and line art stay."""
-    from skimage.morphology import area_closing, area_opening
+def simplify(img: np.ndarray, mask: Optional[np.ndarray] = None, amount: float = 0.4,
+             focus: Optional[Tuple[float, float]] = None, keep_lines: bool = True,
+             keep_text: bool = True) -> Tuple[np.ndarray, List[str]]:
+    """Hand-style simplification: the area is repainted as fewer, bigger flat shapes with crisp borders along its
+    own edges (``lowdetail.shapes``): specks and grime join their neighbours, texture of nearly one colour becomes
+    one flat shape, the original's smooth gradients (sky, glow) stay; never a blur. Shapes grow with ``amount``
+    and shrink toward ``focus``; line art and thin marks (``keep_lines``: strands, lashes, earrings, rain) and
+    lettering (``keep_text``) keep the original."""
+    from . import lowdetail
     img = np.asarray(img, np.float32)
     m = _mask(img, mask)
     H, W = img.shape[:2]
     S = _size(img)
     amount = float(np.clip(amount, 0, 1))
-    u8 = np.clip(img * 255 + 0.5, 0, 255).astype(np.uint8)
-    area = int((0.00004 + 0.0004 * amount ** 2) * H * W)       # 1536x1024: ~60 px .. ~700 px
-    lab8 = cv2.cvtColor(u8, cv2.COLOR_RGB2LAB)
-    L0 = lab8[..., 0]
-    L1 = area_closing(area_opening(L0, area_threshold=area), area_threshold=area)
-    changed = np.abs(L1.astype(np.int16) - L0.astype(np.int16)) > 2
-    ab = cv2.medianBlur(lab8, 5)
-    lab8 = lab8.copy()
-    lab8[..., 0] = L1
-    lab8[..., 1:][changed] = ab[..., 1:][changed]
-    f = cv2.cvtColor(lab8, cv2.COLOR_LAB2RGB)
-    sp = max(3, int(round((0.003 + 0.006 * amount) * S)))
-    sr = 8 + 22 * amount
-    ms = cv2.pyrMeanShiftFiltering(cv2.cvtColor(f, cv2.COLOR_RGB2BGR), sp, sr, maxLevel=1)
-    ms = cv2.cvtColor(ms, cv2.COLOR_BGR2RGB)
-    # mean-shift leaves stair-stepped region edges: one light edge-preserving pass rounds them
-    ms = cv2.bilateralFilter(ms, 0, 12, max(1.0, 0.0012 * S)).astype(np.float32) / 255.0
-    w = focus_weight((H, W), focus) * _feather(m, max(1.0, 0.004 * S))
+    fw = focus_weight((H, W), focus)
+    # shape size: 2 px (nothing) .. 2 + 12 px at amount 1 on a 1536 px picture; near the focal point a quarter
+    cell = 2.0 + (12.0 * S / 1536.0) * amount * fw
+    info: dict = {}
+    sh = lowdetail.shapes(img, cell.astype(np.float32), info=info)
+    w = _feather(m, max(1.0, 0.004 * S))
     if keep_lines:
         lines = line_mask(img, 12.0, min_len=0.03)
         lw = cv2.GaussianBlur(lines.astype(np.float32), (0, 0), 0.8)
         w = w * (1 - np.clip(lw * 1.5, 0, 1))
-    res = _blend(img, ms, w)
+        # thin marks (hair strands, lashes, earrings, rain) stay too: shapes would swallow them
+        tw = cv2.GaussianBlur(lowdetail.thin_marks(img).astype(np.float32), (0, 0), 0.7)
+        w = w * (1 - np.clip(tw * 1.5, 0, 1))
+    rows = 0
+    if keep_text:
+        ti: dict = {}
+        tm = lowdetail.text_mask(img, info=ti)
+        if tm.any() and (tm & m).any():
+            rows = sum(1 for (x0, y0, x1, y1) in ti["boxes"] if m[y0:y1, x0:x1].any())
+            w = w * (1 - np.clip(cv2.GaussianBlur(tm.astype(np.float32), (0, 0), 2.0) * 2, 0, 1))
+    res = _blend(img, sh, w)
     hf_b = _hf(img, m)
     hf_a = _hf(res, m)
-    return res, [f"simplify: small features under {area} px removed and texture flattened (amount {amount:g}"
-                 f"{'' if focus is None else ', focus %.0f,%.0f' % (focus[0] * 1000, focus[1] * 1000)}); "
-                 f"fine detail {hf_b:.1f} -> {hf_a:.1f}"]
+    return res, [f"simplify: texture and specks repainted as flat shapes with crisp borders (amount {amount:g}"
+                 f"{'' if focus is None else ', focus %.0f,%.0f' % (focus[0] * 1000, focus[1] * 1000)}"
+                 f"{', %d row(s) of lettering kept' % rows if rows else ''}); fine detail {hf_b:.1f} -> {hf_a:.1f}"]
 
 
 def _hf(img: np.ndarray, m: np.ndarray) -> float:
@@ -471,7 +473,7 @@ def recipe_for(figure: Optional[Tuple[float, ...]] = None, focus: Optional[Tuple
     fo = "" if focus is None else f" --focus {focus[0] * 1000:g},{focus[1] * 1000:g}"
     k = float(amount)
     return (f"grade --amount {0.6 * k:.2f}; simplify{fb}{' --outside' if fb else ''} --amount "
-            f"{min(1.0, 0.45 * k):.2f}{fo}; "
+            f"{min(1.0, 0.35 * k):.2f}{fo}; "
             f"matte{fb} --amount {min(1.0, 0.6 * k):.2f}; cel{fb}{fo} --amount {min(1.0, 0.9 * k):.2f}; "
             f"reink{fb} --amount {min(1.0, 0.7 * k):.2f}")
 

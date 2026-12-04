@@ -13,6 +13,15 @@
 - `pixelcanvas tells [region]`: a read-only report: plain ground or not, flat area, edge pixels, tiles with no fine
   detail, edge width and distinct colours against the anime-cel profile; its NEXT names the route (`cel` on a plain
   ground, `refocus.md` for a figure in a scene).
+- Lowering detail no longer makes mush: `refocus`, `focus`, `simplify` and `deai` repaint lowered areas as fewer,
+  bigger flat shapes with crisp 1-2 px anti-aliased borders (new `lowdetail.py`) instead of blurred colour, soft L0
+  ramps and cross-faded stroke levels; the original's smooth gradients (sky, glow) stay. Lettering (rows of glyphs:
+  signs, timetables, titles) keeps full detail by default (refocus param `"text": false` turns it off); `simplify`
+  also keeps thin marks (hair strands, lashes, earrings, rain) and marks that stand out. `refocus --tone N` now keeps
+  the original's smooth gradients instead of blur-matching colour. `simplify` defaults to `--amount 0.4` (was 0.6),
+  the `deai` recipe simplifies at 0.35 (was 0.45); `simplify` runs in about a quarter of the time. Their reports
+  give `smoothly graded area a% -> b%, flat c% -> d%, edge area e% -> f%` over the changed or lowered area, and a
+  `WARNING` naming the fix when the area turned soft (graded share up more than 8 points to over 12%).
 - Over mode retouches: `skills/pixelcanvas/retouch.md` is the file `new --mode over` names, with the tell -> command
   table (`matte`, `cel`, `reink`, `hairmass`, `folds --calm`, `simplify`, `flatten`, `paintout`, `hand2d`, `finger`,
   `nudge`, `straighten`, `clone`, `unshadow`, `grade`) and what to do per kind of picture; the picture keeps its own

@@ -32,18 +32,22 @@ def airbrushed_leg(h=240, w=240, seed=0):
     return np.clip(img, 0, 1), disc
 
 
-def test_simplify_removes_specks_and_keeps_big_edges():
-    h, w = 200, 200
+def test_simplify_removes_grime_keeps_marks_and_big_edges():
+    h, w = 600, 600
     img = np.full((h, w, 3), 0.7, np.float32)
-    img[:, 100:] = (0.3, 0.35, 0.6)
+    img[:, 300:] = (0.3, 0.35, 0.6)
     rng = np.random.default_rng(1)
-    for _ in range(60):                                                   # small dark specks: grime
-        y, x = rng.integers(5, h - 5), rng.integers(5, 95)
-        img[y:y + 3, x:x + 3] = 0.35
+    for _ in range(300):                                                  # small low-contrast specks: grime
+        y, x = rng.integers(5, h - 5), rng.integers(5, 285)
+        img[y:y + 3, x:x + 3] = 0.6
+    img[100:104, 100:104] = 0.1                                           # one dark dot that stands out: a mole
     out, notes = deai.simplify(img, amount=0.8)
-    assert out[:, :90].std() < 0.4 * img[:, :90].std()
-    # the big edge stays sharp
-    step = out[100, 104] - out[100, 96]
+    grime = np.ones((h, 290), bool)
+    grime[95:110, 95:110] = False
+    assert out[:, :290][grime].std() < 0.4 * img[:, :290][grime].std()
+    assert out[101:103, 101:103].max() < 0.3                              # the mark that stands out stays
+    # the big edge stays sharp: a step over at most 2 px
+    step = out[300, 302] - out[300, 297]
     assert np.abs(step).max() > 0.3
     assert "simplify" in notes[0]
 
