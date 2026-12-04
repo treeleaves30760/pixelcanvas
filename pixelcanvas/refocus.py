@@ -402,10 +402,57 @@ def refocus(d: strokes.Decomp, orig: np.ndarray, person: np.ndarray, config: dic
     return render(d, src, f, v), f
 
 
-def tint_focus(img: np.ndarray, f: np.ndarray, strength: float = 0.6) -> np.ndarray:
-    """``img`` (float RGB 0..1) tinted blue where focus is low (focus 1 = untinted)."""
+def tint_focus(img: np.ndarray, f: np.ndarray, strength: float = 0.6, colour=(40, 80, 255)) -> np.ndarray:
+    """``img`` (float RGB 0..1) tinted with ``colour`` (RGB 0..255) where focus is low (focus 1 = untinted)."""
     t = (1 - np.clip(np.asarray(f, np.float32), 0, 1))[..., None] * strength
-    return np.asarray(img, np.float32) * (1 - t) + np.array([40, 80, 255], np.float32) / 255 * t
+    return np.asarray(img, np.float32) * (1 - t) + np.array(colour, np.float32) / 255 * t
+
+
+# tint candidates for the focus view: name, RGB, hue in degrees
+TINTS = (("blue", (40, 80, 255), 226.0), ("orange", (255, 140, 0), 33.0), ("green", (0, 220, 70), 139.0),
+         ("magenta", (240, 0, 200), 310.0))
+LEVEL_BORDERS = (0.55, 0.8, 0.95)      # the bucket borders the refocus report counts (far / near / figure / exact)
+
+
+def tint_against(img: np.ndarray) -> Tuple[str, Tuple[int, int, int]]:
+    """The tint (name, RGB) whose hue is farthest from the picture's coloured pixels: each candidate's score is the
+    saturation-weighted share of pixels within 60 degrees of its hue; the lowest wins (blue on a neutral picture)."""
+    import cv2
+    a = np.clip(np.asarray(img, np.float32), 0, 1)
+    a = a[::max(1, a.shape[0] // 256), ::max(1, a.shape[1] // 256)]
+    hsv = cv2.cvtColor(np.ascontiguousarray(a), cv2.COLOR_RGB2HSV)          # H in degrees for float input
+    hue, w = hsv[..., 0].ravel(), (hsv[..., 1] * hsv[..., 2]).ravel()
+    best, best_score = TINTS[0], None
+    for t in TINTS:
+        d = np.abs(hue - t[2]) % 360.0
+        d = np.minimum(d, 360.0 - d)
+        score = float(np.sum(w * (d < 60))) / max(float(np.sum(w)), 1e-6)
+        if best_score is None or score < best_score - 0.02:
+            best, best_score = t, score
+    return best[0], best[1]
+
+
+def focus_overlay(img: np.ndarray, f: np.ndarray) -> Tuple[np.ndarray, str]:
+    """The focus map over the picture, readable on any palette: low focus tinted with the hue farthest from the
+    picture's own colours, and the level borders (LEVEL_BORDERS) drawn as a white line with a black core.
+    -> (float RGB 0..1, the tint's name)."""
+    import cv2
+    a = np.clip(np.asarray(img, np.float32), 0, 1)
+    ff = np.clip(np.asarray(f, np.float32), 0, 1)
+    name, rgb = tint_against(a)
+    out = tint_focus(a, ff, 0.7, rgb)
+    H, W = ff.shape
+    k = max(1, int(round(min(H, W) / 500)))
+    edge = np.zeros((H, W), bool)
+    for lv in LEVEL_BORDERS:
+        m = (ff >= lv).astype(np.uint8)
+        edge |= cv2.morphologyEx(m, cv2.MORPH_GRADIENT, np.ones((2, 2), np.uint8)) > 0
+    e8 = edge.astype(np.uint8)
+    halo = cv2.dilate(e8, np.ones((2 * k + 1, 2 * k + 1), np.uint8)) > 0
+    core = cv2.dilate(e8, np.ones((k, k), np.uint8)) > 0 if k > 1 else edge
+    out[halo] = 1.0
+    out[core] = 0.0
+    return out, name
 
 
 def check_config(cfg) -> List[str]:

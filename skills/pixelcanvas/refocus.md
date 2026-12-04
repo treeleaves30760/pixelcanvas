@@ -1,27 +1,32 @@
 # Refocus: give a finished picture a detail hierarchy
 
-You are here when a finished or generated picture needs a focal hierarchy (detail everywhere, the AI look): over
-mode, `pixelcanvas new pic --ref gen.png --mode over`. Follow the loop in SKILL.md after every command.
+You are here when a finished or generated picture needs a focal hierarchy (detail everywhere, the AI look) and
+`retouch.md` sent you: over mode, `pixelcanvas new pic --ref gen.png --mode over`. Follow the loop in SKILL.md after
+every command.
 
 A generated illustration often has detail everywhere, so the eye does not know where to land. `refocus` keeps full
 detail where the story is and repaints the rest with fewer, simpler shapes, the way an illustrator would:
 ```bash
 pixelcanvas new pic --ref gen.png --mode over
 pixelcanvas decompose                                   # the picture as brush strokes, lines and a residual
-pixelcanvas refocus config.json --mask person.png --show   # preview the focus map: blue = less detail
-pixelcanvas refocus config.json --mask person.png       # render it; later runs reuse the stored mask
-pixelcanvas refocus --show                              # look, adjust config.json, refocus again (or undo)
+pixelcanvas refocus config.json --mask person.png --show   # preview; stores the mask
+pixelcanvas refocus config.json                         # render it; later runs (and runs after undo) reuse the mask
+pixelcanvas show focus                                  # the focus map in grey: white = full detail
+pixelcanvas refocus --show                              # adjust config.json, refocus again (or undo)
 pixelcanvas export final.png
 ```
 `person.png` is white on the whole figure (all of the hair to the tips, clothes, shoes) and black elsewhere. With no
-mask file, `--figure x0,y0,x1,y1` cuts the figure out of its box. `config.json` holds 0-1000 boxes read off the grid
-of the view:
+mask file, `--figure "x,y x,y x,y ..."` takes a polygon round the figure (0-1000, points following the hair
+and limbs) as the mask with a soft edge; `--figure x0,y0,x1,y1` cuts the figure out of its box, a rougher blob with a
+halo of kept detail. `--show` tints low detail in the colour its report names (picked against the picture's own
+colours) and outlines the level borders; `show focus` is the same map in grey. `config.json` holds 0-1000 boxes read
+off the grid of the view:
 ```json
 {"faces": [[607, 98, 722, 172]],
  "hot":   [[675, 212, 860, 318]],
  "props": [[830, 185, 1000, 275], [145, 225, 270, 350]],
  "quiet": [[0, 0, 330, 330]],
- "params": {"body": 0.85, "bg_near": 0.6, "bg_far": 0.5, "hot": 0.9}}
+ "params": {"body": 0.85, "bg_near": 0.6, "bg_far": 0.5, "hot": 0.9, "prop": 0.85}}
 ```
 - `faces`: one tight box per face, forehead to chin, ear to ear. The head zone grows from it, hair included; its core
   keeps the original pixels.
@@ -33,7 +38,11 @@ of the view:
   lifts only the object inside it, not the background around it (`--cut off`: the whole box).
 - `quiet`: repetitive clutter that competes with the face (pipes, foliage, rubble, a crowd behind the head), pushed
   down to `bg_far`; the figure inside stays. Never the landmark that says where we are, signage or lettering.
-- The figure is kept at `body` without a box; the background falls from `bg_near` beside the figure to `bg_far`.
+- The figure is kept at `body` without a box; the background falls from `bg_near` beside the figure to `bg_far`;
+  `prop` is the level of the `props` boxes.
+- No person (a place, a poster): `"faces": []`, the landmark or focal objects as the figure (`--figure` polygon or a
+  mask), the sign or title as `hot`. A station kept its fence at `bg_near` 0.7, `bg_far` 0.55; a poster calmed its
+  sky at 0.72 / 0.62.
 
 What good looks like: low detail removes visual detail without blur (a distant street is still buildings, windows
 and trees, as clear shapes); hair keeps the person's priority to the tips; one clear focal zone (the face and what

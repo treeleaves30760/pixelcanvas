@@ -55,7 +55,8 @@ pixelcanvas/
   fx.py, text.py, fonts.py     finishing effects; lettering; font lookup with CJK fallback
 skills/pixelcanvas/SKILL.md    the skill agents read (shipped in the wheel as pixelcanvas/skill/): the loop, rules and
                                a job table; each mode in its own file beside it, read on entering the mode: trace.md,
-                               change.md, refocus.md, hand.md, free.md, new-picture.md (the plugin's coarse-to-fine run), portable-strokes.md
+                               change.md, retouch.md (over mode: the tell -> the command, by kind of picture),
+                               refocus.md, hand.md, free.md, new-picture.md (the plugin's coarse-to-fine run), portable-strokes.md
 agents/, commands/             the plugin's subagents (director, blocker, painter, critic) and /pixelcanvas:draw
 tests/                         pytest
 .claude-plugin/                plugin.json, marketplace.json and icon.png

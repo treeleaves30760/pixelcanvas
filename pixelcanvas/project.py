@@ -25,6 +25,7 @@ from . import compose
 from .coords import UsageError
 
 MAX_SIDE = 1600
+OVER_MAX_SIDE = 2048          # over mode retouches the picture at its own size up to this long side
 SUFFIX = ".pixelcanvas"
 
 # name, blend mode, opacity, clip, the stage that paints on it
@@ -130,7 +131,8 @@ class Project:
 
     # ------------------------------------------------------------------ create / find
     @classmethod
-    def create(cls, root, ref_path=None, size=None, request: str = "", notes: Optional[list] = None) -> "Project":
+    def create(cls, root, ref_path=None, size=None, request: str = "", notes: Optional[list] = None,
+               max_side: int = MAX_SIDE) -> "Project":
         root = Path(root)
         if not root.name.endswith(SUFFIX):
             root = root.with_name(root.name + SUFFIX)
@@ -138,6 +140,7 @@ class Project:
             raise UsageError(f"a project already exists at {root}; continue it with  pixelcanvas status  "
                              "or choose a new folder", f"pixelcanvas new {root.with_name('picture2')} --ref <image>")
         ref = None
+        reduced_from = None
         if ref_path is not None:
             rp = Path(ref_path)
             if not rp.exists():
@@ -147,11 +150,12 @@ class Project:
             except Exception as e:  # noqa: BLE001
                 raise UsageError(f"cannot read the reference image {rp}: {e}", f"pixelcanvas new {root} --ref picture.png")
             h, w = ref.shape[:2]
-            W, H = fit_size(w, h)
+            W, H = fit_size(w, h, max_side)
             if (W, H) != (w, h):
                 ref = np.asarray(Image.fromarray(ref).resize((W, H), Image.LANCZOS), dtype=np.uint8)
+                reduced_from = [w, h]
                 if notes is not None:
-                    notes.append(f"reference {w}x{h} reduced to {W}x{H} (long side at most {MAX_SIDE})")
+                    notes.append(f"reference {w}x{h} reduced to {W}x{H} (long side at most {max_side})")
             if size and notes is not None:
                 notes.append("--size ignored: the canvas takes the reference's size")
         else:
@@ -175,6 +179,10 @@ class Project:
             "layers": layers, "regions": {}, "marks": None, "todo": [], "todo_seq": 0,
             "step": 0, "attempts": {}, "exported": None, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
+        if max_side != MAX_SIDE:
+            state["max_side"] = int(max_side)
+        if reduced_from:
+            state["reduced_from"] = reduced_from
         _write_json(root / "state.json", state)
         p = cls(root)
         paper_arr = np.zeros((H, W, 4), np.float32)
@@ -252,7 +260,7 @@ class Project:
         except Exception:  # noqa: BLE001
             return None
         h, w = img.shape[:2]
-        if fit_size(w, h) != (W, H):
+        if fit_size(w, h, int(self.state.get("max_side", MAX_SIDE))) != (W, H):
             return None
         if (w, h) != (W, H):
             img = np.asarray(Image.fromarray(img).resize((W, H), Image.LANCZOS), dtype=np.uint8)

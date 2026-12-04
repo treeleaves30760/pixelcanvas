@@ -844,6 +844,12 @@ def cmd_export(ctx, args: List[str]):
         size_words = f"{p.W}x{p.H}"
     rep_lines = [f"exported {p.rel(f)}  {size_words}  " + ("(the blockout: only the sketch layer is drawn so far)"
                                                            if blockout else "(sketch layer left out)")]
+    if p.state.get("reduced_from"):
+        from .project import MAX_SIDE
+        rw, rh = (int(v) for v in p.state["reduced_from"])
+        rep_lines.append(f"smaller than the original: the reference was {rw}x{rh} and the project works at most "
+                         f"{int(p.state.get('max_side', MAX_SIDE))} px on the long side, so this picture is "
+                         f"{out_img.shape[1]}x{out_img.shape[0]}")
     if want_psd:
         pf = f.with_suffix(".psd")
         n = write_psd(p, pf)

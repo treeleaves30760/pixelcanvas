@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Over mode retouches: `skills/pixelcanvas/retouch.md` is the file `new --mode over` names, with the tell -> command
+  table (`matte`, `cel`, `reink`, `hairmass`, `folds --calm`, `simplify`, `flatten`, `paintout`, `hand2d`, `finger`,
+  `nudge`, `straighten`, `clone`, `unshadow`, `grade`) and what to do per kind of picture; the picture keeps its own
+  size up to a 2048 px long side and `export` says when it reduced one; `refocus --figure` takes a polygon;
+  `refocus --show` stores the mask it was given and the stored mask survives `undo`; the `--show` tint is picked
+  against the picture's colours, with lines at the level borders; `stage done` in over mode names no todo list.
 - `pixelcanvas help` opens with "Coordinates are 0-1000" again; the pixel note stays in `help strokes trace`.
 - `strokes` staging files and the rollback backup use `.pixelcanvas-tmp-` / `.pixelcanvas-backup-` prefixes, so a
   folder left by a killed run is easy to recognise and delete.

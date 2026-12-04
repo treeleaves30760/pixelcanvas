@@ -863,7 +863,7 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
 
 # ---------------------------------------------------------------------------------------- new / style
 
-SKILL_FILES = {"trace": "trace.md", "hand": "hand.md", "free": "free.md", "over": "refocus.md"}
+SKILL_FILES = {"trace": "trace.md", "hand": "hand.md", "free": "free.md", "over": "retouch.md"}
 
 
 def _skill_line(mode: str) -> str:
@@ -892,7 +892,9 @@ def cmd_new(ctx: Ctx, args: List[str]) -> Report:
         if len(nums) != 2:
             raise UsageError("--size needs WxH like 1024x768", "pixelcanvas new my_picture --size 1024x768")
         size = (max(16, nums[0]), max(16, nums[1]))
-    p = Project.create(a["dir"], a.get("ref"), size, a.get("request") or "", notes=ctx.notes)
+    from .project import MAX_SIDE, OVER_MAX_SIDE
+    p = Project.create(a["dir"], a.get("ref"), size, a.get("request") or "", notes=ctx.notes,
+                       max_side=OVER_MAX_SIDE if mode == "over" else MAX_SIDE)
     ctx._project = p
     # with a reference the picture decides the style (the request may ask for changes: pixelcanvas change ...)
     style, why = workflow.guess_style(p.ref, (a.get("request") or "") if p.ref is None else "")
@@ -1261,14 +1263,15 @@ def cmd_stage(ctx: Ctx, args: List[str]) -> Report:
                 rep.add("the sketch layer is now hidden (it stays in the project)")
         plan = workflow.plan_of(st)
         k = plan.index(stage) + 1 if stage in plan else 0
-        if guide_route(st):
-            pass
+        if guide_route(st) or st.get("mode") == "over":
+            pass                            # no todo list: guide pictures close in one call, over mode has none
         elif stage == "plan":
             rep.add("your todo tool: now run  pixelcanvas todo --all  and copy its lines into your todo tool")
         elif k:
             rep.add(f"your todo tool: mark line {k} ({stage}) completed"
                     + (f" and line {k + 1} ({new}) in progress" if new else ""))
-        rep.next = "pixelcanvas todo --all" if stage == "plan" and not guide_route(st) else _finish_next(ctx)
+        rep.next = ("pixelcanvas todo --all" if stage == "plan" and not guide_route(st) and st.get("mode") != "over"
+                    else _finish_next(ctx))
         if new is None or "finish" in str(stage):
             try:                            # the clean-up audit of a drawn picture, so the last look sees it
                 from . import draw_audit
