@@ -9,11 +9,14 @@ from typing import Dict, List
 
 import numpy as np
 
-from . import deai
+from . import deai, lowdetail
+
+# the ops whose report measures the changed area (lowdetail.mush) and the fix its WARNING names
+MEASURED = {"simplify": "lower --amount (0.25) or undo", "deai": "lower --amount (0.6) or undo"}
 
 USAGE = {
     "cel": "pixelcanvas cel 150,300,600,1000 --tiers 2",
-    "simplify": "pixelcanvas simplify --keep 150,0,600,1000 --amount 0.45 --focus 380,180",
+    "simplify": "pixelcanvas simplify --keep 150,0,600,1000 --amount 0.4 --focus 380,180",
     "reink": "pixelcanvas reink 150,0,600,1000 --weight 1.2",
     "grade": "pixelcanvas grade --amount 0.6",
     "matte": "pixelcanvas matte 150,300,600,1000",
@@ -97,7 +100,7 @@ def _run(ctx, name: str, args: List[str]):
         kw = dict(tiers=int(num("tiers", 2, 2, 3)), amount=num("amount", 1.0, 0, 1),
                   hue_shift=num("hue-shift", 8.0, 0, 40), force=bool(a.get("force")))
     elif name == "simplify":
-        kw = dict(amount=num("amount", 0.6, 0, 1), focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]))
+        kw = dict(amount=num("amount", 0.4, 0, 1), focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]))
     elif name == "reink":
         kw = dict(weight=num("weight", 1.0, 0.2, 4), amount=num("amount", 0.85, 0, 1),
                   min_contrast=num("contrast", 20.0, 4, 80))
@@ -106,6 +109,15 @@ def _run(ctx, name: str, args: List[str]):
     elif name == "matte":
         kw = dict(amount=num("amount", 0.7, 0, 1))
     notes: List[str] = []
+    soft = {"soft": False}
+
+    def _measure(op: str, before: np.ndarray, after: np.ndarray) -> None:
+        """simplify and deai: the class shares inside the changed area, and a WARNING when it turned soft."""
+        if op not in MEASURED:
+            return
+        m = lowdetail.mush(before, after)
+        soft["soft"] = bool(m.get("soft"))
+        notes.extend(reversed(lowdetail.mush_lines(m, MEASURED[op])))
 
     def pixel_fn(arr: np.ndarray) -> np.ndarray:
         pic = p.composite("export")
@@ -118,6 +130,7 @@ def _run(ctx, name: str, args: List[str]):
         else:
             out, n = deai.OPS[name](pic, mask, **kw)
         notes.extend(n)
+        _measure(name, pic, out)
         changed = np.abs(out - pic).max(-1) > 0.5 / 255
         res = arr.copy()
         res[changed, :3] = out[changed]
@@ -141,6 +154,7 @@ def _run(ctx, name: str, args: List[str]):
             else:
                 out, n = deai.OPS[name](pic, mask, **kw)
             notes.extend(n)
+            _measure(name, pic, out)
             return out
         reg = region if mask is None or mask is region.mask else C.Region(region.name, mask, region.box_px,
                                                                          region.label, region.named)
@@ -156,7 +170,10 @@ def _run(ctx, name: str, args: List[str]):
            "matte": "pixelcanvas cel <figure box> --tiers 2",
            "reink": "pixelcanvas look   (compare with the picture; undo an op that hurt)",
            "deai": "pixelcanvas look   (compare; undo and run single ops with other amounts if one hurt)"}[name]
-    if not getattr(rep, "worse", None):
+    if soft["soft"]:
+        rep.next = {"simplify": "pixelcanvas undo   (then simplify again with --amount 0.25)",
+                    "deai": "pixelcanvas undo   (then deai again with --amount 0.6)"}[name]
+    elif not getattr(rep, "worse", None):
         rep.next = nxt
     return rep
 

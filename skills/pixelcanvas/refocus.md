@@ -44,13 +44,17 @@ off the grid of the view:
   mask), the sign or title as `hot`. A station kept its fence at `bg_near` 0.7, `bg_far` 0.55; a poster calmed its
   sky at 0.72 / 0.62.
 
-What good looks like: low detail removes visual detail without blur (a distant street is still buildings, windows
-and trees, as clear shapes); hair keeps the person's priority to the tips; one clear focal zone (the face and what
-the character does), a supporting zone, then rest; the figure never looks pasted on (keep the gap moderate: raise
-`bg_near` / `bg_far` or lower `body`); text and key props stay readable. Ranges: `body` 0.8-0.95, `prop` 0.8-0.9,
+What good looks like: low detail is fewer, bigger flat shapes with crisp anti-aliased borders, never blur (a distant
+street is still buildings, windows and trees, as clear shapes); hair keeps the person's priority to the tips; one
+clear focal zone (the face and what the character does), a supporting zone, then rest; the figure never looks pasted
+on (keep the gap moderate: raise `bg_near` / `bg_far` or lower `body`); key props stay readable. Lettering (signs,
+timetables, titles) keeps full detail by itself, in `quiet` boxes too. Ranges: `body` 0.8-0.95, `prop` 0.8-0.9,
 `hot` 0.85-1, `bg_near` 0.5-0.75, `bg_far` 0.4-0.7 (at most `bg_near`). 0.6 keeps most background shapes, 0.5 merges
 small ones, 0.42 keeps big silhouettes; a readable mid-ground landmark wants `bg_near` 0.68-0.72.
-`--tone 0` keeps the repainted background in its own flat colours; `--tone 12` (the default) matches its colour,
-light and glow back to the original.
+`--tone 12` (the default) keeps the original's smooth gradients (sky, glow, bloom) inside the repainted background;
+`--tone 0` paints them as flat shapes too.
+The report measures the lowered area: `smoothly graded area 9% -> 8%, flat 0.0% -> 13%, edge area 65% -> 51%` (a
+station at the defaults). A `WARNING: ... became soft gradient` line means it reads as out of focus: undo, then raise
+`bg_near` / `bg_far` or `focus <soft area> --level 0.8`.
 After a refocus, `pixelcanvas focus <box> --level 1` raises one spot on the same map; `focus clear` returns to the
 picture as it was decomposed.

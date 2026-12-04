@@ -168,3 +168,10 @@ def test_commands_need_a_decomposition(tmp_path, run, pic):
     assert code != 0 and "decompose" in text
     code, text = cli.run(["show", "strokes"])
     assert code != 0 and "decompose" in text
+
+
+def test_focus_reports_class_shares_of_the_lowered_area(run, pic):
+    run("decompose")
+    out = run("focus", "all", "--level", "0.3")
+    line = next(ln for ln in out.splitlines() if ln.startswith("inside the lowered area"))
+    assert "smoothly graded area" in line and "flat" in line and "edge area" in line

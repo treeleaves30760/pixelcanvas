@@ -2,8 +2,11 @@
 
 ``decompose`` describes the visible picture as coarse-to-fine brush strokes, line art and a residual; rendered
 with focus 1 everywhere it gives the picture back exactly. ``focus <area|all> --level 0..1`` lowers or raises the
-detail per area: where focus drops, the fine stroke levels drop out (the coarse strokes under them show), the residual
-fades and lines thin. Every re-render is baked into the edit layer ``paint`` as one undoable step.
+detail per area: where focus drops a little the fine stroke levels drop out and the residual fades; lower down the
+area is repainted as fewer, bigger flat shapes with crisp anti-aliased borders (``refocus.render``,
+``lowdetail.shapes``), its smooth gradients, structure lines, glints and lettering kept. Every re-render is baked into
+the edit layer ``paint`` as one undoable step; the report gives the class shares of the lowered area before and
+after, and a WARNING when it turned soft.
 
 Project files (``<proj>/strokes/``): ``strokes.npz`` + ``residual.npy`` (the decomposition), ``focus.npy`` (float16
 [H,W], absent = 1) and ``pins.npz`` (rgb, a float16; absent = none). A pin holds a retouch made after decompose
@@ -18,7 +21,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 
-from . import coords, over, refocus, strokes
+from . import coords, lowdetail, over, refocus, strokes
 from .coords import UsageError
 
 DIR = "strokes"
@@ -27,7 +30,7 @@ FOCUS = f"{DIR}/focus.npy"
 PINS = f"{DIR}/pins.npz"
 REFOCUS = f"{DIR}/refocus.json"      # the refocus config in use (absent = plain focus rendering)
 PERSON = f"{DIR}/person.png"         # the person mask refocus reads (kept through undo: an input, like config.json)
-SOURCE = f"{DIR}/source.png"         # the picture as decomposed (the L0 layers and the exact core read it)
+SOURCE = f"{DIR}/source.png"         # the picture as decomposed (the flat shapes and the exact core read it)
 # the files a step snapshots (undo restores them); the person mask is not one of them: the last mask given with
 # --mask / --figure (a render or a --show) stays the figure for every later refocus, through undo and redo
 FILES: Tuple[str, ...] = DECOMP + (FOCUS, PINS, REFOCUS, SOURCE)
@@ -52,8 +55,9 @@ NOTES = {
                   "big repairs: it replaces the earlier strokes, focus and pins"],
     "focus": ["focus <box|region|polygon|all> --level 0..1 [--feather px]: inside the area the focus moves to "
               "--level (faded in over --feather px, default 8% of the area's short side); 1 = every stroke and the "
-              "residual (the picture as it is), 0.5 = mid strokes, 0 = only the coarsest strokes and thin lines; "
-              "focus clear resets it to 1. Typical: focus all --level 0.4, then the subject at --level 1",
+              "residual (the picture as it is), 0.85 = the strokes without the residual, below 0.8 flat shapes with crisp "
+              "borders that grow as the level drops (0 = the biggest); smooth gradients, long lines and lettering stay; "
+              "focus clear resets it to 1. Typical: focus all --level 0.6, then the subject at --level 1",
               "retouches after decompose (paintout, clone, adjust, cel ... and drawing) are pinned: they stay "
               "through every focus change"],
     "show": ["show strokes | level <k> (levels 0..k) | residual (x4 around grey) | lines | focus (white = 1) | "
@@ -67,8 +71,9 @@ NOTES = {
                 "--figure x0,y0,x1,y1 cuts the figure out of its box instead; --figure \"x,y x,y x,y ...\" (a polygon "
                 "around the figure, like paintout's) is the mask itself with a soft edge; hot and prop boxes lift only "
                 "the object inside them (--cut off: the whole box)",
-                "--tone N (default 12, 0 = off): the background's colour, light and glow matched back to the "
-                "original at a blur of N per mille; off keeps the repainted shapes' own colours",
+                "--tone N (default 12, 0 = off): the original's smooth gradients (sky, glow, bloom) are kept inside the "
+                "repainted background, faded in over N/4 per mille; off paints them as flat shapes too",
+                "lettering (rows of glyphs: signs, timetables) keeps full detail unless params {\"text\": false}",
                 "--show: the focus map over the picture (low detail tinted in the colour the report names, picked "
                 "against the picture's own colours; lines at the level borders) with the config's boxes; the picture "
                 "is unchanged. show focus: the same map in grey (white = full detail). focus <box> --level ... after "
@@ -166,11 +171,11 @@ def load_source(p, d) -> np.ndarray:
     return strokes.reconstruct(d)
 
 
-def render_state(p, d, focus, pins, cfg: Optional[dict]) -> np.ndarray:
+def render_state(p, d, focus, pins, cfg: Optional[dict], info: Optional[dict] = None) -> np.ndarray:
     """The picture for a state: refocus rendering when a refocus config is in use, else plain focus rendering."""
-    if cfg is None:
-        return strokes.render(d, focus, pins)
-    out = refocus.render(d, load_source(p, d), focus, cfg.get("params"))
+    if cfg is None and float(np.min(focus)) >= 1.0:
+        return strokes.render(d, None, pins)
+    out = refocus.render(d, load_source(p, d), focus, None if cfg is None else cfg.get("params"), info=info)
     if pins is not None:
         pa = pins[1][..., None]
         out = out * (1.0 - pa) + pins[0] * pa
@@ -192,6 +197,7 @@ def rerender(ctx, label: str, region, mutate: Callable, extra_lines: List[str] =
     if cfg is KEEP:
         cfg = load_refocus(p)
     new = render_state(p, d, focus, pins, cfg)
+    mush = _mush(p, d, focus, new)
 
     def on_write(out, changed):
         if d is not d0:
@@ -207,8 +213,22 @@ def rerender(ctx, label: str, region, mutate: Callable, extra_lines: List[str] =
         if also_write is not None:
             also_write()
     rep = over.bake_step(ctx, label, None, lambda pic: new, feather=0, snapshot=FILES, on_write=on_write, pin=False)
-    rep.lines[1:1] = list(extra_lines)
+    rep.lines[1:1] = list(extra_lines) + lowdetail.mush_lines(
+        mush, "raise the level there (focus <box> --level 0.8, or bg_near / bg_far in the config) or undo",
+        "inside the lowered area (focus < 0.95)")
+    rep.soft = bool(mush.get("soft"))
     return rep
+
+
+def _mush(p, d, focus, new) -> dict:
+    """The class shares of the lowered area (focus < 0.95) in the picture as decomposed and in ``new``."""
+    area = np.asarray(focus) < 0.95
+    if not area.any():
+        return {}
+    src = load_source(p, d).astype(np.float32) / 255.0
+    if src.shape[:2] != new.shape[:2]:
+        return {}
+    return lowdetail.mush(src, new, area)
 
 
 # ---------------------------------------------------------------------------------------------- commands
@@ -312,7 +332,10 @@ def cmd_focus(ctx, args: List[str]):
     rep = rerender(ctx, label, None, mutate, cfg=None if w is None else KEEP)
     rep.lines.insert(1, f"focus {what}" + ("" if w is None else f" set to {level:g}") + f"; "
                      f"{100 * info['below']:.0f}% of the picture below 0.5 (mean focus {info['mean']:.2f})")
-    rep.next = "pixelcanvas show focus   (the focus map; raise the subject with  focus <box> --level 1)"
+    if getattr(rep, "soft", False):
+        rep.next = "pixelcanvas undo   (then focus <area> with a higher --level: 0.8 lowers detail without the soft look)"
+    else:
+        rep.next = "pixelcanvas show focus   (the focus map; raise the subject with  focus <box> --level 1)"
     return rep
 
 
@@ -483,6 +506,18 @@ def _cut_lines(log: list) -> List[str]:
     return [line]
 
 
+def _text_lines(t: dict) -> List[str]:
+    if not t or not t.get("rows"):
+        return []
+    out = []
+    if t.get("kept"):
+        out.append(f"lettering: {t['kept']} row(s) of text kept at full detail")
+    if t.get("lowered"):
+        out.append(f"WARNING: {t['lowered']} row(s) of text-like structure lowered (params text false): lowered "
+                   "lettering turns into smudges; set \"text\": true or add a hot box over it")
+    return out
+
+
 def _show_focus(ctx, rep, p, f: np.ndarray, cfg: Optional[dict]):
     from . import view
     C = _cli()
@@ -530,11 +565,13 @@ def cmd_refocus(ctx, args: List[str]):
     src = refocus.fit_source(src_u8, d.W, d.H)
     log: list = []
     f = refocus.focus_map(person, cfg, v, src if v["box_cut"] else None, log=log).astype(np.float32)
+    tinfo: dict = {}
+    f = refocus.text_protect(src, f, v, tinfo)
     n_boxes = {k: len(cfg.get(k, []) or []) for k in refocus.BOX_KEYS}
     head = (f"refocus {a['config']}: {n_boxes['faces']} face, {n_boxes['hot']} hot, {n_boxes['props']} prop, "
             f"{n_boxes['quiet']} quiet boxes; {how}; body {v['body']:g}, bg_near {v['bg_near']:g}, "
             f"bg_far {v['bg_far']:g}, hot {v['hot']:g}, prop {v['prop']:g}, tone {v['tone']:g}")
-    info = _focus_lines(f) + _cut_lines(log)
+    info = _focus_lines(f) + _cut_lines(log) + _text_lines(tinfo)
     if a.get("show"):
         rep = C.Report()
         if store is not None:           # the figure given here is the one the NEXT render reuses
@@ -559,8 +596,12 @@ def cmd_refocus(ctx, args: List[str]):
             Image.fromarray(src_u8).save(p.root / SOURCE)
     rep = rerender(ctx, f"refocus {os.path.basename(str(a['config']))}", None, mutate, [head] + info,
                    cfg=stored, also_write=also_write)
-    rep.next = ("pixelcanvas refocus --show   (the focus map over the picture; adjust the boxes or params and "
-                "refocus again, or undo)")
+    if getattr(rep, "soft", False):
+        rep.next = ("pixelcanvas undo   (then raise bg_near / bg_far in the config, or focus <soft area> --level 0.8 "
+                    "after rendering again)")
+    else:
+        rep.next = ("pixelcanvas refocus --show   (the focus map over the picture; adjust the boxes or params and "
+                    "refocus again, or undo)")
     return rep
 
 
