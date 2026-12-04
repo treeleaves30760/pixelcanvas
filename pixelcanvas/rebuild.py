@@ -100,11 +100,15 @@ def _nearest_fill(labels: np.ndarray, known: np.ndarray) -> np.ndarray:
 # ============================================================================================ ground
 
 
-def ground(img: np.ndarray, tol: float = 6.0) -> Dict[str, object]:
-    """The plain ground: the near-uniform colour connected to the frame.
+FLAT_GROUND_SHARE = 0.9
 
-    Returns dict(found, mask, colour (RGB 0..1), share, border_share, flat (exactly one colour 2 px in from the
-    outline), spread (95th pct
+
+def ground(img: np.ndarray, tol: float = 6.0) -> Dict[str, object]:
+    """The plain ground: the near-uniform colour connected to the frame, open space only (a thin ground-coloured
+    band reaching into the figure, such as the white outline of lettering, is not ground).
+
+    Returns dict(found, mask, colour (RGB 0..1), share, border_share, flat (one colour on at least 90% of it, 2 px
+    in from the outline), spread (95th pct
     of the colour distance inside it, Lab units)).  ``found`` needs the colour to hold at least 40% of the frame's
     pixels and 8% of the picture; gaps under ~5 px in an outline do not let it leak into the figure."""
     img = np.asarray(img, np.float32)
@@ -138,14 +142,25 @@ def ground(img: np.ndarray, tol: float = 6.0) -> Dict[str, object]:
     keep = keep[keep > 0]
     g2 = np.isin(cc2, keep) & cv2.dilate(g.astype(np.uint8), _disk(4)).astype(bool)
     g = g | (g2 & cand)
+    # the ground is open space: a thin ground-coloured band that reaches into the figure (the white outline of
+    # lettering, a white collar, a die-cut sticker border) belongs to the drawing, not the ground
+    S = max(H, W)
+    r_o = max(3, int(round(0.006 * S)))
+    opened = cv2.morphologyEx(g.astype(np.uint8), cv2.MORPH_OPEN, _disk(r_o), borderType=cv2.BORDER_CONSTANT,
+                              borderValue=1)
+    g = g & cv2.dilate(opened, _disk(max(2, r_o // 2))).astype(bool)
     share = float(g.mean())
     if share < 0.08:
         return out
-    # exactly flat: one colour over the ground's inside (2 px in from the outline, where anti-aliasing belongs)
+    # exactly flat: one colour over the ground's inside (2 px in from the outline, where anti-aliasing belongs);
+    # soft effects drawn on the ground (a glow, a drop shadow) may keep their own pixels, so 90% of it is enough
+    # (a generated off-white ground holds its most common colour on 39-63% of its pixels)
     u8 = np.clip(img * 255 + 0.5, 0, 255).astype(np.uint8)
     inner = cv2.erode(g.astype(np.uint8), _disk(2), borderType=cv2.BORDER_CONSTANT, borderValue=1).astype(bool)
-    gp = u8[inner if inner.any() else g]
-    flat = bool((gp == gp[0]).all())
+    gp = u8[inner if inner.any() else g].astype(np.int64)
+    key = gp[:, 0] * 65536 + gp[:, 1] * 256 + gp[:, 2]
+    _, kc = np.unique(key, return_counts=True)
+    flat = bool(kc.max() >= FLAT_GROUND_SHARE * len(key))
     out.update(found=True, mask=g, colour=np.median(img[g], axis=0), share=share, flat=flat,
                spread=float(np.percentile(d[g], 95)))
     return out
@@ -158,6 +173,82 @@ def ground_colour(colour: np.ndarray) -> np.ndarray:
     if lab[0] > 92 and np.hypot(lab[1], lab[2]) < 4:
         return np.ones(3, np.float32)
     return np.round(c * 255) / 255
+
+
+def clean_ground(img: np.ndarray, mask: Optional[np.ndarray] = None,
+                 gr: Optional[Dict[str, object]] = None) -> Tuple[np.ndarray, np.ndarray, Dict[str, object]]:
+    """The plain ground made exactly one colour (pure white when near white) where it is plain: near its colour
+    and flat.  Anything graded on the ground (a glow ring, a drop shadow, haze) keeps its own pixels, moved only by
+    the ground's own colour shift, and fades into the cleaned ground; the light fringe hugging a dark outline (at
+    most 2 px between the outline and the plain ground) goes.  Lettering and marks on the ground keep their
+    anti-aliased edge; white that belongs to the drawing (a letter's outline, a sticker border) is not ground.
+
+    ``mask`` limits the clean to an area; ``gr`` is ``ground(img)`` when the caller has it.  Returns (picture,
+    changed (bool: the pixels the clean owns: the ground and the fringe), info: found, before / after colour,
+    share (of the picture), plain (share of the ground made exactly one colour), soft (share of the ground that
+    kept its own graded pixels), fringe_px, weight (float: how much of each pixel is the clean's))."""
+    img = np.asarray(img, np.float32)[..., :3]
+    H, W = img.shape[:2]
+    S = float(max(H, W))
+    m = np.ones((H, W), bool) if mask is None else np.asarray(mask, bool)
+    gr = ground(img) if gr is None else gr
+    none = np.zeros((H, W), bool)
+    if not gr["found"]:
+        return img.copy(), none, dict(found=False, share=0.0, plain=0.0, soft=0.0, fringe_px=0,
+                                      weight=np.zeros((H, W), np.float32))
+    g = np.asarray(gr["mask"], bool) & m
+    before = np.asarray(gr["colour"], np.float32)
+    gcol = ground_colour(before)
+    lab = _lab(img)
+    d = np.sqrt(((lab - _lab(before[None, None])[0, 0]) ** 2).sum(-1))
+    cand = d < 6.0
+    # enclosed pockets that are clearly background (the ground seen inside a glow ring): open space of the ground
+    # colour, as wide as the ground itself must be, cut off from the frame by a soft effect, not by drawn outlines
+    # (a white apron or a gap the figure's lines close keeps its own pixels)
+    dark0 = lab[..., 0] < _lab(before[None, None])[0, 0][0] - 40.0
+    r_o = max(3, int(round(0.006 * S)))
+    wide = cv2.morphologyEx((cand & ~g).astype(np.uint8), cv2.MORPH_OPEN, _disk(r_o))
+    n_p, cc_p, st_p, _ = cv2.connectedComponentsWithStats(wide, connectivity=8)
+    if n_p > 1:
+        ccd = cv2.dilate(cc_p.astype(np.float32), _disk(r_o + 3)).astype(np.int32)
+        rim = (ccd > 0) & (cc_p == 0)
+        rim_n = np.maximum(np.bincount(ccd[rim], minlength=n_p), 1)
+        rim_dark = np.bincount(ccd[rim], weights=dark0[rim].astype(np.float64), minlength=n_p) / rim_n
+        ok_p = (st_p[:, 4] >= (0.015 * S) ** 2) & (rim_dark < 0.05)
+        ok_p[0] = False
+        g = g | (cand & cv2.dilate(ok_p[cc_p].astype(np.uint8), _disk(max(2, r_o // 2))).astype(bool) & m)
+    # the light fringe: a near-ground pixel within 2 px of a dark outline and of the ground
+    dark = lab[..., 0] < _lab(before[None, None])[0, 0][0] - 40.0
+    near_dark = cv2.dilate(dark.astype(np.uint8), _disk(2)).astype(bool)
+    fr_c = (d < 14.0) & near_dark & cv2.dilate(g.astype(np.uint8), _disk(2)).astype(bool) & ~dark & m
+    # lettering and marks apart from the figure keep their anti-aliased edge
+    fig = ~np.asarray(gr["mask"], bool)
+    n_, cc_, st_, _ = cv2.connectedComponentsWithStats(fig.astype(np.uint8), connectivity=8)
+    if n_ > 2:
+        apart = np.r_[False, st_[1:, 4] < 0.2 * st_[1:, 4].max()][cc_]
+        fr_c &= ~cv2.dilate(apart.astype(np.uint8), _disk(2)).astype(bool)
+    # plain: the colour distance, averaged over the near-ground pixels round it, stays small (noise averages out;
+    # a graded effect does not)
+    db = _masked_blur(d, cand & ~fr_c, 1.5)
+    w = (1.0 - _smoothstep(db, 2.0, 4.0)).astype(np.float32) * g
+    plain = w >= 0.999
+    fringe = fr_c & cv2.dilate(plain.astype(np.uint8), _disk(2)).astype(bool)
+    shift = (gcol - before).astype(np.float32)
+    out = img.copy()
+    gi = g & ~plain
+    out[gi] = np.clip(img[gi] + shift, 0, 1) * (1 - w[gi][:, None]) + gcol * w[gi][:, None]
+    out[plain] = gcol
+    out[fringe] = gcol
+    weight = np.maximum(g.astype(np.float32), fringe.astype(np.float32))
+    n_g = max(1, int(g.sum()))
+    # the soft effects kept: graded light pixels on and beside the ground (not plain, not the fringe, away from the
+    # dark outlines), which a threshold at the ground colour would have cut
+    reach = cv2.dilate(g.astype(np.uint8), _disk(max(3, int(round(0.02 * S))))).astype(bool)
+    soft = reach & m & ~plain & ~fringe & ~near_dark & (d > 2.0) & (d < 25.0)
+    info = dict(found=True, before=before, after=gcol, share=float(g.mean()), plain=float(plain.sum()) / n_g,
+                soft=float(soft.sum()) / n_g, soft_mask=soft, fringe_px=int((fringe & ~g).sum()), weight=weight,
+                flat=bool(gr["flat"]))
+    return out.astype(np.float32), g | fringe, info
 
 
 # ============================================================================================ lines
@@ -185,9 +276,11 @@ def dark_lines(L: np.ndarray, S: float, weak=6.0, strong=14.0) -> Tuple[np.ndarr
 # ============================================================================================ focus
 
 
-def face_guess(lab: np.ndarray, fig: np.ndarray) -> Optional[Tuple[float, float, float, np.ndarray]]:
-    """(x, y, radius px, skin mask) of the likely face: the largest skin-coloured area in the upper part of the
-    figure; the mask is that area's own skin pixels (the lines round the mouth and the hair cut it off)."""
+def face_guess(lab: np.ndarray, fig: np.ndarray) -> Optional[Tuple[float, float, float, np.ndarray, bool]]:
+    """(x, y, radius px, skin mask, sure) of the likely face: a skin-coloured area in the upper part of the
+    figure, preferring one with a pair of dark eye marks inside its outline and hair right above it (a raised arm
+    or a hand has neither); the mask is that area's own skin pixels (the lines round the mouth and the hair cut it off).
+    ``sure``: the area has a pair of eye marks and scores at least 1.5 times the next one."""
     H, W = fig.shape
     ys, xs = np.nonzero(fig)
     if len(ys) < 100:
@@ -202,24 +295,62 @@ def face_guess(lab: np.ndarray, fig: np.ndarray) -> Optional[Tuple[float, float,
     n, cc, st, cen = cv2.connectedComponentsWithStats(skin.astype(np.uint8), connectivity=8)
     if n <= 1:
         return None
-    best, score = None, 0.0
+    dark = fig & (L < 45)
+    scored = []
     for i in range(1, n):
         area = st[i, 4]
         cy = cen[i][1]
         if area < 0.002 * H * W:
             continue
         t = (cy - y0) / max(1, y1 - y0)
-        s = area * (1.0 if t < 0.55 else 0.25)
-        if s > score:
-            best, score = i, s
-    if best is None:
+        x, y, w, h = st[i, :4]
+        p = max(3, int(0.15 * max(w, h)))
+        sy, sx = slice(max(0, y - p), min(H, y + h + p)), slice(max(0, x - p), min(W, x + w + p))
+        ci = (cc[sy, sx] == i).astype(np.uint8)
+        # eyes: dark blobs inside the skin's outline (its convex hull), not touching its edge
+        cnts, _ = cv2.findContours(ci, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        hull = np.zeros_like(ci)
+        cv2.fillPoly(hull, [cv2.convexHull(np.vstack(cnts))], 1)
+        inner = cv2.erode(hull, _disk(2)).astype(bool)
+        dk = dark[sy, sx] & inner
+        kd, cd, sd, cdn = cv2.connectedComponentsWithStats(dk.astype(np.uint8), connectivity=8)
+        r_i = np.sqrt(area / np.pi)
+        blobs = []
+        edge_zone = ~cv2.erode(inner.astype(np.uint8), _disk(2)).astype(bool)
+        for j in range(1, kd):
+            a_j = sd[j, 4]
+            if (0.01 * r_i * r_i <= a_j <= 0.2 * r_i * r_i and not ((cd == j) & edge_zone).any()
+                    and max(sd[j, 2], sd[j, 3]) < 4 * min(sd[j, 2], sd[j, 3]) + 2):
+                blobs.append(cdn[j])
+        # a pair of eyes: two such blobs side by side (about level, half to one and a half radii apart)
+        eyes = 0
+        for ja in range(len(blobs)):
+            for jb in range(ja + 1, len(blobs)):
+                dx, dy = abs(blobs[ja][0] - blobs[jb][0]), abs(blobs[ja][1] - blobs[jb][1])
+                if 0.4 * r_i <= dx <= 1.6 * r_i and dy <= 0.35 * dx:
+                    eyes = 2
+        if not eyes and blobs:
+            eyes = 1
+        # hair: figure (not skin, not ground) right above the skin
+        ring = cv2.dilate(ci, _disk(4)).astype(bool) & ~ci.astype(bool)
+        top = np.zeros_like(ring)
+        top[: max(1, (y - sy.start) + h // 3 + p // 2)] = True
+        rt = ring & top
+        hair = float((rt & fig[sy, sx] & ~skin[sy, sx]).sum()) / max(1, int(rt.sum()))
+        pos = 1.0 if t < 0.3 else (0.6 if t < 0.5 else 0.2)
+        s = np.sqrt(area) * pos * hair ** 3 * (1.0 + (3.0 if eyes == 2 else 0.5 * eyes))
+        scored.append((s, i, eyes))
+    if not scored:
         return None
+    scored.sort(key=lambda q: -q[0])
+    s0, best, eyes0 = scored[0]
+    sure = eyes0 == 2 and (len(scored) == 1 or s0 >= 1.5 * scored[1][0])
     r = float(np.sqrt(st[best, 4] / np.pi))
     own = raw & (cc == best)
     k, c2, s2, _ = cv2.connectedComponentsWithStats(own.astype(np.uint8), connectivity=4)
     if k > 1:
         own = c2 == 1 + int(np.argmax(s2[1:, 4]))
-    return float(cen[best][0]), float(cen[best][1]), r, own
+    return float(cen[best][0]), float(cen[best][1]), r, own, sure
 
 
 # ============================================================================================ rebuild
@@ -391,6 +522,9 @@ def keep_areas(img: np.ndarray, lab: np.ndarray, fig: np.ndarray, lines: np.ndar
     n, cc, stt, _ = cv2.connectedComponentsWithStats(thin.astype(np.uint8), connectivity=8)
     thin = np.r_[False, np.maximum(stt[1:, 2], stt[1:, 3]) >= 0.008 * S][cc]
     out["thin details"] = cv2.dilate(thin.astype(np.uint8), _disk(1)).astype(bool) & fig
+    # fine marks: short or faint drawn strokes and dots (blush hatching, lace, a seam, stitches)
+    fm = _fine_marks(img, fig) & ~cv2.dilate(lines.astype(np.uint8), _disk(1)).astype(bool)
+    out["fine marks"] = cv2.dilate(fm.astype(np.uint8), _disk(1)).astype(bool) & fig
     return out
 
 
@@ -435,19 +569,9 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     if fig.sum() < 64 or ground_only:
         out = img.copy()
         if gcol is not None:
-            out[gmask] = gcol
-            if ground_only:
-                # the light fringe at the silhouette: light pixels close to the ground colour right beside it
-                dg = np.sqrt(((lab - gcol_lab) ** 2).sum(-1))
-                near_g = cv2.dilate(gmask.astype(np.uint8), _disk(max(2, int(round(0.002 * S))))).astype(bool)
-                fringe = fig & near_g & (dg < 14.0)
-                # lettering and marks apart from the figure keep their anti-aliased edge
-                n_, cc_, st_, _ = cv2.connectedComponentsWithStats(fig.astype(np.uint8), connectivity=8)
-                if n_ > 2:
-                    apart = np.r_[False, st_[1:, 4] < 0.2 * st_[1:, 4].max()][cc_]
-                    fringe &= ~cv2.dilate(apart.astype(np.uint8), _disk(2)).astype(bool)
-                out[fringe] = gcol
-                info["fringe_px"] = int(fringe.sum())
+            out, _, gi = clean_ground(img, m, gr=gr)
+            info["fringe_px"] = gi["fringe_px"]
+            info["ground"].update(soft=gi["soft"], plain=gi["plain"])
         out = _keep_exact(out, img, keep, m)
         info.update(figure_px=int(fig.sum()) if ground_only else 0, figure=fig, colours=0, materials=0, line_px=0,
                     ground_only=bool(ground_only))
@@ -456,6 +580,14 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     # ---- focus weight: 1 on the face (finest), 0 far away
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     fg = face_guess(lab, fig)
+    in_fine = False
+    if fine is not None and focus is None:
+        # --fine names the face: when the guess is elsewhere, the face is guessed inside the fine area
+        fz = np.asarray(fine, bool)
+        if fz.any() and (fg is None or not fz[min(H - 1, int(fg[1])), min(W - 1, int(fg[0]))]):
+            fg2 = face_guess(lab, fig & fz)
+            if fg2 is not None:
+                fg, in_fine = fg2, True
     if focus is not None:
         fx, fy = focus[0] * W, focus[1] * H
         fr = 0.06 * S
@@ -464,7 +596,11 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
         info["focus"] = (fx / W, fy / H, "given")
     elif fg is not None:
         fx, fy, fr = fg[:3]
-        info["focus"] = (fx / W, fy / H, "face guess: the largest skin area in the figure's upper half")
+        info["focus"] = (fx / W, fy / H, "the face inside --fine" if in_fine else
+                         "face guess: skin with hair right above it in the figure's upper part"
+                         + (", a pair of eyes in it" if fg[4] else
+                            "; unsure (no pair of eyes found there): if the face is elsewhere, --fine <face box>"))
+        info["focus_sure"] = bool(fg[4])
     else:
         ys_, xs_ = np.nonzero(fig)
         fx, fy, fr = float(xs_.mean()), float(np.percentile(ys_, 12)), 0.06 * S
@@ -559,16 +695,15 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
         pal_mat.append(-1)
         G = 0
         dg = np.sqrt(((lab - gcol_lab) ** 2).sum(-1))
-        near_g = cv2.dilate(gmask.astype(np.uint8), _disk(max(2, int(round(0.002 * S))))).astype(bool)
-        # a pocket: a ground-coloured patch at least ~5 px wide (not a highlight streak), or the light fringe
-        # right at the outline
+        # a pocket: a ground-coloured patch at least ~5 px wide (not a highlight streak); the fringe at the outline
+        # is clean_ground's
         cand = fig & ~lines & (dg < 4.0)
         er = cv2.erode(cand.astype(np.uint8), _disk(2))
         n, cc = cv2.connectedComponents(cand.astype(np.uint8), connectivity=4)
         hit = np.zeros(n, bool)
         hit[np.unique(cc[er > 0])] = True
         hit[0] = False
-        pocket = hit[cc] | (fig & ~lines & near_g & (dg < 14.0))
+        pocket = hit[cc]
         label[gmask | pocket] = G
         known = known & ~pocket
         info["pocket_px"] = int(pocket.sum())
@@ -918,29 +1053,18 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     out = img.copy()
     out[m] = res[m]
     if gcol is not None:
-        exact = (label == G) & (alpha <= 0) & (cv2.erode((label == G).astype(np.uint8), _disk(1)) > 0) & m & ~marks
-        g_lab = _lab(np.asarray(gr["colour"], np.float32)[None, None])[0, 0]
-        dgo = np.sqrt(((lab - g_lab) ** 2).sum(-1))
-        # the ground itself (2 px in from the figure) is exactly one colour; elsewhere a pixel moves to the ground
-        # colour by how close the original was to it, so an anti-aliased edge, a strap, a hair tip or a white stripe
-        # keeps its own soft border
-        core_g = exact & (cv2.erode(gmask.astype(np.uint8), _disk(2)) > 0)
-        out[core_g] = gcol
-        # the light fringe next to the ground goes to the ground colour; a ground-coloured pocket inside the figure
-        # (a gap between strands, a white stripe) takes only the ground's own shift, so it never steps against the
-        # pixels round it
-        near_gm = cv2.dilate(gmask.astype(np.uint8), _disk(max(2, int(round(0.003 * S))))).astype(bool)
-        wg = (np.clip((10.0 - dgo) / 6.0, 0, 1) * (exact & ~core_g & near_gm)).astype(np.float32)
-        out = out * (1 - wg[..., None]) + np.asarray(gcol, np.float32) * wg[..., None]
-        inner = exact & ~core_g & ~near_gm
+        # the ground: the one clean every ground step shares (clean_ground: plain ground exactly one colour, soft
+        # effects on it kept, the fringe at a dark outline gone)
+        cg, _, gi = clean_ground(img, m, gr=gr)
+        wgt = gi["weight"][..., None]
+        out = out * (1 - wgt) + cg * wgt
+        info["fringe_px"] = gi["fringe_px"]
+        info["ground"].update(soft=gi["soft"], plain=gi["plain"])
+        # a ground-coloured pocket inside the figure (a gap between strands, a white stripe) takes only the
+        # ground's own shift, so it never steps against the pixels round it
         shift = np.asarray(gcol, np.float32) - np.asarray(gr["colour"], np.float32)
+        inner = (label == G) & fig & m & ~marks & (gi["weight"] <= 0)
         out[inner] = np.clip(img[inner] + shift, 0, 1)
-        if marks.any():
-            # the anti-aliased edge of a mark or a letter: the ground's shift only, so the outline stays smooth
-            ring = cv2.dilate(marks.astype(np.uint8), _disk(2)).astype(bool) & ~marks & m
-            out[ring] = np.clip(img[ring] + (gcol - np.asarray(gr["colour"], np.float32)), 0, 1)
-            out[ring & (np.sqrt(((lab - _lab(np.asarray(gr["colour"], np.float32)[None, None])[0, 0]) ** 2)
-                                 .sum(-1)) < 3.0)] = gcol
     out = _keep_exact(out, img, keep, m)
     if keep is not None:
         info["keep_px"] = int((np.asarray(keep, bool) & m).sum())
@@ -1022,12 +1146,18 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Optional[f
                  f"{', all of it' if not region else ''}): {_hex(g['before'])}"
                  f"{' (exactly flat)' if g['flat'] else ' (not exactly flat)'} -> {_hex(g['after'])} (exactly flat"
                  f"{' inside the region; the ground outside it is unchanged' if region else ''})")
+    soft_line = ""
+    if g and "soft" in g:
+        soft_line = (f"soft effects on the ground (glow, drop shadow, haze, a white border) kept: graded pixels on "
+                     f"and beside the ground, {100.0 * g['soft']:.1f}% of its area, keep their own colour and fade "
+                     f"into the cleaned ground")
     if ground_only:
         if not g:
             notes.append("cel --ground: no plain ground found (one colour touching the frame); nothing changed")
         else:
-            notes.append(f"cel --ground: {gline[0].lower() + gline[1:]}; the light fringe at the silhouette went "
+            notes.append(f"cel --ground: {gline[0].lower() + gline[1:]}; the light fringe at a dark outline went "
                          f"({info.get('fringe_px', 0)} px); nothing inside the figure changed")
+            notes.append(soft_line)
         if info.get("keep_px"):
             notes.append(f"--keep: {info['keep_px']} px kept the original exactly")
         return out.astype(np.float32), notes
@@ -1055,7 +1185,9 @@ def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Optional[f
         fx, fy, how = info["focus"]
         notes.append(f"finest at {fx * 1000:.0f},{fy * 1000:.0f} ({how})")
     if g:
-        notes.append(gline + ("" if g["flat"] else ", the fringe at the outline gone"))
+        notes.append(gline + ("" if g["flat"] else ", the fringe at a dark outline gone"))
+        if soft_line:
+            notes.append(soft_line)
     if measure and fig.sum() >= 64:
         b, f = area_measures(img, fig), area_measures(out, fig)
         if b and f:
@@ -1136,6 +1268,48 @@ HARD_EDGES_WARN = 0.06
 DARK_LOST_WARN = 0.7
 
 
+def _block_level(x: np.ndarray, b: int, q: float = 50.0) -> np.ndarray:
+    """The q-th percentile of x over b x b blocks, smoothly interpolated back to full size (a local level)."""
+    H, W = x.shape
+    h, w = max(1, H // b), max(1, W // b)
+    xs = cv2.resize(x.astype(np.float32), (w * b, h * b), interpolation=cv2.INTER_AREA)
+    med = np.percentile(xs.reshape(h, b, w, b).transpose(0, 2, 1, 3).reshape(h, w, -1), q, axis=-1).astype(np.float32)
+    med = cv2.GaussianBlur(med, (0, 0), 0.7)
+    return cv2.resize(med, (W, H), interpolation=cv2.INTER_LINEAR)
+
+
+def _fine_marks(rgb: np.ndarray, m: np.ndarray) -> np.ndarray:
+    """Short or faint drawn marks (blush hatching, lace, a seam, stitches): thin dark, light or coloured strokes
+    and dots (a small top-hat in Lab) at least 3.5 times the local calm level of the same measure (its 25th
+    percentile round the pixel) and at least 1.5 Lab units, 4 px or longer.  Inside a dense field of strokes that
+    all run one way (strands of hair) only the marks apart from it count: there short strokes are texture, not
+    drawing."""
+    lab = cv2.GaussianBlur(_lab(np.asarray(rgb, np.float32)[..., :3]), (0, 0), 0.6)
+    H, W = lab.shape[:2]
+    S = max(H, W)
+    k = int(max(5, 0.004 * S)) | 1
+    el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    th2 = np.zeros((H, W), np.float32)
+    for c in range(3):
+        x = np.ascontiguousarray(lab[..., c])
+        th2 += np.maximum(x - cv2.morphologyEx(x, cv2.MORPH_OPEN, el),
+                          cv2.morphologyEx(x, cv2.MORPH_CLOSE, el) - x) ** 2
+    th = np.sqrt(th2)
+    lvl = _block_level(th, max(16, int(0.025 * S)), 25.0)
+    c_ = np.asarray(m, bool) & (th > np.maximum(1.5, 3.5 * lvl))
+    n, cc, st, _ = cv2.connectedComponentsWithStats(c_.astype(np.uint8), connectivity=8)
+    c_ = np.r_[False, (st[1:, 4] >= 4) & (np.maximum(st[1:, 2], st[1:, 3]) >= 4)][cc]
+    # a field of strands: dense and one way
+    win = int(0.025 * S) | 1
+    bx = lambda x: cv2.boxFilter(x.astype(np.float32), -1, (win, win))  # noqa: E731
+    dens = bx(c_) / np.maximum(bx(np.asarray(m, bool)), 1e-3)
+    Lb = cv2.GaussianBlur(lab[..., 0], (0, 0), 1.0)
+    gx, gy = np.gradient(Lb, axis=1), np.gradient(Lb, axis=0)
+    jxx, jyy, jxy = bx(gx * gx * c_), bx(gy * gy * c_), bx(gx * gy * c_)
+    coh = np.sqrt((jxx - jyy) ** 2 + 4 * jxy ** 2) / np.maximum(jxx + jyy, 1e-6)
+    return c_ & ~((dens >= 0.2) & (coh >= 0.5))
+
+
 def _thin_detail(rgb: np.ndarray, m: np.ndarray, body: bool = False) -> np.ndarray:
     """The skeleton of thin light and dark structures (lines, trims, creases, strand edges): white / black top-hat
     over a 0.5% disc above 10 L*, pieces at least 1.2% of the long side."""
@@ -1178,12 +1352,22 @@ def detail_loss(before: np.ndarray, after: np.ndarray, mask: Optional[np.ndarray
     sa = cv2.dilate(_thin_detail(a, m).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     # a detail pixel is lost when the after picture has no detail there and the pixel itself changed (a line whose
     # own pixels stayed is kept, even when the shading round it got calmer)
-    changed = np.sqrt(((_lab(a) - _lab(b)) ** 2).sum(-1)) > 6.0
-    lost = sb & ~sa & changed
+    dE = np.sqrt(((_lab(a) - _lab(b)) ** 2).sum(-1))
+    lost = sb & ~sa & (dE > 6.0)
     db = cv2.boxFilter(sb.astype(np.float32), -1, (t, t), normalize=False)
     dl = cv2.boxFilter(lost.astype(np.float32), -1, (t, t), normalize=False)
     ok = db > 0.6 * t
     loss = np.where(ok, dl / np.maximum(db, 1.0), 0.0).astype(np.float32)
+    # fine marks (short or faint strokes: blush hatching, lace, a seam): a mark is lost when the after picture has
+    # no mark there and the mark's own pixels changed (they are faint, so a smaller change counts)
+    fb = _fine_marks(b, m)
+    fa = cv2.dilate(_fine_marks(a, m).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    lost_f = fb & ~fa & (dE > 2.0)
+    fbc = cv2.boxFilter(fb.astype(np.float32), -1, (t, t), normalize=False)
+    flc = cv2.boxFilter(lost_f.astype(np.float32), -1, (t, t), normalize=False)
+    okf = fbc > 0.6 * t
+    loss = np.maximum(loss, np.where(okf, flc / np.maximum(fbc, 1.0), 0.0).astype(np.float32))
+    ok = ok | okf
     out: Dict[str, object] = {"worst": float(loss.max()) if ok.any() else 0.0,
                               "share": float((loss > 0.3)[m].mean()) if m.any() else 0.0, "spots": []}
     lv = loss.copy()
