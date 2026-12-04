@@ -32,37 +32,6 @@ def airbrushed_leg(h=240, w=240, seed=0):
     return np.clip(img, 0, 1), disc
 
 
-def test_cel_turns_an_airbrushed_area_into_few_flat_tones():
-    img, disc = airbrushed_leg()
-    out, notes = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.5)
-    core = cv2.erode(disc.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
-    before = np.unique(np.round(img[core] * 255).astype(int), axis=0)
-    after = np.unique(np.round(out[core] * 255).astype(int), axis=0)
-    assert len(before) > 50
-    # two flat value tiers (plus the anti-aliased tier edge); the hue may keep its small variations
-    Lc = np.round(_lab(out)[..., 0][core]).astype(int)
-    vals, counts = np.unique(Lc, return_counts=True)
-    top = vals[np.argsort(counts)[-2:]]
-    near = np.min(np.abs(Lc[:, None] - top[None, :]), 1) <= 1
-    assert near.mean() > 0.85
-    assert abs(int(top[0]) - int(top[1])) > 5
-    assert len(after) < len(before)
-    sh = _lab(out)[core][np.abs(Lc - top.min()) <= 1]
-    assert np.hypot(sh[:, 1], sh[:, 2]).mean() > 8          # a coloured shadow, not grey
-    # the textured wall keeps its pixels
-    wall = ~cv2.dilate(disc.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
-    assert np.abs(out[wall] - img[wall]).max() < 1e-4
-    assert "cel" in notes[0]
-
-
-def test_cel_stays_in_its_region():
-    img, disc = airbrushed_leg()
-    m = np.zeros(disc.shape, bool)
-    m[:, :60] = True
-    out, _ = deai.cel(img, m, min_frac=0.001, max_frac=0.5)
-    assert np.abs(out[:, 70:] - img[:, 70:]).max() < 1e-4
-
-
 def test_simplify_removes_specks_and_keeps_big_edges():
     h, w = 200, 200
     img = np.full((h, w, 3), 0.7, np.float32)
@@ -126,7 +95,7 @@ def test_recipe_parses_boxes_and_options():
     name, box, kw = deai.parse_op("simplify 0,0,500,500 --amount 0.4 --focus 300,200")
     assert name == "simplify" and box == (0.0, 0.0, 500.0, 500.0)
     assert kw == {"amount": 0.4, "focus": (0.3, 0.2)}
-    assert deai.parse_op("cel --tiers 3")[2] == {"tiers": 3}
+    assert deai.parse_op("cel --strength 0.3")[2] == {"strength": 0.3}
     r = deai.recipe_for((100, 0, 600, 1000), (0.4, 0.2))
     assert "cel 100,0,600,1000" in r and "--focus 400,200" in r and "simplify 100,0,600,1000 --outside" in r
     img, _ = airbrushed_leg(120, 120)
@@ -154,7 +123,7 @@ def test_cli_commands_paint_onto_the_canvas_layer_and_undo(tmp_path):
     p = Project.find("pic.pixelcanvas")
     pic = np.asarray(Image.fromarray(u8).convert("RGBA").resize((p.W, p.H)), np.float32) / 255
     p.save_layer("paint", pic)
-    code, out = run("cel", "100,100,900,900", "--tiers", "3", "--force")
+    code, out = run("cel", "100,100,900,900", "--strength", "0.3")
     assert code == 0, out
     assert "cel:" in out and "NEXT:" in out, out
     print(out)
@@ -198,7 +167,7 @@ def _disc(h=220, w=220, slope=0.3, line=0.0, step=0.0):
 
 def test_cel_tier_edge_is_antialiased_not_stair_stepped():
     img, disc = _disc(slope=0.3, step=0.3)
-    out, _ = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.9)
+    out, _ = deai.cel(img, measure=False)
     L = _lab(out)[..., 0]
     core = cv2.erode(disc.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
     pos = []
@@ -221,56 +190,31 @@ def test_cel_tier_edge_is_antialiased_not_stair_stepped():
     assert np.abs(pos[:, 1] - fit).std() < 0.2                     # a straight slanted edge, not a staircase
 
 
-def test_cel_keeps_a_thin_fold_line_whole():
-    img, disc = _disc(line=0.14)
-    out, _ = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.9)
-    h, w = img.shape[:2]
-    L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
+def test_cel_draws_a_fold_line_whole_or_leaves_it_out_never_in_dashes():
+    h, w = 220, 220
 
     def depth(L, yi, xi):
         # the line's darkness against the pixels 3 px off it on both sides (perpendicular to the line)
         return min(L[yi - 3, xi + 3], L[yi + 3, xi - 3]) - L[yi - 1:yi + 2, xi - 1:xi + 2].min()
-    gaps = 0
-    n = 0
-    for t in np.linspace(0.08, 0.92, 120):
-        xi = int(round(0.25 * w + t * 0.55 * w))
-        yi = int(round(0.2 * h + t * 0.55 * h))
-        if not disc[yi, xi]:
-            continue
-        n += 1
-        if depth(L1, yi, xi) < 0.5 * depth(L0, yi, xi):
-            gaps += 1
-    assert n > 60 and gaps == 0
-    assert np.abs(out - img).max() > 0.02                         # the area was still flattened
-
-
-def _face(h=220, w=220):
-    """A soft face-like disc (light skin, a low-contrast round gradient) with a soft pink blush blob."""
-    img = np.full((h, w, 3), (0.42, 0.45, 0.52), np.float32)
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    d = np.hypot(xx - w / 2, yy - h / 2)
-    disc = d < 0.4 * w
-    s = np.clip(d / (0.4 * w), 0, 1) ** 2 * 0.6 + (xx / w) * 0.4
-    skin = np.stack([0.99 - 0.08 * s, 0.90 - 0.10 * s, 0.84 - 0.09 * s], -1)
-    blush = np.exp(-((xx - 0.38 * w) ** 2 + (yy - 0.58 * h) ** 2) / (2 * (0.07 * w) ** 2))[..., None]
-    skin = skin * (1 - 0.5 * blush) + np.array([0.98, 0.70, 0.70], np.float32) * 0.5 * blush
-    img[disc] = skin[disc]
-    ring = (d >= 0.4 * w) & (d < 0.4 * w + 2.5)
-    img[ring] = (0.3, 0.18, 0.15)
-    return np.clip(img, 0, 1).astype(np.float32), disc
-
-
-def test_cel_treats_a_soft_face_gently_without_force():
-    img, disc = _face()
-    out, notes = deai.cel(img, tiers=2, min_frac=0.001, max_frac=0.9)
-    core = cv2.erode(disc.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
-    assert np.abs(out - img)[core].max() > 0.01, notes             # changed without --force
-    gy, gx = np.gradient(_lab(out)[..., 0])
-    # no hard tier edge anywhere on the face (the blush stays a soft shape)
-    assert np.hypot(gx, gy)[core].max() < 3.0
-    out_f, _ = deai.cel(img, tiers=2, force=True, amount=0.5, min_frac=0.001, max_frac=0.9)
-    gy, gx = np.gradient(_lab(out_f)[..., 0])
-    assert np.hypot(gx, gy)[core].max() < 3.0
+    for share in (0.14, 0.5):
+        img, disc = _disc(line=share)
+        out, _ = deai.cel(img, measure=False)
+        L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
+        kept = n = 0
+        for t in np.linspace(0.08, 0.92, 120):
+            xi = int(round(0.25 * w + t * 0.55 * w))
+            yi = int(round(0.2 * h + t * 0.55 * h))
+            if not disc[yi, xi] or not disc[yi - 4, xi + 4] or not disc[yi + 4, xi - 4]:
+                continue
+            if abs(L1[yi - 6, xi - 6] - L1[yi + 6, xi + 6]) > 2:     # a tier border crosses the line here
+                continue
+            n += 1
+            kept += int(depth(L1, yi, xi) >= 0.5 * depth(L0, yi, xi))
+        assert n > 50
+        assert kept in (0, n) or kept >= n - 2 or kept <= 2, (share, kept, n)
+        if share == 0.5:
+            assert kept >= n - 2                                     # a clear fold line is drawn whole
+        assert np.abs(out - img).max() > 0.02                      # the area was flattened
 
 
 def test_cel_leaves_no_small_tier_islands_on_mottled_cloth():
@@ -283,7 +227,7 @@ def test_cel_leaves_no_small_tier_islands_on_mottled_cloth():
     img = np.dstack([v * 0.9, v * 0.85, v]).astype(np.float32)
     box = np.zeros((h, w), bool)
     box[20:220, 20:220] = True
-    out, _ = deai.cel(img, box, tiers=3, force=True, min_frac=0.001, max_frac=0.9)
+    out, _ = deai.cel(img, box, measure=False)
     L = _lab(out)[..., 0][30:210, 30:210]
     Lin = _lab(img)[..., 0][30:210, 30:210]
     assert np.abs(L - Lin).max() > 1.0

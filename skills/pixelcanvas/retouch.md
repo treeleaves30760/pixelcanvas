@@ -8,6 +8,7 @@ says when it reduced a bigger one). Follow the loop in SKILL.md after every comm
 
 ```bash
 pixelcanvas new pic --ref gen.png --mode over
+pixelcanvas tells                              # plain ground or a scene, flat area, edges, edge width; NEXT names the route
 pixelcanvas look --show canvas                 # the whole picture with 0-1000 rulers
 pixelcanvas look 300,120,800,420 --show canvas # closer: face, hands, signs, edges
 ```
@@ -20,7 +21,8 @@ Read boxes off the whole-picture view; a zoomed view has finer ticks.
 |---|---|---|
 | Detail everywhere, figure in a scene | read `refocus.md` (`decompose`, then `refocus`) | |
 | Same gloss on skin, hair and cloth | `matte <box>` | `--amount 1`; dims only the sharpest specular streaks |
-| Airbrushed gradient on skin or cloth | `cel <box round one area> --tiers 2` | areas over 6% of the picture, textured or dark ones are skipped (`0 areas`); `--force` there posterizes: undo |
+| Airbrushed figure on a plain ground | `tells`, then `cel` (section 3) | rebuilds the figure as flat shapes under its own lines |
+| Airbrushed figure in a scene | `cel "<polygon round the figure>" --keep <face box>` | no plain ground: strength 0.1, patterns kept; flat area 2.4% -> 10.3% on a kimono figure |
 | Soft, even outlines | `reink <figure box> --contrast 45` | the default 20 also inks blush marks and highlight shapes |
 | Wispy, spaghetti strand hair | `hairmass <box inside the hair mass>` | strands merge into locks; flyaways outside the box stay |
 | Zigzag folds | `folds <box on the cloth> --calm --keep 4` | raise `--keep` when the cloth goes flat |
@@ -38,16 +40,29 @@ every option.
 
 ## 3. What kind of picture it is
 
-- **A figure in a scene** (a girl in a street, a classroom, a dragon over a valley): `refocus.md` gives the
-  hierarchy; then the figure's own tells from the table: `reink <figure box> --contrast 45`, `hairmass`, `matte`.
+- **A figure in a scene** (a girl in a street, a classroom, a dragon over a valley): `tells <figure box>` says so;
+  `refocus.md` gives the hierarchy; then the figure's own tells from the table: `reink <figure box> --contrast 45`, `hairmass`, `matte`.
   The face stays as it is.
 - **A place with no figure** (a station, a landscape): fake signage -> `paintout ... --method smooth`, gravel and
   foliage noise -> `simplify <box> --amount 0.45`, a loud sky -> `grade <sky box>`. Refocus only with the landmark as
   the figure, `--figure "<polygon round it>"`, `bg_near` 0.7 and `bg_far` 0.55 (0.65 / 0.5 turned a fence into a
   blank slab). Dappled shade belongs to the place: `unshadow` over it turned a shaded platform flat and pale.
-- **A sticker or cut-out on a plain ground**: no `refocus` (there is no background to calm; it roughened the figure
-  with grain and specks) and no `deai` (its grade turned orange hair muddy). `reink <figure box> --contrast 45` gave
-  crisp lines; `cel` skipped the big hair gradient and `--force` gave a noisy edge.
+- **A line-art figure, sticker or cut-out on a plain ground**: `refocus` does not apply (there is no background to
+  calm; it roughened the figure with grain and specks), nor does `deai` (its grade turned orange hair muddy).
+  ```bash
+  pixelcanvas tells                     # plain ground: yes ... flat area 3.2% (anime-cel pictures 36-57%) ...
+  pixelcanvas cel                       # the figure as flat shapes under its own lines, the ground one colour
+  pixelcanvas look 380,60,660,300 --show both
+  ```
+  `cel` makes the ground exactly one colour (254,254,254 -> 255,255,255 on five generated pictures) and removes the
+  light fringe at the outline. It rebuilds the airbrushed gradients between the lines and keeps the rest as it is,
+  each share in the report: lettering and marks on the ground (their own pixels), pattern (a plaid skirt: 34% of an
+  idol figure), candle glow, small marks on the face, laces and chains. Inside the figure the flat area rose 3.2% ->
+  8.9% (the idol), 6.6% -> 23.1% (a girl with a cake and lettering), 11.9% -> 41.0% (a boy in uniform), 19.5% ->
+  33.8% (a bust), 18.6% -> 25.9% (a chibi sticker); the edge width stayed 1.0-1.6 px (1.1-1.7 px after).
+  `--strength` 0..1 (default 0.35): 0.1 keeps more as pattern, 0.7 gives bigger shapes. The face guess sets where
+  shapes are finest; `--focus x,y` moves it, `--keep <box>` adds an area drawn at the finest level. `tells` after
+  `cel` says `exactly flat` and ends in `look`.
 - **A poster with lettering**: keep every letter out of every op. Refocus with the focal objects (moon, cabin, boat)
   as the figure mask at `bg_near` 0.72, `bg_far` 0.62 calmed the sky; it smooths the print grain where it lowers
   detail, so `fx grain --amount 0.3` puts some back. `fx vignette` darkens a paper border.

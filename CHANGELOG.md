@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `cel` (over mode) rebuilds the airbrushed gradients of a line-art figure as flat colour shapes under its own
+  lines: the dark lines are kept, each shape takes the colour of its own pixels, a border the original does not
+  draw is merged away or drawn as a soft blend, finest at the face (`--focus x,y`, `--keep <box>`); `--strength`
+  0..1 (default 0.35 on a plain ground, 0.1 with none). Lettering and marks on the ground, pattern (plaid, lace,
+  embroidery, emblems), glow, small face marks and thin details keep their own pixels. A plain ground becomes
+  exactly one colour (pure white when near white) and the light fringe at the outline goes. The report gives the
+  rebuilt and kept shares by kind, and flat area, edge pixels, edge width and distinct colours before -> after.
+  `--tiers` and `--force` are gone. New module `rebuild.py`.
+- `pixelcanvas tells [region]`: a read-only report: plain ground or not, flat area, edge pixels, tiles with no fine
+  detail, edge width and distinct colours against the anime-cel profile; its NEXT names the route (`cel` on a plain
+  ground, `refocus.md` for a figure in a scene).
 - Over mode retouches: `skills/pixelcanvas/retouch.md` is the file `new --mode over` names, with the tell -> command
   table (`matte`, `cel`, `reink`, `hairmass`, `folds --calm`, `simplify`, `flatten`, `paintout`, `hand2d`, `finger`,
   `nudge`, `straighten`, `clone`, `unshadow`, `grade`) and what to do per kind of picture; the picture keeps its own

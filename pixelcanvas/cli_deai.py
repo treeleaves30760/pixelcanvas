@@ -1,5 +1,5 @@
-"""Commands that retouch the rendering style of a finished picture (deai.py): cel, simplify, reink, grade, matte
-and the recipe command deai.  Each takes a region or box (0-1000), default the whole picture, works on the visible
+"""Commands that retouch the rendering style of a finished picture (deai.py, rebuild.py): cel, simplify, reink,
+grade, matte, the recipe command deai, and the read-only report tells.  Each takes a region or box (0-1000), default the whole picture, works on the visible
 picture and paints its result onto the canvas layer as one undoable step (in over mode: the edit layer, see
 ``over.bake_step``; ``--feather px`` fades the change in at the region edge, default 8% of the region's short
 side, 3-24 px)."""
@@ -12,7 +12,7 @@ import numpy as np
 from . import deai
 
 USAGE = {
-    "cel": "pixelcanvas cel 150,300,600,1000 --tiers 2",
+    "cel": "pixelcanvas cel --strength 0.35 --focus 520,150",
     "simplify": "pixelcanvas simplify --keep 150,0,600,1000 --amount 0.45 --focus 380,180",
     "reink": "pixelcanvas reink 150,0,600,1000 --weight 1.2",
     "grade": "pixelcanvas grade --amount 0.6",
@@ -21,7 +21,7 @@ USAGE = {
 }
 
 OPTS = {
-    "cel": {"tiers": "value", "amount": "value", "hue-shift": "value", "force": "flag"},
+    "cel": {"strength": "value", "amount": "value", "focus": "value", "keep": "value"},
     "simplify": {"amount": "value", "focus": "value", "keep": "value"},
     "reink": {"weight": "value", "amount": "value", "contrast": "value"},
     "grade": {"amount": "value", "knee": "value"},
@@ -30,11 +30,23 @@ OPTS = {
 }
 
 NOTES = {
-    "cel": ["airbrushed colour areas (smooth but shaded: plastic skin, glossy cloth) become flat cel tiers: --tiers 2 "
-            "(base + hue-shifted shadow) or 3 (+ a soft occlusion band) with anti-aliased edges; soft faces get one "
-            "soft-edged shadow and keep their blush as a soft tint; fold lines and line art stay whole; textured, "
-            "dark and tiny areas and areas over 6% of the picture (a sky) keep their pixels unless --force; "
-            "--amount 0-1"],
+    "cel": ["rebuilds the airbrushed gradients of a line-art figure as flat colour shapes under its own lines: a "
+            "plain ground (one colour touching the frame) becomes exactly one colour (pure white when near white) "
+            "without the fringe at the outline; between the lines, each shape takes the colour of its own pixels; a "
+            "border the original does not draw (a soft gradient) is merged away or drawn as a soft blend; strong "
+            "lines stay crisp. Kept as they are: lettering and marks on the ground (their own pixels), pattern "
+            "(plaid, lace, embroidery, an emblem: dense fine structure), glow round a small bright core, small marks "
+            "on the face, thin details (laces, chains, trims); the report gives each share. "
+            "No region: the whole picture (a character on a plain ground); a box, polygon or region for a figure "
+            "in a scene. --strength 0-1 (default 0.35 on a plain ground, 0.1 with no plain ground; higher: bigger "
+            "shapes, less kept as pattern); --focus x,y the finest point (default: the face, guessed as the largest "
+            "skin area in the figure's upper half); --keep <box> drawn at the finest level too; --amount 0-1. "
+            "Reports inside the figure: flat area, edge pixels, edge width (median transition across edges, px: the "
+            "same or lower means nothing got blurred), distinct colours per pixel, before -> after"],
+    "tells": ["read-only: measures the picture and names the route: plain ground (share, colour, exactly flat or "
+              "not), inside the figure (or the region): flat area, edge pixels, tiles with no fine detail, edge "
+              "width, distinct colours per pixel, next to the quartiles of the professional anime-cel pictures "
+              "(detail_profiles.json); NEXT names the command for the largest tell"],
     "simplify": ["removes uniform hyper-detail (grime, speckle, cloudlets, window clutter) by edge-preserving "
                  "abstraction; --amount 0-1; --focus x,y keeps detail near the focal point; --keep <box> leaves the figures "
                  "(their hair strands and faces) as they are"],
@@ -94,8 +106,13 @@ def _run(ctx, name: str, args: List[str]):
     kw: Dict[str, object] = {}
     num = lambda k, d, lo, hi: C._num(a, k, d, lo, hi, ctx.notes, USAGE[name])  # noqa: E731
     if name == "cel":
-        kw = dict(tiers=int(num("tiers", 2, 2, 3)), amount=num("amount", 1.0, 0, 1),
-                  hue_shift=num("hue-shift", 8.0, 0, 40), force=bool(a.get("force")))
+        keep = None
+        if a.get("keep"):
+            kb = C.coords.box_to_px(C.coords.parse_box(str(a["keep"]), ctx.notes, USAGE[name]), p.W, p.H)
+            keep = np.zeros((p.H, p.W), bool)
+            keep[kb[1]:kb[3], kb[0]:kb[2]] = True
+        kw = dict(strength=num("strength", None, 0, 1), amount=num("amount", 1.0, 0, 1),
+                  focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]), keep=keep)
     elif name == "simplify":
         kw = dict(amount=num("amount", 0.6, 0, 1), focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]))
     elif name == "reink":
@@ -124,7 +141,7 @@ def _run(ctx, name: str, args: List[str]):
         res[changed, 3] = 1.0
         return res
 
-    desc = " ".join(f"{k} {v}" for k, v in kw.items() if v is not None and k != "force")
+    desc = " ".join(f"{k} {v}" for k, v in kw.items() if v is not None and k not in ("force", "keep", "focus"))
     label = f"{name} {region.label}{' ' + desc if desc else ''}"
     from . import over
     if over.is_over(p) and not a.get("layer"):
@@ -148,12 +165,13 @@ def _run(ctx, name: str, args: List[str]):
     else:
         rep = C.paint_step(ctx, label=label, layer=layer, build=lambda: [], clip=None, area_px=region.box_px,
                            region=region, pixel_fn=pixel_fn)
-    for n in notes:
-        rep.lines.insert(1, n)
+    for i, n in enumerate(notes):
+        rep.lines.insert(1 + i, n)
     nxt = {"grade": "pixelcanvas simplify --focus <face x,y>   (then cel / reink on the figure)",
-           "simplify": "pixelcanvas cel <figure box> --tiers 2",
-           "cel": "pixelcanvas reink <figure box>",
-           "matte": "pixelcanvas cel <figure box> --tiers 2",
+           "simplify": "pixelcanvas cel <figure box>",
+           "cel": "pixelcanvas look <face box> --show both   (face, hands, trims kept? undo, then cel --strength 0.1 "
+                  "for finer shapes or 0.7 for calmer ones)",
+           "matte": "pixelcanvas cel <figure box>",
            "reink": "pixelcanvas look   (compare with the picture; undo an op that hurt)",
            "deai": "pixelcanvas look   (compare; undo and run single ops with other amounts if one hurt)"}[name]
     if not getattr(rep, "worse", None):
@@ -161,8 +179,86 @@ def _run(ctx, name: str, args: List[str]):
     return rep
 
 
-HELP_LINE = ("retouch: (a finished picture, e.g. an image model's) grade [--amount]   simplify [region] [--amount] "
-             "[--focus x,y]   matte <region>   cel <region> [--tiers 2|3]   reink <region> [--weight]   "
+PROFILE_GROUP = "anime-cel"
+TELLS_USAGE = "pixelcanvas tells"
+
+
+def _tells(ctx, args: List[str]):
+    """Measure the picture (inside the figure on a plain ground, or inside the region) and name the route."""
+    C = _cli()
+    from . import detail_measure as dm
+    from . import over, rebuild
+    a = C.parse(args, C.Spec(TELLS_USAGE, ["region*"], {}))
+    p = ctx.project
+    if p.ref is None:
+        raise C.UsageError("tells measures a picture: start the project from one with --mode over",
+                           "pixelcanvas new pic --ref gen.png --mode over")
+    pic = over.picture(p) if over.is_over(p) else np.asarray(p.ref, np.float32)[..., :3] / 255.0
+    region = C.resolve_region(p, a.get("region"), ctx.notes, TELLS_USAGE) if a.get("region") else None
+    rep = C.Report()
+    g = rebuild.ground(pic)
+    u8 = np.clip(pic * 255 + 0.5, 0, 255).astype(np.uint8)
+    if g["found"]:
+        exact = "exactly flat" if g["flat"] else f"not exactly flat (95% of it within {g['spread']:.1f} Lab)"
+        rep.add(f"plain ground: yes, {100 * g['share']:.0f}% of the picture, colour {rebuild._hex(g['colour'])}, "
+                f"{exact}")
+        area = ~g["mask"]
+        what = "the figure"
+    else:
+        rep.add(f"plain ground: no (the frame's most common colour holds {100 * g['border_share']:.0f}% of the "
+                "frame): a scene")
+        area = np.ones((p.H, p.W), bool)
+        what = "the picture"
+    if region is not None and region.name != "all":
+        area = area & region.mask
+        what = f"{what} in {region.label}"
+    mes = rebuild.area_measures(u8, area)
+    prof = dm.load_profiles()["groups"][PROFILE_GROUP]["measures"]
+
+    def q(key):
+        st = prof[key]
+        return f"{100 * st['q1']:.0f}-{100 * st['q3']:.0f}%"
+    if not mes:
+        rep.add(f"{what}: too small to measure")
+        rep.next = "pixelcanvas look --show canvas"
+        return rep
+    rep.add(f"{what} ({100 * area.mean():.0f}% of the picture): flat area {100 * mes['flat']:.1f}% "
+            f"({PROFILE_GROUP} pictures {q('flat_share')}), edge pixels {100 * mes['edges']:.1f}% "
+            f"({q('edge_density')}), tiles with no fine detail {100 * mes['empty']:.1f}% ({q('det_empty')}), "
+            f"edge width {mes['edge_w']:.1f} px, distinct colours {mes['colours_px']:.2f} per px")
+    low_flat = mes["flat"] < prof["flat_share"]["q1"]
+    busy = mes["edges"] > prof["edge_density"]["q3"]
+    if g["found"] and g["flat"] and (low_flat or busy):
+        # an exactly flat ground: the picture is clean already (or cel ran); a second rebuild only coarsens it
+        rep.add("tell: " + ", ".join(t for t, on in (("few flat fills", low_flat), ("many edges", busy)) if on)
+                + " (busy design: frills, plaid, trims)")
+        rep.next = ("pixelcanvas look --show both   (compare; calmer shapes: undo, then cel --strength 0.7; finer: "
+                    "cel --strength 0.1)")
+    elif g["found"] and (low_flat or busy or not g["flat"]):
+        rep.add("tell: " + ", ".join(t for t, on in (("no flat fills", low_flat), ("too many edges", busy),
+                                                      ("an off-white ground", not g["flat"])) if on))
+        rep.next = ("pixelcanvas cel" + (f" {coords_box(p, region)}" if region is not None else "")
+                    + "   (rebuilds the figure as flat shapes under its own lines; refocus does not apply on a "
+                    "plain ground)")
+    elif not g["found"]:
+        rep.add("tell: a figure in a scene: the detail hierarchy first")
+        rep.next = ("read refocus.md: pixelcanvas decompose, then pixelcanvas refocus; for the figure itself "
+                    "pixelcanvas cel \"<polygon round it>\" --keep <face box>   (no plain ground: cel runs at "
+                    "strength 0.1 and keeps patterns)")
+    else:
+        rep.add("the figure already has flat fills and calm edges: look for single tells (retouch.md table)")
+        rep.next = "pixelcanvas look --show canvas"
+    return rep
+
+
+def coords_box(p, region) -> str:
+    from . import coords
+    return coords.fmt_box(coords.px_box_to_units(region.box_px, p.W, p.H))
+
+
+HELP_LINE = ("retouch: (a finished picture, e.g. an image model's) tells [region]   cel [region] [--strength] "
+             "[--focus x,y]   grade [--amount]   simplify [region] [--amount] "
+             "[--focus x,y]   matte <region>   reink <region> [--weight]   "
              "deai --figure <box> --focus <x,y> (all of them); each: --feather px (soft region edge, default 8% of its short side)")
 
 
@@ -185,3 +281,6 @@ def install(commands: Dict) -> None:
         commands[name] = fn
         C.USAGE[name] = USAGE[name]
         C.HELP_NOTES[name] = NOTES[name]
+    commands["tells"] = _tells
+    C.USAGE["tells"] = TELLS_USAGE
+    C.HELP_NOTES["tells"] = NOTES["tells"]

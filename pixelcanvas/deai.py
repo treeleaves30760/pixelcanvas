@@ -4,9 +4,9 @@ to make a generated anime picture read as drawn and painted by hand, keeping its
 Every operation is a pure function on an RGB picture (float32 H x W x 3, sRGB 0..1) and an optional region mask
 (bool H x W, default the whole picture); it returns the new picture and a short list of what it did.
 
-- cel:      airbrushed gradients (plastic skin, glossy cloth, product-render shoes) become 2-3 flat cel tiers per
-            colour area: one lit base, one hue-shifted shadow, and (3 tiers) a soft-edged occlusion band.  Areas are
-            found by colour and line art first, so tiers never run across objects; textured areas are left alone.
+- cel:      the figure rebuilt as flat colour shapes under its own lines (rebuild.py: a plain ground made exactly
+            one colour, one palette per material with base / shadow / highlight tiers, a minimum shape size,
+            finer near the face).
 - simplify: uniform hyper-detail (grime, speckle, fussy cloudlets, melting windows) is removed by edge-preserving
             abstraction (small-feature removal, then mean-shift flattening), stronger away from a focal point; the
             picture's line art is kept.
@@ -95,410 +95,6 @@ def _masked_blur(x: np.ndarray, m: np.ndarray, sigma: float) -> np.ndarray:
     if num.ndim == 2 and x.ndim == 3:
         num = num[..., None]
     return num / den
-
-
-def segments(img: np.ndarray, lines: Optional[np.ndarray] = None, detail: float = 1.0) -> np.ndarray:
-    """Colour areas: pixels of one object colour, split by hue/chroma changes and by line art, not by shading.
-    Labels int32 H x W, 0 = line art / unassigned."""
-    from skimage.segmentation import felzenszwalb
-    H, W = img.shape[:2]
-    lab = _lab(cv2.bilateralFilter(np.ascontiguousarray(img, np.float32), 0, 0.08, 2.0))
-    # shading changes L* a lot and hue little: L* counts less than hue/chroma
-    feat = np.dstack([lab[..., 0] * 0.35, lab[..., 1], lab[..., 2]]) / 30.0
-    seg = felzenszwalb(feat.astype(np.float64), scale=260.0 / detail, sigma=0.8,
-                       min_size=int(60 * H * W / 1.5e6) + 20).astype(np.int32) + 1
-    if lines is not None:
-        seg[lines] = 0
-        # an area cut in two by a line is two areas
-        out = np.zeros_like(seg)
-        nxt = 1
-        for lab_id in np.unique(seg):
-            if lab_id == 0:
-                continue
-            m = (seg == lab_id).astype(np.uint8)
-            n, cc = cv2.connectedComponents(m, connectivity=4)
-            for c in range(1, n):
-                out[cc == c] = nxt
-                nxt += 1
-        seg = out
-    return seg
-
-
-def merge_similar(seg: np.ndarray, lab: np.ndarray, max_ab: float = 5.0, max_dl: float = 30.0,
-                  max_step: float = 1.2) -> np.ndarray:
-    """Join neighbouring areas of one object colour (same hue and chroma, lit and shaded sides of one form):
-    the segmenter splits a shaded form where its L* changes fast."""
-    n = int(seg.max()) + 1
-    cnt = np.bincount(seg.ravel(), minlength=n).astype(np.float64)
-    med = np.zeros((n, 3))
-    for c in range(3):
-        med[:, c] = np.bincount(seg.ravel(), weights=lab[..., c].ravel().astype(np.float64), minlength=n) /             np.maximum(cnt, 1)
-    # the colour step across each shared border: a form's own shading changes gradually, an object edge steps
-    lb = cv2.GaussianBlur(lab, (0, 0), 1.0)
-    keys = []
-    steps = []
-    for a_, b_, la, lb_ in ((seg[:, :-1], seg[:, 1:], lb[:, :-1], lb[:, 1:]), (seg[:-1, :], seg[1:, :], lb[:-1, :],
-                                                                            lb[1:, :])):
-        d = (a_ != b_) & (a_ > 0) & (b_ > 0)
-        lo = np.minimum(a_[d], b_[d]).astype(np.int64)
-        hi = np.maximum(a_[d], b_[d]).astype(np.int64)
-        keys.append(lo * n + hi)
-        steps.append(np.sqrt(((la[d] - lb_[d]) ** 2).sum(-1)))
-    keys = np.concatenate(keys) if keys else np.zeros(0, np.int64)
-    steps = np.concatenate(steps) if steps else np.zeros(0)
-    uk, inv = np.unique(keys, return_inverse=True)
-    step_mean = np.bincount(inv, weights=steps) / np.maximum(np.bincount(inv), 1)
-    pairs = [(int(k // n), int(k % n)) for k, st in zip(uk, step_mean) if st < max_step]
-    parent = np.arange(n)
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    for i, j in sorted(pairs, key=lambda q: np.hypot(*(med[q[0], 1:] - med[q[1], 1:]))):
-        dab = float(np.hypot(*(med[i, 1:] - med[j, 1:])))
-        if dab < max_ab and abs(med[i, 0] - med[j, 0]) < max_dl:
-            ri, rj = find(i), find(j)
-            if ri != rj:
-                parent[rj] = ri
-    roots = np.array([find(i) for i in range(n)])
-    roots[0] = 0
-    return roots[seg]
-
-
-def _bboxes(seg: np.ndarray) -> Dict[int, Tuple[slice, slice]]:
-    from scipy import ndimage
-    objs = ndimage.find_objects(seg)
-    return {i + 1: o for i, o in enumerate(objs) if o is not None}
-
-
-def _shift_hue(a: float, b: float, toward_deg: float, by_deg: float) -> Tuple[float, float]:
-    C = float(np.hypot(a, b))
-    h = float(np.degrees(np.arctan2(b, a))) % 360
-    d = ((toward_deg - h + 180) % 360) - 180
-    h2 = h + float(np.clip(d, -by_deg, by_deg))
-    return C * np.cos(np.radians(h2)), C * np.sin(np.radians(h2))
-
-
-# ============================================================================================ cel
-
-def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, tiers: int = 2, amount: float = 1.0,
-        shadow_hue: float = 300.0, hue_shift: float = 8.0, smooth_max: float = 0.5, min_frac: float = 0.0006,
-        max_frac: float = 0.06, force: bool = False) -> Tuple[np.ndarray, List[str]]:
-    """Airbrushed colour areas become flat cel tiers (base + hue-shifted shadow [+ occlusion]).
-
-    An area is "airbrushed" when it is smooth at the finest scale (no texture) yet shaded across: those are
-    the plastic-skin, glossy-cloth areas.  Textured areas (concrete, foliage) and tiny areas (eyes, lettering)
-    keep their pixels, and so do backdrops running out of the frame and areas over max_frac of the picture (a sky,
-    a wall: a painted background keeps its gradients; in a small region: larger than the region).  force=True treats
-    every large area in the mask as airbrushed.
-
-    Neighbouring areas of one material (lit and shaded sides the segmenter split) share one tier map, so tier edges
-    follow the shading, not the segmentation.  Tier edges are anti-aliased level lines of the smoothed shading;
-    tier islands under a minimum size join their neighbour.  Soft low-contrast areas (a face) get the gentle
-    treatment: one soft-edged shadow along the area's edge, no hard blobs (a blush stays a soft tint).  Thin dark
-    lines (line art, fold lines) are carried over onto the new tones whole."""
-    img = np.asarray(img, np.float32)
-    m = _mask(img, mask)
-    H, W = img.shape[:2]
-    S = _size(img)
-    lines = line_mask(img)
-    lab = _lab(img)
-    seg = merge_similar(segments(img, lines), lab)
-    L = lab[..., 0]
-    fine = np.abs(L - cv2.GaussianBlur(L, (0, 0), 1.2))
-    medium = np.abs(cv2.GaussianBlur(L, (0, 0), 1.0) - cv2.GaussianBlur(L, (0, 0), 3.5))
-    bh = _blackhat(L, S)
-    min_px = max(60, int(min_frac * H * W))
-    # a sky-sized area keeps its gradient; inside a region the agent chose, an area may fill it
-    big = max_frac * H * W if (mask is None or m.mean() > 0.25) else max(max_frac * H * W, float(m.sum()))
-    sig = max(1.5, 0.004 * S)
-    chosen = []
-    for k, (sy, sx) in _bboxes(seg).items():
-        sm = seg[sy, sx] == k
-        n = int(sm.sum())
-        if n < min_px or (not force and n > big):
-            continue
-        # an area the region only nicks stays (the caller feathers the region edge of the rest)
-        if (sm & m[sy, sx]).sum() < 0.25 * n:
-            continue
-        vals = L[sy, sx][sm]
-        tex = float(np.median(fine[sy, sx][sm]))
-        tex_m = float(np.mean(medium[sy, sx][sm]))
-        spread = float(np.percentile(vals, 90) - np.percentile(vals, 10))
-        if spread < 2.5:
-            continue                       # already flat
-        if not force:
-            # a backdrop running out of the frame (sky, ground, a wall) keeps its painted gradient
-            on_frame = int(sm[0, :].sum() * (sy.start == 0) + sm[-1, :].sum() * (sy.stop == H)
-                           + sm[:, 0].sum() * (sx.start == 0) + sm[:, -1].sum() * (sx.stop == W))
-            if on_frame > 0.6 * np.sqrt(n):
-                continue
-            # textured areas, and dark cloth whose value steps are drawn folds, keep their pixels
-            if tex > smooth_max or tex_m > 4.0 * smooth_max or float(np.median(vals)) < 28.0:
-                continue
-        chosen.append(k)
-    out = lab.copy()
-    wmap = np.zeros((H, W), np.float32)
-    gid = np.zeros((H, W), np.float32)
-    done = gentle_n = px = 0
-    if chosen:
-        grp = _material_groups(seg, lab, chosen)
-        gmap = np.zeros(int(seg.max()) + 1, np.int32)
-        for k, g in grp.items():
-            gmap[k] = g
-        glab = gmap[seg]
-        pad = int(np.ceil(3 * max(sig, 0.02 * S))) + 4
-        for g, (gy, gx) in _bboxes(glab).items():
-            sy = slice(max(0, gy.start - pad), min(H, gy.stop + pad))
-            sx = slice(max(0, gx.start - pad), min(W, gx.stop + pad))
-            r = _cel_group(lab[sy, sx], glab[sy, sx] == g, lines[sy, sx], S, sig, tiers, shadow_hue, hue_shift,
-                           force)
-            if r is None:
-                continue
-            tone, F, gentle = r
-            ok = F & m[sy, sx]
-            o = out[sy, sx]
-            o[ok] = tone[ok]
-            wm = wmap[sy, sx]
-            wm[ok] = 1.0
-            gi = gid[sy, sx]
-            gi[ok] = float(g)
-            done += 1
-            gentle_n += int(gentle)
-            px += int(ok.sum())
-    edge = _edge_strength(lab)
-    out = _soften_seams(out, gid, edge, S)
-    # thin dark lines (line art, fold lines) are drawn again over the new tones, whole
-    P = gid > 0
-    lw = _smooth(bh, 2.0, 9.0)[P][:, None]
-    o = out[P]
-    o[:, 0] -= np.maximum(bh[P] - 1.0, 0)
-    o[:, 1:] = o[:, 1:] * (1 - lw) + lab[P][:, 1:] * lw
-    out[P] = o
-    w = _seam_weight(wmap, edge, S) * amount
-    res = _blend(img, _rgb(out), w)
-    notes = [f"cel: {done} airbrushed colour areas ({gentle_n} soft, kept gentle; "
-             f"{100.0 * px / (H * W):.0f}% of the picture) -> {tiers} flat tiers with a hue-shifted shadow"]
-    return res, notes
-
-
-def _blackhat(L: np.ndarray, S: float) -> np.ndarray:
-    """How much darker than its surroundings each pixel of a thin dark structure is (L* units)."""
-    k = max(3, int(round(0.004 * S)) | 1)
-    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    return cv2.morphologyEx(np.ascontiguousarray(L, np.float32), cv2.MORPH_BLACKHAT, se)
-
-
-def _material_groups(seg: np.ndarray, lab: np.ndarray, ids: List[int], max_ab: float = 6.0,
-                     max_dl: float = 45.0) -> Dict[int, int]:
-    """Chosen areas that touch (no line art between) and share hue and chroma: one material, shaded across."""
-    n = int(seg.max()) + 1
-    sel = np.zeros(n, bool)
-    sel[ids] = True
-    cnt = np.maximum(np.bincount(seg.ravel(), minlength=n), 1).astype(np.float64)
-    med = np.stack([np.bincount(seg.ravel(), weights=lab[..., c].ravel().astype(np.float64), minlength=n) / cnt
-                    for c in range(3)], -1)
-    parent = {k: k for k in ids}
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    for a_, b_ in ((seg[:, :-1], seg[:, 1:]), (seg[:-1, :], seg[1:, :])):
-        d = (a_ != b_) & sel[a_] & sel[b_]
-        if not d.any():
-            continue
-        for k in np.unique(np.minimum(a_[d], b_[d]).astype(np.int64) * n + np.maximum(a_[d], b_[d])):
-            i, j = int(k // n), int(k % n)
-            if np.hypot(*(med[i, 1:] - med[j, 1:])) < max_ab and abs(med[i, 0] - med[j, 0]) < max_dl:
-                ri, rj = find(i), find(j)
-                if ri != rj:
-                    parent[rj] = ri
-    roots = {}
-    return {k: roots.setdefault(find(k), len(roots) + 1) for k in ids}
-
-
-def _aa(b: np.ndarray, within: np.ndarray, sigma: float = 1.0) -> np.ndarray:
-    """An anti-aliased coverage of a pixel mask: the level line of its smoothed copy, with a one-pixel ramp
-    (smooth slanted edges, no stair steps); measured inside `within` only."""
-    f = _masked_blur(b.astype(np.float32), within, sigma)
-    gy, gx = np.gradient(f)
-    g = np.hypot(gx, gy)
-    a = np.where(g > 0.03, np.clip(0.5 + (f - 0.5) / np.maximum(g, 1e-3), 0, 1), (f > 0.5).astype(np.float32))
-    return a.astype(np.float32)
-
-
-def _drop_islands(b: np.ndarray, within: np.ndarray, min_px: float) -> np.ndarray:
-    """Tier islands (and holes) under min_px join the tier around them."""
-    b = b & within
-    for val in (True, False):
-        cur = b if val else (within & ~b)
-        n, cc, st, _ = cv2.connectedComponentsWithStats(cur.astype(np.uint8), connectivity=4)
-        small = np.nonzero(st[1:, 4] < min_px)[0] + 1
-        if len(small):
-            hit = np.isin(cc, small)
-            b = (b & ~hit) if val else (b | hit)
-    return b
-
-
-def _cel_group(lab, G, lines, S, sig, tiers, shadow_hue, hue_shift, force=False):
-    """The new tones of one material group (crop coordinates): (tone L*a*b*, footprint, gentle) or None."""
-    n = int(G.sum())
-    L = lab[..., 0]
-    # the footprint: the group plus the line art running through and around it (it is redrawn on the new tones)
-    F = G | (lines & cv2.dilate(G.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool))
-    vals = L[G]
-    spread = float(np.percentile(vals, 90) - np.percentile(vals, 10))
-    gentle = spread < 6.0
-    # the form shading, smoothed inside the group so tier edges are clean shapes (broad shapes on big areas)
-    sg = float(np.clip(0.06 * np.sqrt(n), sig, 0.02 * S))
-    Ls = _masked_blur(L, G, sg)
-    v = Ls[G]
-    t = _otsu(v)
-    B = F & (Ls < t)
-    min_isl = max(30.0, 0.015 * n, (0.01 * S) ** 2)
-    B = _drop_islands(B, F, min_isl)
-    edge = F & ~cv2.erode(F.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT,
-                          borderValue=0).astype(bool)
-    marks = np.zeros_like(B)
-    if B.any():
-        # a darker shape that is a colour mark (a blush: chroma rises more than the value drops) is no shadow tier,
-        # it stays a soft tint; a soft area keeps only the shadow shapes along its edge
-        k, cc = cv2.connectedComponents(B.astype(np.uint8), connectivity=8)
-        touch = set(np.unique(cc[edge & B]).tolist())
-        C = np.hypot(lab[..., 1], lab[..., 2])
-        keep = np.zeros(k, bool)
-        for i in range(1, k):
-            isl = cc == i
-            ring = cv2.dilate(isl.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool) & G & ~B
-            if ring.sum() >= 20 and (isl & G).any():
-                dL = float(np.median(L[ring]) - np.median(L[isl & G]))
-                dC = float(np.median(C[isl & G]) - np.median(C[ring]))
-                if dC > 3.0 and dC > 1.2 * dL:
-                    marks |= isl
-                    continue
-            keep[i] = i in touch or not gentle
-        B = keep[cc]
-    if (B & G).sum() < 0.05 * n or (G & ~B).sum() < 0.08 * n:
-        B = np.zeros_like(B)               # one tone dominates: a flat base with no shadow shape
-    if B.any() and not gentle and not force and not _clean_shape(B & G, n):
-        return None                        # the shadow would be a scatter of blotches, not a drawn shape
-    lit = G & ~B
-    sh = G & B
-    base = np.median(lab[lit], axis=0)
-    base[0] = float(np.percentile(lab[lit][:, 0], 55))
-    tone = np.empty(lab.shape, np.float32)
-    tone[:] = base
-    if sh.any():
-        a_sh = _masked_blur(B.astype(np.float32), F, max(2.0, 0.006 * S)) if gentle else _aa(B, F, 1.0)
-        a_sh = a_sh * F
-        shade = np.median(lab[sh], axis=0)
-        lo, hi = (3.0, 10.0) if gentle else (7.0, 30.0)
-        dL = float(np.clip(base[0] - np.percentile(lab[sh][:, 0], 45), lo, hi))
-        sa, sb = _shift_hue(float(shade[1]), float(shade[2]), shadow_hue, hue_shift)
-        shade_c = np.array([base[0] - dL, sa, sb], np.float32)
-        tone = tone * (1 - a_sh[..., None]) + shade_c * a_sh[..., None]
-        if tiers >= 3 and not gentle:
-            # occlusion: the darkest part of the shadow that lies along the area's edge, soft-edged
-            near = cv2.distanceTransform(G.astype(np.uint8), cv2.DIST_L2, 3) < max(3.0, 0.008 * S)
-            td = float(np.percentile(lab[sh][:, 0], 30))
-            occ = _drop_islands(sh & near & (Ls < td), G, min_isl * 0.5).astype(np.float32)
-            occ = cv2.GaussianBlur(occ, (0, 0), max(1.0, 0.0025 * S)) * F
-            if occ.max() > 0:
-                oa, ob = _shift_hue(float(shade_c[1]), float(shade_c[2]), shadow_hue, hue_shift * 0.6)
-                occ_c = np.array([shade_c[0] - min(14.0, 0.6 * dL), oa * 1.05, ob * 1.05], np.float32)
-                oc = np.clip(occ * 1.6, 0, 1)[..., None]
-                tone = tone * (1 - oc) + occ_c * oc
-    # the area's own colour changes (blush, a print, a tint) stay: only the value is flattened
-    ab_det = lab[..., 1:] - _masked_blur(lab[..., 1:].copy(), G, max(sg, 0.01 * S))
-    tone[..., 1:] += 0.8 * ab_det
-    if marks.any():
-        # colour marks (a blush) keep their own colour and value, faded in softly
-        mk = np.clip(cv2.GaussianBlur(marks.astype(np.float32), (0, 0), max(2.0, 0.006 * S)) * 1.5, 0, 0.9)
-        tone = tone * (1 - mk[..., None]) + lab * mk[..., None]
-    return tone, F, gentle
-
-
-def _edge_strength(lab: np.ndarray) -> np.ndarray:
-    """The picture's own edge strength around each pixel (L*a*b* units per pixel, the strongest channel)."""
-    lb = cv2.GaussianBlur(lab, (0, 0), 1.0)
-    g = None
-    for c in range(3):
-        gy, gx = np.gradient(lb[..., c])
-        gc = np.hypot(gx, gy)
-        g = gc if g is None else np.maximum(g, gc)
-    return cv2.dilate(g, np.ones((5, 5), np.uint8))
-
-
-def _soften_seams(out: np.ndarray, gid: np.ndarray, g: np.ndarray, S: float) -> np.ndarray:
-    """Where two changed material groups meet, their tones cross over smoothly: anti-aliased over a pixel at a
-    drawn edge, over a wide band inside a smooth gradient (the segmentation's pixel edge never shows)."""
-    P = gid > 0
-    if not P.any():
-        return out
-    k = np.ones((3, 3), np.uint8)
-    hi = cv2.dilate(np.where(P, gid, -1.0).astype(np.float32), k)
-    lo = cv2.erode(np.where(P, gid, 1e9).astype(np.float32), k)
-    bd = P & (((hi != gid) & (hi > 0)) | ((lo != gid) & (lo < 1e9)))
-    if not bd.any():
-        return out
-    R = max(4.0, 0.006 * S)
-    soft = (bd & (g < 3.0)).astype(np.float32)
-    f = np.clip(cv2.GaussianBlur(soft, (0, 0), R * 0.6) * 6.0, 0, 1)[..., None]
-    a = np.clip(cv2.GaussianBlur(bd.astype(np.float32), (0, 0), 1.0) * 3.0, 0, 1)[..., None]
-    o1 = _masked_blur(out, P, 0.8)
-    o2 = _masked_blur(out, P, R * 0.5)
-    res = out * (1 - a) + o1 * a
-    res = res * (1 - f) + o2 * f
-    return np.where(P[..., None], res, out).astype(np.float32)
-
-
-def _seam_weight(wmap: np.ndarray, g: np.ndarray, S: float) -> np.ndarray:
-    """The blend weight of the changed areas: a one-pixel anti-aliased edge where an area ends at a drawn edge,
-    a wide feather where it ends inside a smooth gradient (no straight or stair-stepped seam)."""
-    if not wmap.any():
-        return wmap
-    hard = cv2.GaussianBlur(wmap, (0, 0), 0.7) * wmap
-    inside = cv2.distanceTransform((wmap > 0).astype(np.uint8), cv2.DIST_L2, 5)
-    rim = (wmap > 0) & (inside <= 1.5)
-    R = max(4.0, 0.006 * S)
-    soft_rim = (rim & (g < 3.0)).astype(np.float32)
-    f = np.clip(cv2.GaussianBlur(soft_rim, (0, 0), R * 0.6) * 6.0, 0, 1)
-    soft = _smooth(inside, 0.0, R) * wmap
-    return (hard * (1 - f) + np.minimum(hard, soft) * f).astype(np.float32)
-
-
-def _clean_shape(sh: np.ndarray, n: int) -> bool:
-    """A shadow is a drawable shape: few pieces, a compact outline (not many blotches)."""
-    k, cc, st, _ = cv2.connectedComponentsWithStats(sh.astype(np.uint8), connectivity=8)
-    if k <= 1:
-        return True
-    big = st[1:, 4] >= 0.02 * n
-    if int(big.sum()) > 4:
-        return False
-    per = float(np.count_nonzero(sh ^ cv2.erode(sh.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)))
-    area = float(sh.sum())
-    # perimeter against a disc of the same area: a blotchy edge is many times longer
-    return per <= 3.5 * 2 * np.sqrt(np.pi * area) * max(1, int(big.sum()))
-
-
-def _otsu(v: np.ndarray) -> float:
-    v = np.asarray(v, np.float32)
-    lo, hi = float(v.min()), float(v.max())
-    if hi - lo < 1e-3:
-        return lo
-    hist, edges = np.histogram(v, bins=64, range=(lo, hi))
-    hist = hist.astype(np.float64)
-    c = (edges[:-1] + edges[1:]) / 2
-    w0 = np.cumsum(hist)
-    w1 = w0[-1] - w0
-    m0 = np.cumsum(hist * c) / np.maximum(w0, 1)
-    m1 = (np.sum(hist * c) - np.cumsum(hist * c)) / np.maximum(w1, 1)
-    between = w0 * w1 * (m0 - m1) ** 2
-    return float(c[int(np.argmax(between))])
 
 
 # ============================================================================================ simplify
@@ -861,20 +457,22 @@ def matte(img: np.ndarray, mask: Optional[np.ndarray] = None, amount: float = 0.
 
 # ============================================================================================ recipe / CLI
 
+from .rebuild import cel  # noqa: E402  (the cel op lives in rebuild.py)
+
 OPS = {"cel": cel, "simplify": simplify, "reink": reink, "grade": grade, "matte": matte}
 
 def recipe_for(figure: Optional[Tuple[float, ...]] = None, focus: Optional[Tuple[float, float]] = None,
                amount: float = 1.0) -> str:
     """The default recipe: a calmer grade over everything, the background's detail simplified (outside the figures,
     away from the focal point), and the
-    figure's glossy highlights, airbrushed gradients and mushy edges turned into a matte, cel-tiered, inked
+    figure's glossy highlights, airbrushed gradients and mushy edges turned into a matte, flat-colour (cel), inked
     drawing.  figure = box (0-1000) of the figures, focus = 0..1 point (the face)."""
     fb = "" if figure is None else " " + ",".join(f"{v:g}" for v in figure)
     fo = "" if focus is None else f" --focus {focus[0] * 1000:g},{focus[1] * 1000:g}"
     k = float(amount)
     return (f"grade --amount {0.6 * k:.2f}; simplify{fb}{' --outside' if fb else ''} --amount "
             f"{min(1.0, 0.45 * k):.2f}{fo}; "
-            f"matte{fb} --amount {min(1.0, 0.6 * k):.2f}; cel{fb} --tiers 2 --amount {min(1.0, 0.9 * k):.2f}; "
+            f"matte{fb} --amount {min(1.0, 0.6 * k):.2f}; cel{fb}{fo} --amount {min(1.0, 0.9 * k):.2f}; "
             f"reink{fb} --amount {min(1.0, 0.7 * k):.2f}")
 
 
@@ -908,9 +506,7 @@ def parse_op(text: str) -> Tuple[str, Optional[Tuple[float, ...]], dict]:
             elif val in ("true", "false"):
                 kw[key] = val == "true"
             else:
-                kw[key] = float(val) if "." in val or key not in ("tiers",) else int(val)
-                if key == "tiers":
-                    kw[key] = int(float(val))
+                kw[key] = float(val)
         else:
             box = tuple(float(v) for v in t.split(","))
             i += 1
