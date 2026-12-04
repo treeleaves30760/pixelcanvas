@@ -171,7 +171,7 @@ def _disc(h=220, w=220, slope=0.3, line=0.0, step=0.0):
 
 def test_cel_tier_edge_is_antialiased_not_stair_stepped():
     img, disc = _disc(slope=0.3, step=0.3)
-    out, _ = deai.cel(img, measure=False)
+    out, _ = deai.cel(img, measure=False, flat=True)               # the flat style's tier edge
     L = _lab(out)[..., 0]
     core = cv2.erode(disc.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
     pos = []
@@ -202,7 +202,7 @@ def test_cel_draws_a_fold_line_whole_or_leaves_it_out_never_in_dashes():
         return min(L[yi - 3, xi + 3], L[yi + 3, xi - 3]) - L[yi - 1:yi + 2, xi - 1:xi + 2].min()
     for share in (0.14, 0.5):
         img, disc = _disc(line=share)
-        out, _ = deai.cel(img, measure=False)
+        out, _ = deai.cel(img, measure=False, flat=True)           # the flat style's tiers round a fold line
         L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
         kept = n = 0
         for t in np.linspace(0.08, 0.92, 120):
@@ -231,7 +231,7 @@ def test_cel_leaves_no_small_tier_islands_on_mottled_cloth():
     img = np.dstack([v * 0.9, v * 0.85, v]).astype(np.float32)
     box = np.zeros((h, w), bool)
     box[20:220, 20:220] = True
-    out, _ = deai.cel(img, box, measure=False)
+    out, _ = deai.cel(img, box, measure=False, flat=True)          # the flat style: tiers, no islands
     L = _lab(out)[..., 0][30:210, 30:210]
     Lin = _lab(img)[..., 0][30:210, 30:210]
     assert np.abs(L - Lin).max() > 1.0

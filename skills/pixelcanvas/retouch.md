@@ -24,10 +24,10 @@ Read boxes off the whole-picture view; a zoomed view has finer ticks.
 |---|---|---|
 | Detail everywhere, figure in a scene | read `refocus.md` (`decompose`, then `refocus`) | |
 | Same gloss on skin, hair and cloth | `matte <box>` | `--amount 1`; dims only the sharpest specular streaks |
-| Airbrushed figure on a plain ground | `tells`, then `cel` (section 3) | rebuilds the figure as flat shapes under its own lines |
-| Airbrushed figure in a scene | `cel "<polygon round the figure>" --keep <face box>` | no plain ground: strength 0.1, patterns kept; flat area 2.4% -> 10.3% (a kimono) |
-| Soft, even outlines | `reink <figure box> --contrast 45` | the default 20 also inks blush marks and highlight shapes |
-| Wispy, spaghetti strand hair | `hairmass <box inside the hair mass>` | strands merge into locks; flyaways outside the box stay |
+| Airbrushed figure on a plain ground | `tells`, then `cel --ground`, `cel` (section 3) | noise and micro texture gone, shading kept |
+| Airbrushed figure in a scene | `cel "<polygon round the figure>" --keep <face box>` | no plain ground: strength 0.1; a classroom girl's jacket folds and plaid kept |
+| Soft, even outlines | `reink <figure box>` in a scene; `--contrast 45` on a plain ground | painted figures: 45 inked 0.2-0.6% of the box (no visible change), 20 1.1-2.0%; below 15 the mouth gets inked |
+| Wispy, spaghetti strand hair | `hairmass <box inside the hair mass>` | strands merge into locks; when they would blur, the hair stays as it was |
 | Zigzag folds | `folds <box on the cloth> --calm --keep 4` | raise `--keep` when the cloth goes flat |
 | Grime, speckle, noisy gravel | `simplify <box>` (`--keep <figure box>`) | lettering, strands, lashes and rain stay; a `WARNING` -> `--amount 0.25`; a wall or floor: `flatten "<polygon>" --values 3` |
 | Fake lettering | `paintout <box inside the sign, short of its edge> --method smooth` | a box touching the sign's frame smears the frame in; real words: `text` |
@@ -44,8 +44,8 @@ every option.
 
 ## 3. What kind of picture it is
 
-- **A figure in a scene** (a girl in a street, a dragon over a valley): `tells` says `a scene (no plain ground)`;
-  `refocus.md` gives the hierarchy; then the figure's tells: `reink <figure box> --contrast 45`, `hairmass`, `matte`.
+- **A figure in a scene** (a girl in a street, a classroom, a dragon over a valley): `tells` says `a scene (no plain
+  ground)`; `refocus.md` gives the hierarchy; then the figure's tells: `reink <figure box>`, `hairmass`, `matte`.
   The face stays as it is.
 - **A place with no figure** (a station, a landscape): fake signage -> `paintout ... --method smooth`, gravel and
   foliage noise -> `simplify <box>`, a loud sky -> `grade <sky box>`. Refocus only with the landmark as
@@ -53,17 +53,16 @@ every option.
 - **A line-art figure, sticker or cut-out on a plain ground**: `refocus` does not apply (there is no background to
   calm; it roughened the figure with grain and specks), nor does `deai` (its grade turned orange hair muddy).
   ```bash
-  pixelcanvas tells                     # plain ground: yes ... flat area 3.2% (anime-cel pictures 36-57%) ...
-  pixelcanvas cel                       # the figure as flat shapes under its own lines, the ground one colour
+  pixelcanvas tells                     # plain ground: yes ... not exactly flat; NEXT: cel --ground
+  pixelcanvas cel --ground              # the ground exactly one colour, the fringe at the outline gone
+  pixelcanvas cel                       # inside the figure: noise and micro texture gone, the shading kept
   pixelcanvas look 380,60,660,300 --show both
   ```
-  `cel` makes the ground exactly one colour (254,254,254 -> 255,255,255) and removes the light fringe at the outline. It rebuilds the airbrushed gradients between the lines and keeps the rest as it is,
-  each share in the report: lettering and marks on the ground, pattern (a plaid skirt), candle glow, small marks on
-  the face, laces and chains. Inside the figure the flat area rose 3.2% -> 8.9% (an idol) to 11.9% -> 41.0% (a boy
-  in uniform); the edge width stayed 1.0-1.7 px.
-  `--strength` 0..1 (default 0.35): 0.1 keeps more as pattern, 0.7 gives bigger shapes. The face guess sets where
-  shapes are finest; `--focus x,y` moves it, `--keep <box>` adds an area drawn at the finest level. `tells` after
-  `cel` says `exactly flat` and ends in `look`.
+  `cel` smooths each shape's own pixels inside the lines and drawn steps: blush and hair shading stay gradients,
+  strand lines, trims, crests, dark cloth folds and the ground between strands stay. On five generated figures edge
+  pixels fell 0.1-1.2 points, no tile drew new hard edges or lost thin detail. `cel --flat` is the flat TV-cel style
+  (one colour per shape). `--keep <area>` keeps the original pixels exactly; `cel <region>` cleans the ground only
+  inside it. A `WARNING` (thin detail lost, new hard edges, dark steps lost) names a box: `restore <box>`.
 - **A poster with lettering**: keep every letter out of every op. Refocus with the focal objects (moon, cabin, boat)
   as the figure at the defaults calmed the sky and kept the title; `fx grain --amount 0.3` puts print grain back. `fx vignette` darkens a paper border.
 - **A painterly picture** (palette-knife paint, screen-print grain): the brushwork is the hand-made quality.

@@ -39,6 +39,21 @@
   exactly one colour (pure white when near white) and the light fringe at the outline goes. The report gives the
   rebuilt and kept shares by kind, and flat area, edge pixels, edge width and distinct colours before -> after.
   `--tiers` and `--force` are gone. New module `rebuild.py`.
+- `cel` by default keeps the designed shading: inside each shape the original's lines and drawn steps bound, its
+  own pixels are smoothed (noise, micro texture and short scratchy strokes go; blush, soft form shading and hair
+  shading stay gradients; long strand lines, trims and creases keep their pixels). The flat TV-cel style is
+  `cel --flat`. The report adds new hard edges (where the original had a gradient) and dark steps flattened (folds
+  and locks in dark cloth and hair), each with a `WARNING` and a VIEW-SPOT of the worst place; thin detail counts
+  only long structures whose own pixels changed. `tells` on an off-white plain ground names `cel --ground` first.
+- `cel --keep <area>` now keeps the original pixels there exactly (a 3 px soft seam); the finest-level hint is
+  `--fine <area>`; `cel --ground` cleans only the plain ground and its fringe. `cel` keeps dark material (black
+  cloth and hair with their folds and trims) and soft transitions (a hair tip fading into skin) as they are, keeps a
+  penlight's white core as glow, and draws the original's own line pixels. A region `cel` says the ground was cleaned
+  only inside the region. After `cel`, `VIEW-SPOT` / `VIEW-SPOT-REF` crops show the spot that lost the most thin
+  detail, with a `WARNING` and its box above 60%. `cel`, `grade`, `matte`, `simplify`, `reink` and `deai` take a
+  box, a polygon or a region name. `reink` puts no ink on a light plain ground or on ground seen through gaps in the
+  figure. `hairmass` leaves the hair as it was when the locks would come out blurred, and reports the fine structure
+  it kept.
 - `pixelcanvas tells [region]`: a read-only report: plain ground or not, flat area, edge pixels, tiles with no fine
   detail, edge width and distinct colours against the anime-cel profile; its NEXT names the route (`cel` on a plain
   ground, `refocus.md` for a figure in a scene).

@@ -381,6 +381,23 @@ def reink(img: np.ndarray, mask: Optional[np.ndarray] = None, weight: float = 1.
     ink_rgb = _rgb(ink)
     darker = ink[..., 0] < lab[..., 0]
     alpha = alpha * darker * m
+    # on a light plain ground the silhouette line sits on the figure: no ink on the ground or on the light fringe beside
+    # it (a grey halo outside the outline)
+    from .rebuild import ground as _ground
+    gr = _ground(img)
+    gcl = _lab(np.asarray(gr["colour"], np.float32)[None, None])[0, 0] if gr["found"] else None
+    if gcl is not None and gcl[0] >= 70.0:                  # a light ground, where a grey halo shows
+        dg = np.sqrt(((lab - gcl) ** 2).sum(-1))
+        # the ground seen through gaps inside the figure (between locks, under an arm) is ground too: large
+        # pieces of the ground's own colour
+        gm = gr["mask"].copy()
+        n, cc, st, _ = cv2.connectedComponentsWithStats((dg < 6.0).astype(np.uint8), connectivity=8)
+        big = np.zeros(n, bool)
+        big[1:] = st[1:, cv2.CC_STAT_AREA] >= (0.01 * S) ** 2
+        gm |= big[cc]
+        near = cv2.dilate(gm.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        outside = gm | (near & (dg < 20.0))
+        alpha = alpha * ~outside
     res = _blend(img, ink_rgb, alpha)
     res = _absorb_fringe(res, img, skel, lbl, dt, wnear, alpha, m)
     return res, [f"reink: {int(skel.sum())} px of contour inked, width {w0 * 0.7:.1f}-{w0 * 1.8:.1f} px, "
