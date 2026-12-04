@@ -37,24 +37,29 @@ NOTES = {
     "cel": ["cleans a line-art figure under its own lines: inside each shape the original's lines and drawn steps "
             "bound, its own pixels smoothed (noise, micro texture and scratchy hair-thin strokes go; blush, soft form "
             "shading and hair shading stay gradients; tonal steps the original draws stay steps where they were); a "
-            "plain ground (one colour touching the frame) becomes exactly one colour (pure white when near white) "
-            "without the fringe at the outline. Kept as they are: lettering and marks on the ground, pattern (plaid, "
-            "lace, embroidery, an emblem), glow round a small bright core (penlights, lamps), dark material (black "
-            "or near-black cloth and hair, with its folds and trims), small marks on the face, thin details (laces, "
-            "chains, trims), soft transitions (a hair tip fading into skin), the ground seen between strands; the "
-            "report gives each share. --flat: the flat TV-cel style instead (one colour per shape, a soft border "
-            "the original does not draw merged away). "
+            "plain ground (open space of one colour touching the frame) becomes exactly one colour (pure white when "
+            "near white) where it is plain, and the light fringe at a dark outline goes; soft effects on the ground "
+            "(a glow ring, a drop shadow, haze) keep their own graded pixels and fade into it; white that belongs to "
+            "the drawing (a letter's outline, a sticker border) is not ground. Kept as they are: lettering and marks "
+            "on the ground, pattern (plaid, lace, embroidery, an emblem), glow round a small bright core (penlights, "
+            "lamps), dark material (black or near-black cloth and hair, with its folds and trims; from --strength "
+            "0.7 it is smoothed too: mottling goes, fold steps stay), small marks on the face, thin details (laces, "
+            "chains, trims), fine marks (blush hatching, lace, seams, stitches), soft transitions (a hair tip fading "
+            "into skin), the ground seen between strands; the report gives each share. --flat: the flat TV-cel style "
+            "instead (one colour per shape, a soft border the original does not draw merged away). "
             "No region: the whole picture (a character on a plain ground); a box, polygon (\"x,y x,y x,y ...\") or "
             "region name for a figure in a scene: the ground is then cleaned only inside the region. "
             "--keep <area> keeps the original pixels there exactly (a 3 px soft seam round it); --ground cleans "
             "only the plain ground and its fringe and leaves the figure as it is; --strength 0-1 (default 0.35 on "
             "a plain ground, 0.1 with no plain ground; higher: bigger shapes, less kept); --focus x,y the finest "
-            "point (default: the face, guessed as the largest skin area in the figure's upper half); --fine <area> "
-            "drawn at the finest level too; --amount 0-1. "
+            "point (default: the face, guessed as skin with hair right above it and a pair of eyes in it; the report "
+            "says when it is unsure); --fine <area> drawn at the finest level too, and the face is looked for there; "
+            "--amount 0-1. "
             "Reports inside the figure: flat area, edge pixels, edge width (median transition across edges, px: the "
             "same or lower means nothing got blurred), distinct colours per pixel, before -> after; thin detail "
-            "lost, new hard edges (where the original had a gradient), dark steps flattened, with a WARNING per "
-            "measure past its threshold naming its box (restore <box> brings the original back there)"],
+            "lost (fine marks included), new hard edges (where the original had a gradient), dark steps flattened, "
+            "with a WARNING per measure past its threshold naming its box (restore <box> brings the original back "
+            "there)"],
     "tells": ["read-only: measures the picture and names the route: plain ground (share, colour, exactly flat or "
               "not), inside the figure (or the region): flat area, edge pixels, tiles with no fine detail, edge "
               "width, distinct colours per pixel, next to the quartiles of the professional anime-cel pictures "
@@ -296,13 +301,14 @@ def _damage_spots(ctx, rep, before: np.ndarray, after: np.ndarray, mask, at: int
     lines, warns, probs = [], [], []
     if d["spots"]:
         b0, l0 = d["spots"][0]
-        lines.append(f"thin detail (lines, trims, creases): worst {100 * l0:.0f}% of it lost at {units(b0)}")
+        lines.append(f"thin detail (lines, trims, creases, fine marks): worst {100 * l0:.0f}% of it lost at "
+                     f"{units(b0)}")
         probs.append((d["worst"] / rebuild.DETAIL_LOSS_WARN, b0))
         if d["worst"] > rebuild.DETAIL_LOSS_WARN:
-            warns.append(f"WARNING: thin detail (lines, trims, creases) lost: {100 * d['worst']:.0f}% of it at "
-                         f"{units(b0)}; to bring the original back there: restore {units(b0)}")
+            warns.append(f"WARNING: thin detail (lines, trims, creases, fine marks) lost: {100 * d['worst']:.0f}% "
+                         f"of it at {units(b0)}; to bring the original back there: restore {units(b0)}")
     else:
-        lines.append("thin detail (lines, trims, creases): no tile lost more than 30% of it")
+        lines.append("thin detail (lines, trims, creases, fine marks): no tile lost more than 30% of it")
     hb = f" (worst {100 * h['worst']:.0f}% of a tile at {units(h['box'])})" if h["box"] else ""
     lines.append(f"new hard edges (where the original had a gradient): {100 * h['share']:.1f}% of the figure{hb}")
     if h["box"]:

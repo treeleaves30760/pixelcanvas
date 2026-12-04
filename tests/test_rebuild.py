@@ -306,7 +306,7 @@ def test_cli_cel_keep_ground_polygon_and_damage_spots(tmp_path):
     ok("new", "pic", "--ref", "gen.png", "--mode", "over")
     out = ok("cel", "--keep", "300,150,700,450")
     assert "--keep:" in out and "kept the original exactly" in out, out
-    assert "VIEW-SPOT" in out or "thin detail (lines, trims, creases): no tile" in out, out
+    assert "VIEW-SPOT" in out or "thin detail (lines, trims, creases, fine marks): no tile" in out, out
     ok("undo")
     out = ok("tells")
     assert out.splitlines()[-1].startswith("NEXT: pixelcanvas cel --ground"), out
@@ -433,3 +433,163 @@ def test_a_soft_two_colour_transition_gets_no_new_extreme():
     over = np.maximum(L1 - cv2.dilate(L0, k5), cv2.erode(L0, k5) - L1)
     assert over[inner].max() < 3.0                                    # never lighter or darker than every pixel round it
     assert rebuild.new_hard_edges(img, out, inner)["share"] == 0.0
+
+
+def _ground_effects(seed=5):
+    """An off-white noisy ground with a dark-outlined figure, a soft orange glow ring on the ground (a spin ring) and
+    a soft grey drop shadow under the figure; returns (picture, strength of the ring, strength of the shadow)."""
+    h = w = 240
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.full((h, w, 3), 254 / 255, np.float32)
+    ring = 0.5 * np.exp(-((np.hypot(xx - 60, yy - 60) - 30) / 6.0) ** 2)
+    img = img * (1 - ring[..., None]) + np.float32([0.90, 0.55, 0.35]) * ring[..., None]
+    shadow = 0.3 * np.exp(-((yy - 206) / 6.0) ** 2) * np.clip(1 - np.abs(xx - 170) / 50.0, 0, 1) * (yy > 200)
+    img = img * (1 - shadow[..., None]) + np.float32([0.45, 0.45, 0.48]) * shadow[..., None]
+    fig = (xx > 125) & (xx < 215) & (yy > 40) & (yy < 200)
+    img[fig] = (0.85, 0.82, 0.92)
+    edge = fig & ~((xx > 127) & (xx < 213) & (yy > 42) & (yy < 198))
+    img[edge] = (0.15, 0.12, 0.16)
+    img = img + np.random.default_rng(seed).normal(0, 1.2 / 255, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1).astype(np.float32), ring, shadow
+
+
+@pytest.mark.parametrize("ground_only", [True, False])
+def test_soft_effects_on_the_ground_keep_their_pixels(ground_only):
+    img, ring, shadow = _ground_effects()
+    out, info = rebuild.rebuild(img, ground_only=ground_only)
+    shift = 1.0 - 254 / 255
+    for eff in (ring, shadow):
+        body = eff >= 0.15
+        # the effect keeps its own graded pixels (only the ground's own shift; the default may smooth what touches
+        # the figure), no fragments cut into it
+        assert np.abs(out[body] - img[body] - shift).max() < (2.5 if ground_only else 10.0) / 255
+        zone = cv2.dilate((eff > 0.01).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        assert rebuild.new_hard_edges(img, out, zone)["share"] == 0.0
+    far = (ring < 1e-4) & (shadow < 1e-4) & ~cv2.dilate(
+        (np.abs(img - 254 / 255).max(-1) > 0.03).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    assert (out[far] == 1.0).all()                                   # the plain ground: exactly white
+    assert rebuild.ground(out)["flat"]
+    assert info["ground"]["soft"] > 0
+
+
+def test_cel_ground_reports_the_soft_effects_it_kept():
+    img, _, _ = _ground_effects()
+    _, notes = rebuild.cel(img, ground_only=True)
+    assert any(n.startswith("soft effects on the ground") for n in notes), notes
+
+
+def _lettering(seed=6):
+    """A light-lavender figure (no outline) on an off-white ground; a red word with a white sticker outline runs
+    from the ground into the figure, its white outline joining the ground."""
+    h, w = 200, 300
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.full((h, w, 3), 254 / 255, np.float32)
+    fig = (xx > 110) & (xx < 280) & (yy > 20) & (yy < 180)
+    img[fig] = (0.86, 0.83, 0.93)
+    letters = (np.abs(yy - 100) < 9) & (xx > 30) & (xx < 250)
+    band = cv2.dilate(letters.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool) & ~letters
+    img[band] = 0.995
+    img[letters] = (0.75, 0.10, 0.20)
+    img = img + np.random.default_rng(seed).normal(0, 1.0 / 255, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1).astype(np.float32), fig, band
+
+
+@pytest.mark.parametrize("ground_only", [True, False])
+def test_the_white_outline_of_lettering_is_not_ground(ground_only):
+    img, fig, band = _lettering()
+    band_in = band & cv2.erode(fig.astype(np.uint8), np.ones((11, 11), np.uint8)).astype(bool)
+    assert rebuild.ground(img)["mask"][band_in].mean() < 0.05
+    out, _ = rebuild.rebuild(img, ground_only=ground_only)
+    # the outline over the figure keeps its own pixels (the ground's shift at most): no jagged white cut
+    assert np.abs(out[band_in] - img[band_in]).max() <= 1.6 / 255
+    if ground_only:
+        beside = cv2.dilate(band_in.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool) & fig & ~band
+        assert np.array_equal(out[beside], img[beside])               # the shirt round it untouched
+
+
+def _hatched(erase=False):
+    """Smooth skin with faint blush hatching (short red strokes, about 5 times the noise) and a faint long seam."""
+    def inside(yy, xx):
+        base = np.dstack([np.full_like(xx, 0.97), 0.86 - 0.0004 * xx, 0.80 - 0.0003 * xx]).astype(np.float32)
+        if not erase:
+            for k in range(6):
+                x0 = 60 + 7 * k
+                hatch = (np.abs((xx - x0) - 0.3 * (yy - 60)) < 0.8) & (yy > 54) & (yy < 68)
+                base[hatch] += np.float32([-0.02, -0.07, -0.055])
+            seam = (np.abs(yy - 130) < 0.7) & (xx > 50) & (xx < 150)
+            base[seam] += np.float32([-0.08, -0.08, -0.07])
+        return base
+    return _sticker(inside)
+
+
+def test_short_faint_marks_are_kept_and_their_loss_warns():
+    img, inner = _hatched()
+    flat_img, _ = _hatched(erase=True)
+    marks = np.abs(_lab(img) - _lab(flat_img)).sum(-1) > 1.0
+    assert marks.sum() > 50
+    out, info = rebuild.rebuild(img)
+    before = np.abs(_lab(img) - _lab(flat_img)).sum(-1)[marks].mean()
+    after = np.abs(_lab(out) - _lab(flat_img)).sum(-1)[marks].mean()
+    assert after > 0.6 * before                                      # the strokes are still drawn
+    assert info["kept"].get("fine marks", 0) > 0
+    assert rebuild.detail_loss(img, out, inner)["worst"] <= rebuild.DETAIL_LOSS_WARN
+    # the same marks erased: the thin-detail measure warns, with the box
+    lost = rebuild.detail_loss(img, flat_img, inner)
+    assert lost["worst"] > rebuild.DETAIL_LOSS_WARN and lost["spots"]
+
+
+def _face_and_arm(eyes=True):
+    """A figure on white: dark hair over a small face (two dark eyes) and a larger raised arm of skin beside it with
+    nothing above it."""
+    h, w = 320, 260
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.full((h, w, 3), 1.0, np.float32)
+    skin = np.float32([0.98, 0.84, 0.74])
+    hair = (np.hypot(xx - 150, yy - 70) < 42) & (yy < 80)
+    face = ((xx - 150) / 30) ** 2 + ((yy - 95) / 34) ** 2 < 1
+    body = (np.abs(xx - 150) < 45) & (yy > 125) & (yy < 300)
+    arm = (xx > 30) & (xx < 75) & (yy > 40) & (yy < 230)
+    img[body] = (0.20, 0.30, 0.70)
+    img[arm] = skin
+    img[face] = skin
+    img[hair] = (0.25, 0.15, 0.10)
+    if eyes:
+        for ex in (138, 162):
+            img[((xx - ex) / 5) ** 2 + ((yy - 98) / 7) ** 2 < 1] = (0.15, 0.10, 0.20)
+    img = img + np.random.default_rng(7).normal(0, 1.0 / 255, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1).astype(np.float32), face, arm
+
+
+def test_the_face_guess_takes_the_face_not_a_raised_arm():
+    img, face, arm = _face_and_arm()
+    fig = ~rebuild.ground(img)["mask"]
+    fg = rebuild.face_guess(_lab(img), fig)
+    assert fg is not None and face[int(fg[1]), int(fg[0])] and fg[4]
+    _, notes = rebuild.cel(img, measure=False)
+    assert any("finest at" in n and "a pair of eyes" in n for n in notes), notes
+
+
+def test_an_unsure_face_guess_says_so_and_names_fine():
+    img, face, arm = _face_and_arm(eyes=False)
+    _, notes = rebuild.cel(img, measure=False)
+    line = [n for n in notes if n.startswith("finest at")][0]
+    assert "unsure" in line and "--fine" in line, line
+    fine = np.zeros(img.shape[:2], bool)
+    fine[:, 100:] = True
+    _, info = rebuild.rebuild(img, fine=fine)
+    fx, fy, how = info["focus"]
+    assert "--fine" in how and face[int(fy * img.shape[0]), int(fx * img.shape[1])]
+
+
+def test_clean_ground_is_the_one_ground_clean():
+    img, ring, _ = _ground_effects()
+    out, changed, info = rebuild.clean_ground(img)
+    assert info["found"] and changed.any()
+    assert np.array_equal(out[~changed], img[~changed])              # nothing outside the ground and its fringe
+    assert rebuild.ground(out)["flat"]
+    full, _ = rebuild.rebuild(img, ground_only=True)
+    assert np.array_equal(full, out)                                  # cel --ground is exactly this clean
+    box = np.zeros(img.shape[:2], bool)
+    box[:120, :120] = True
+    part, ch2, _ = rebuild.clean_ground(img, box)
+    assert not ch2[~box].any() and np.array_equal(part[~box], img[~box])
