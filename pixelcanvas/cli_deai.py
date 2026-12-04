@@ -15,7 +15,7 @@ from . import deai, lowdetail
 MEASURED = {"simplify": "lower --amount (0.25) or undo", "deai": "lower --amount (0.6) or undo"}
 
 USAGE = {
-    "cel": "pixelcanvas cel --strength 0.35 --focus 520,150",
+    "cel": "pixelcanvas cel --keep 380,40,640,260",
     "simplify": "pixelcanvas simplify --keep 150,0,600,1000 --amount 0.4 --focus 380,180",
     "reink": "pixelcanvas reink 150,0,600,1000 --weight 1.2",
     "grade": "pixelcanvas grade --amount 0.6",
@@ -24,7 +24,8 @@ USAGE = {
 }
 
 OPTS = {
-    "cel": {"strength": "value", "amount": "value", "focus": "value", "keep": "value"},
+    "cel": {"strength": "value", "amount": "value", "focus": "value", "keep": "value", "fine": "value",
+            "ground": "flag", "flat": "flag"},
     "simplify": {"amount": "value", "focus": "value", "keep": "value"},
     "reink": {"weight": "value", "amount": "value", "contrast": "value"},
     "grade": {"amount": "value", "knee": "value"},
@@ -33,19 +34,27 @@ OPTS = {
 }
 
 NOTES = {
-    "cel": ["rebuilds the airbrushed gradients of a line-art figure as flat colour shapes under its own lines: a "
+    "cel": ["cleans a line-art figure under its own lines: inside each shape the original's lines and drawn steps "
+            "bound, its own pixels smoothed (noise, micro texture and scratchy hair-thin strokes go; blush, soft form "
+            "shading and hair shading stay gradients; tonal steps the original draws stay steps where they were); a "
             "plain ground (one colour touching the frame) becomes exactly one colour (pure white when near white) "
-            "without the fringe at the outline; between the lines, each shape takes the colour of its own pixels; a "
-            "border the original does not draw (a soft gradient) is merged away or drawn as a soft blend; strong "
-            "lines stay crisp. Kept as they are: lettering and marks on the ground (their own pixels), pattern "
-            "(plaid, lace, embroidery, an emblem: dense fine structure), glow round a small bright core, small marks "
-            "on the face, thin details (laces, chains, trims); the report gives each share. "
-            "No region: the whole picture (a character on a plain ground); a box, polygon or region for a figure "
-            "in a scene. --strength 0-1 (default 0.35 on a plain ground, 0.1 with no plain ground; higher: bigger "
-            "shapes, less kept as pattern); --focus x,y the finest point (default: the face, guessed as the largest "
-            "skin area in the figure's upper half); --keep <box> drawn at the finest level too; --amount 0-1. "
+            "without the fringe at the outline. Kept as they are: lettering and marks on the ground, pattern (plaid, "
+            "lace, embroidery, an emblem), glow round a small bright core (penlights, lamps), dark material (black "
+            "or near-black cloth and hair, with its folds and trims), small marks on the face, thin details (laces, "
+            "chains, trims), soft transitions (a hair tip fading into skin), the ground seen between strands; the "
+            "report gives each share. --flat: the flat TV-cel style instead (one colour per shape, a soft border "
+            "the original does not draw merged away). "
+            "No region: the whole picture (a character on a plain ground); a box, polygon (\"x,y x,y x,y ...\") or "
+            "region name for a figure in a scene: the ground is then cleaned only inside the region. "
+            "--keep <area> keeps the original pixels there exactly (a 3 px soft seam round it); --ground cleans "
+            "only the plain ground and its fringe and leaves the figure as it is; --strength 0-1 (default 0.35 on "
+            "a plain ground, 0.1 with no plain ground; higher: bigger shapes, less kept); --focus x,y the finest "
+            "point (default: the face, guessed as the largest skin area in the figure's upper half); --fine <area> "
+            "drawn at the finest level too; --amount 0-1. "
             "Reports inside the figure: flat area, edge pixels, edge width (median transition across edges, px: the "
-            "same or lower means nothing got blurred), distinct colours per pixel, before -> after"],
+            "same or lower means nothing got blurred), distinct colours per pixel, before -> after; thin detail "
+            "lost, new hard edges (where the original had a gradient), dark steps flattened, with a WARNING per "
+            "measure past its threshold naming its box (restore <box> brings the original back there)"],
     "tells": ["read-only: measures the picture and names the route: plain ground (share, colour, exactly flat or "
               "not), inside the figure (or the region): flat area, edge pixels, tiles with no fine detail, edge "
               "width, distinct colours per pixel, next to the quartiles of the professional anime-cel pictures "
@@ -55,7 +64,9 @@ NOTES = {
                  "(their hair strands and faces) as they are"],
     "reink": ["clean tapered lines in the darker side's own colour over object edges and existing line art (not "
               "highlight or shadow shapes inside one material, not textures); the old light fringe beside a line is "
-              "absorbed; --weight line width factor; --contrast the edge step to ink (default 20)"],
+              "absorbed; never on a light plain ground or the fringe beside it; --weight line width factor; --contrast the "
+              "smallest edge step to ink (default 20; 45 inks only the strongest outlines, below 15 the mouth and "
+              "grey marks get inked too)"],
     "grade": ["calmer palette: big saturated fields lose chroma most, small accents and the key light keep theirs; "
               "darks share one coloured dark; --amount 0-1"],
     "matte": ["glossy highlights (specular streaks on skin, lacquered shoes) flattened to a matte sheen"],
@@ -98,7 +109,13 @@ def _run(ctx, name: str, args: List[str]):
     C = _cli()
     a = C.parse(args, C.Spec(USAGE[name], ["region*"], dict(OPTS[name], layer="value", feather="value")))
     p = ctx.project
-    region = C.resolve_region(p, a.get("region"), ctx.notes, USAGE[name])
+    from . import over as _over
+    spec = a.get("region")
+    if spec is not None and _over.is_over(p) and str(spec).strip().lower() not in (
+            "", "all", "canvas", "whole", "everything", "*"):
+        region = _over._area(ctx, str(spec), USAGE[name])        # a box, a polygon or a region name
+    else:
+        region = C.resolve_region(p, spec, ctx.notes, USAGE[name])
     layer = p.layer_entry(a["layer"])["name"] if a.get("layer") else _target_layer(p)
     mask = None if region.name == "all" else region.mask
     if name == "simplify" and a.get("keep"):
@@ -109,13 +126,18 @@ def _run(ctx, name: str, args: List[str]):
     kw: Dict[str, object] = {}
     num = lambda k, d, lo, hi: C._num(a, k, d, lo, hi, ctx.notes, USAGE[name])  # noqa: E731
     if name == "cel":
-        keep = None
-        if a.get("keep"):
-            kb = C.coords.box_to_px(C.coords.parse_box(str(a["keep"]), ctx.notes, USAGE[name]), p.W, p.H)
-            keep = np.zeros((p.H, p.W), bool)
-            keep[kb[1]:kb[3], kb[0]:kb[2]] = True
+        def _mask_of(key):
+            if not a.get(key):
+                return None
+            if _over.is_over(p):
+                return _over._area(ctx, str(a[key]), USAGE[name]).mask
+            kb = C.coords.box_to_px(C.coords.parse_box(str(a[key]), ctx.notes, USAGE[name]), p.W, p.H)
+            km = np.zeros((p.H, p.W), bool)
+            km[kb[1]:kb[3], kb[0]:kb[2]] = True
+            return km
         kw = dict(strength=num("strength", None, 0, 1), amount=num("amount", 1.0, 0, 1),
-                  focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]), keep=keep)
+                  focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]), keep=_mask_of("keep"),
+                  fine=_mask_of("fine"), ground_only=bool(a.get("ground")), flat=bool(a.get("flat")))
     elif name == "simplify":
         kw = dict(amount=num("amount", 0.4, 0, 1), focus=_point(C, a.get("focus"), ctx.notes, USAGE[name]))
     elif name == "reink":
@@ -127,6 +149,7 @@ def _run(ctx, name: str, args: List[str]):
         kw = dict(amount=num("amount", 0.7, 0, 1))
     notes: List[str] = []
     soft = {"soft": False}
+    seen: Dict[str, np.ndarray] = {}
 
     def _measure(op: str, before: np.ndarray, after: np.ndarray) -> None:
         """simplify and deai: the class shares inside the changed area, and a WARNING when it turned soft."""
@@ -154,7 +177,12 @@ def _run(ctx, name: str, args: List[str]):
         res[changed, 3] = 1.0
         return res
 
-    desc = " ".join(f"{k} {v}" for k, v in kw.items() if v is not None and k not in ("force", "keep", "focus"))
+    desc = " ".join(f"{k} {v}" for k, v in kw.items()
+                    if v is not None and k not in ("force", "keep", "focus", "fine", "ground_only", "flat"))
+    if kw.get("ground_only"):
+        desc = (desc + " ground only").strip()
+    if kw.get("flat"):
+        desc = (desc + " flat").strip()
     label = f"{name} {region.label}{' ' + desc if desc else ''}"
     from . import over
     if over.is_over(p) and not a.get("layer"):
@@ -172,6 +200,7 @@ def _run(ctx, name: str, args: List[str]):
                 out, n = deai.OPS[name](pic, mask, **kw)
             notes.extend(n)
             _measure(name, pic, out)
+            seen["before"], seen["after"] = pic, out
             return out
         reg = region if mask is None or mask is region.mask else C.Region(region.name, mask, region.box_px,
                                                                          region.label, region.named)
@@ -181,10 +210,10 @@ def _run(ctx, name: str, args: List[str]):
                            region=region, pixel_fn=pixel_fn)
     for i, n in enumerate(notes):
         rep.lines.insert(1 + i, n)
-    nxt = {"grade": "pixelcanvas simplify --focus <face x,y>   (then cel / reink on the figure)",
-           "simplify": "pixelcanvas cel <figure box>",
-           "cel": "pixelcanvas look <face box> --show both   (face, hands, trims kept? undo, then cel --strength 0.1 "
-                  "for finer shapes or 0.7 for calmer ones)",
+    nxt = {"grade": "pixelcanvas look --show both   (compare; the next tell from the retouch.md table)",
+           "simplify": "pixelcanvas look --show both   (compare; the next tell from the retouch.md table)",
+           "cel": "pixelcanvas look <face box> --show both   (face, hands, trims kept? undo, then cel --keep <box>; "
+                  "cel --flat for the flat TV-cel style)",
            "matte": "pixelcanvas cel <figure box>",
            "reink": "pixelcanvas look   (compare with the picture; undo an op that hurt)",
            "deai": "pixelcanvas look   (compare; undo and run single ops with other amounts if one hurt)"}[name]
@@ -193,7 +222,56 @@ def _run(ctx, name: str, args: List[str]):
                     "deai": "pixelcanvas undo   (then deai again with --amount 0.6)"}[name]
     elif not getattr(rep, "worse", None):
         rep.next = nxt
+    if name == "cel" and "before" in seen and not kw.get("ground_only"):
+        _damage_spots(ctx, rep, seen["before"], seen["after"], mask, 1 + len(notes))
+    if name == "cel" and kw.get("ground_only"):
+        rep.next = "pixelcanvas tells   (the ground exactly flat? then the figure's own tells)"
     return rep
+
+
+def _damage_spots(ctx, rep, before: np.ndarray, after: np.ndarray, mask, at: int = 1) -> None:
+    """After cel: the measures of damage inside the figure (thin detail lost, new hard edges where the original was a
+    gradient, dark steps flattened), a WARNING for each past its threshold, and NEXT on the worst place. (The
+    VIEW-SPOT close-ups come from the one shared path, ``over.change_spots``.)"""
+    from . import rebuild
+    p = ctx.project
+    C = _cli()
+    fig = ~rebuild.ground(before)["mask"]
+    if mask is not None:
+        fig &= np.asarray(mask, bool)
+    d = rebuild.detail_loss(before, after, fig)
+    h = rebuild.new_hard_edges(before, after, fig)
+    k = rebuild.dark_steps_lost(before, after, fig)
+    units = lambda b: C.coords.fmt_box(C.coords.px_box_to_units(b, p.W, p.H))  # noqa: E731
+    lines, warns, probs = [], [], []
+    if d["spots"]:
+        b0, l0 = d["spots"][0]
+        lines.append(f"thin detail (lines, trims, creases): worst {100 * l0:.0f}% of it lost at {units(b0)}")
+        probs.append((d["worst"] / rebuild.DETAIL_LOSS_WARN, b0))
+        if d["worst"] > rebuild.DETAIL_LOSS_WARN:
+            warns.append(f"WARNING: thin detail (lines, trims, creases) lost: {100 * d['worst']:.0f}% of it at "
+                         f"{units(b0)}; to bring the original back there: restore {units(b0)}")
+    else:
+        lines.append("thin detail (lines, trims, creases): no tile lost more than 30% of it")
+    hb = f" (worst {100 * h['worst']:.0f}% of a tile at {units(h['box'])})" if h["box"] else ""
+    lines.append(f"new hard edges (where the original had a gradient): {100 * h['share']:.1f}% of the figure{hb}")
+    if h["box"]:
+        probs.append((h["worst"] / rebuild.HARD_EDGES_WARN, h["box"]))
+        if h["worst"] > rebuild.HARD_EDGES_WARN:
+            warns.append(f"WARNING: new hard edges at {units(h['box'])} ({100 * h['worst']:.0f}% of the tile): a "
+                         f"soft gradient became patches or bands; restore {units(h['box'])}")
+    if k["box"]:
+        lines.append(f"dark steps (folds, locks in dark cloth and hair): worst {100 * max(0.0, k['worst']):.0f}% of "
+                     f"the light-dark variation flattened at {units(k['box'])}")
+        probs.append((k["worst"] / rebuild.DARK_LOST_WARN, k["box"]))
+        if k["worst"] > rebuild.DARK_LOST_WARN:
+            warns.append(f"WARNING: dark steps lost in {units(k['box'])} ({100 * k['worst']:.0f}% of the folds and "
+                         f"locks flattened into one dark); restore {units(k['box'])}")
+    if warns:
+        probs.sort(key=lambda q: -q[0])
+        rep.next = (f"pixelcanvas look {units(probs[0][1])} --show both   (damage there? restore <box> brings the "
+                    f"original back)")
+    rep.lines[at:at] = lines + warns
 
 
 PROFILE_GROUP = "anime-cel"
@@ -249,19 +327,25 @@ def _tells(ctx, args: List[str]):
         # an exactly flat ground: the picture is clean already (or cel ran); a second rebuild only coarsens it
         rep.add("tell: " + ", ".join(t for t, on in (("few flat fills", low_flat), ("many edges", busy)) if on)
                 + " (busy design: frills, plaid, trims)")
-        rep.next = ("pixelcanvas look --show both   (compare; calmer shapes: undo, then cel --strength 0.7; finer: "
-                    "cel --strength 0.1)")
+        rep.next = ("pixelcanvas cel   (if it has not run yet: noise and micro texture cleaned, the shading kept; "
+                    "after cel: look --show both; cel --flat is the flat TV-cel style)")
     elif g["found"] and (low_flat or busy or not g["flat"]):
         rep.add("tell: " + ", ".join(t for t, on in (("no flat fills", low_flat), ("too many edges", busy),
                                                       ("an off-white ground", not g["flat"])) if on))
-        rep.next = ("pixelcanvas cel" + (f" {coords_box(p, region)}" if region is not None else "")
-                    + "   (rebuilds the figure as flat shapes under its own lines; refocus does not apply on a "
-                    "plain ground)")
+        if not g["flat"]:
+            rep.next = ("pixelcanvas cel --ground   (the off-white ground and the fringe at the outline first; then "
+                        "pixelcanvas cel: the figure's noise and micro texture cleaned, its shading kept; refocus "
+                        "does not apply on a plain ground)")
+        else:
+            rep.next = ("pixelcanvas cel" + (f" {coords_box(p, region)}" if region is not None else "")
+                        + "   (the figure's noise and micro texture cleaned, its shading kept; cel --flat is the "
+                        "flat TV-cel style; refocus does not apply on a plain ground)")
     elif not g["found"]:
-        rep.add("tell: a figure in a scene: the detail hierarchy first")
-        rep.next = ("read refocus.md: pixelcanvas decompose, then pixelcanvas refocus; for the figure itself "
-                    "pixelcanvas cel \"<polygon round it>\" --keep <face box>   (no plain ground: cel runs at "
-                    "strength 0.1 and keeps patterns)")
+        rep.add("tell: a scene (no plain ground): a place, or a figure in a place; retouch.md section 3 gives the "
+                "route for each (a figure: refocus.md, the detail hierarchy; a place: single tells, refocus with "
+                "the landmark as the figure)")
+        rep.next = ("pixelcanvas look --show canvas   (a figure or a place? then retouch.md section 3: a figure -> "
+                    "decompose and refocus (refocus.md); a place -> the tells table)")
     else:
         rep.add("the figure already has flat fills and calm edges: look for single tells (retouch.md table)")
         rep.next = "pixelcanvas look --show canvas"
@@ -273,8 +357,8 @@ def coords_box(p, region) -> str:
     return coords.fmt_box(coords.px_box_to_units(region.box_px, p.W, p.H))
 
 
-HELP_LINE = ("retouch: (a finished picture, e.g. an image model's) tells [region]   cel [region] [--strength] "
-             "[--focus x,y]   grade [--amount]   simplify [region] [--amount] "
+HELP_LINE = ("retouch: (a finished picture, e.g. an image model's) tells [region]   cel [region] [--keep <area>] [--ground] [--flat] "
+             "[--strength]   grade [--amount]   simplify [region] [--amount] "
              "[--focus x,y]   matte <region>   reink <region> [--weight]   "
              "deai --figure <box> --focus <x,y> (all of them); each: --feather px (soft region edge, default 8% of its short side)")
 

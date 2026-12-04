@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Over mode, retouching instead of regenerating: the skill's description claims the "looks too AI / like a person
+  drew it" job and SKILL.md and `retouch.md` say plainly not to call an image generation or editing model for it,
+  even when the harness offers one; a Codex CLI run on a generated bust now drives `pixelcanvas` (`new --mode over`,
+  `tells`, `cel`, `look`, `export`) instead of its own image generator.
+- `pixelcanvas restore <area> [--feather px] [--amount 0..1] [--step N]` (alias `revert`): the original, or the
+  picture as it was after step N, back inside a box, polygon or region with a soft seam; one undoable step.
+- Every over-mode pixel command prints `VIEW-SPOT:` / `VIEW-SPOT-REF:` close-ups of its 1-2 largest changes
+  (`over.change_spots`). `look --show step` shows what the last step changed, `look --since N` everything after step
+  N; `look` with several boxes gives one VIEW per box; `look` takes a polygon. `--show diff` is titled "changed since
+  the original".
+- `help a,b,c` prints every named command.
+- `paintout` with several boxes or polygons makes a separate repair for each; the fill leaves a frame, trim or edge
+  on the border out of its sources and keeps it where it reaches into the area; the report gives the colour step at
+  the seam and says when it shows (over 12).
+- The NEXT after `export` says "changed since the export to ...: export again" once a later step changed the
+  picture.
+- `tells` on a picture with no plain ground says "a scene (no plain ground)" and points to `retouch.md` section 3
+  instead of assuming a figure; the grade and simplify NEXTs no longer assume one either.
+- Refocus / focus render: from focus 0.82 up the area is the original's own pixels (a figure at `body` 0.85 is
+  untouched, no shapes on skin); flat shapes cross-fade in from 0.82 to 0.72. Shape borders are smoothed at the
+  scale of the shapes and anti-aliased, and keep the original's own edge where it is strong, so they stay as smooth
+  as the original at any picture size. Structure lines are drawn only where they match the original (a dark hook
+  and bar on a station and a dash on a sky are gone); the sun or a lamp (a small bright disc) is kept. Defaults
+  `bg_near` 0.75, `bg_far` 0.65 (were 0.6 / 0.5). A `WARNING: shape borders became stair-stepped` names a
+  posterised result (border roughness up 1.4x and by 0.05). Big display titles are found as lettering, flower
+  clusters less often; a `quiet` box overrides the lettering keeper.
+- `fx` grain / paper over a refocused picture are kept as a difference added after every re-render, so `focus
+  <spot> --level 1` gives that spot the original back (it changed 0 px before); `focus` reports the pixels inside
+  the area that hold pinned retouches and points to `restore`.
 - `cel` (over mode) rebuilds the airbrushed gradients of a line-art figure as flat colour shapes under its own
   lines: the dark lines are kept, each shape takes the colour of its own pixels, a border the original does not
   draw is merged away or drawn as a soft blend, finest at the face (`--focus x,y`, `--keep <box>`); `--strength`
@@ -10,6 +39,21 @@
   exactly one colour (pure white when near white) and the light fringe at the outline goes. The report gives the
   rebuilt and kept shares by kind, and flat area, edge pixels, edge width and distinct colours before -> after.
   `--tiers` and `--force` are gone. New module `rebuild.py`.
+- `cel` by default keeps the designed shading: inside each shape the original's lines and drawn steps bound, its
+  own pixels are smoothed (noise, micro texture and short scratchy strokes go; blush, soft form shading and hair
+  shading stay gradients; long strand lines, trims and creases keep their pixels). The flat TV-cel style is
+  `cel --flat`. The report adds new hard edges (where the original had a gradient) and dark steps flattened (folds
+  and locks in dark cloth and hair), each with a `WARNING` and a VIEW-SPOT of the worst place; thin detail counts
+  only long structures whose own pixels changed. `tells` on an off-white plain ground names `cel --ground` first.
+- `cel --keep <area>` now keeps the original pixels there exactly (a 3 px soft seam); the finest-level hint is
+  `--fine <area>`; `cel --ground` cleans only the plain ground and its fringe. `cel` keeps dark material (black
+  cloth and hair with their folds and trims) and soft transitions (a hair tip fading into skin) as they are, keeps a
+  penlight's white core as glow, and draws the original's own line pixels. A region `cel` says the ground was cleaned
+  only inside the region. After `cel`, `VIEW-SPOT` / `VIEW-SPOT-REF` crops show the spot that lost the most thin
+  detail, with a `WARNING` and its box above 60%. `cel`, `grade`, `matte`, `simplify`, `reink` and `deai` take a
+  box, a polygon or a region name. `reink` puts no ink on a light plain ground or on ground seen through gaps in the
+  figure. `hairmass` leaves the hair as it was when the locks would come out blurred, and reports the fine structure
+  it kept.
 - `pixelcanvas tells [region]`: a read-only report: plain ground or not, flat area, edge pixels, tiles with no fine
   detail, edge width and distinct colours against the anime-cel profile; its NEXT names the route (`cel` on a plain
   ground, `refocus.md` for a figure in a scene).

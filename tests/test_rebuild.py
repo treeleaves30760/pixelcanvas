@@ -66,13 +66,13 @@ def _inner(m, r=4):
     return cv2.erode(m.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)).astype(bool)
 
 
-def test_rebuild_flattens_the_figure_and_keeps_its_lines():
+def test_flat_rebuild_flattens_the_figure_and_keeps_its_lines():
     img, P = character()
-    out, info = rebuild.rebuild(img)
+    out, info = rebuild.rebuild(img, flat=True)
     inside = _inner(P["fig"], 4)
     assert _flat_share(out, inside) > 2 * _flat_share(img, inside) + 0.3
     u = lambda a: len(np.unique(np.round(a[inside] * 255).astype(int), axis=0))  # noqa: E731
-    assert u(out) * 5 < u(img)
+    assert u(out) * 4 < u(img)                                     # (soft transitions keep their own pixels)
     L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
     assert np.median(L1[P["ring"]]) < 40                          # the outline is still drawn
     assert np.median(L1[P["ring"]]) < np.median(L0[P["ring"]]) + 6
@@ -195,7 +195,7 @@ def test_a_plaid_keeps_its_pattern_and_a_gradient_beside_it_goes_flat():
     stripes = ((xx // 4) % 2 == 0) ^ ((yy // 4) % 2 == 0)
     img[plaid & stripes] = (0.85, 0.35, 0.55)
     img[plaid & ~stripes] = (0.95, 0.70, 0.80)
-    out, info = rebuild.rebuild(img)
+    out, info = rebuild.rebuild(img, flat=True)
     core = _inner(plaid, 6)
     assert np.abs(out[core] - img[core]).max() < 0.02              # the plaid is the design: kept
     assert info["kept"]["pattern"] > 0
@@ -227,3 +227,209 @@ def test_no_plain_ground_means_a_light_default_strength():
     img[:] = np.clip(img * 0.6 + np.float32([0.1, 0.3, 0.1]) * np.linspace(0, 1, img.shape[1])[None, :, None], 0, 1)
     _, info = rebuild.rebuild(img)
     assert not info.get("ground") and info["strength"] == 0.1
+
+
+def test_keep_is_the_original_exactly():
+    img, P = character()
+    k = np.zeros(img.shape[:2], bool)
+    k[40:130, 60:160] = True
+    out, info = rebuild.rebuild(img, keep=k, flat=True)
+    core = _inner(k, 4)
+    assert np.array_equal(out[core], img[core])
+    assert np.abs(out[P["body"] & ~k] - img[P["body"] & ~k]).max() > 0.02
+    # a soft seam: the edge of the kept box blends over a few pixels, no step
+    assert info["keep_px"] > 0
+
+
+def test_fine_is_not_keep():
+    img, P = character()
+    f = np.zeros(img.shape[:2], bool)
+    f[40:130, 60:160] = True
+    out, _ = rebuild.rebuild(img, fine=f)
+    assert not np.array_equal(out[_inner(f, 4)], img[_inner(f, 4)])
+
+
+def test_ground_only_cleans_the_ground_and_leaves_the_figure():
+    img, P = character()
+    out, info = rebuild.rebuild(img, ground_only=True)
+    inside = _inner(P["fig"], 2)
+    assert np.array_equal(out[inside], img[inside])
+    ground = ~cv2.dilate((P["fig"] | P["ring"] | P["mark"]).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+    assert (out[ground] == 1.0).all()
+    assert out[P["fringe"]].min(-1).mean() > 0.97
+    assert np.array_equal(out[P["mark"]], img[P["mark"]])
+    assert info["fringe_px"] > 0
+
+
+def test_a_black_dress_with_folds_and_trims_stays():
+    img, P = character()
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    dress = P["body"] & (yy > 150)
+    shade = np.clip((xx - 50) / 140.0, 0, 1)[..., None]
+    img[dress] = (np.float32([0.12, 0.10, 0.12]) * (1 - 0.5 * shade) + 0.02)[dress]
+    fold = dress & (np.abs(xx - 0.4 * yy - 20) < 1.2)
+    img[fold] = (0.20, 0.18, 0.21)
+    out, info = rebuild.rebuild(img)
+    assert info["kept"]["dark material"] > 0.05
+    core = _inner(dress, 6)
+    assert np.abs(out[core] - img[core]).max() < 0.02                # folds and trims on the black cloth kept
+
+
+def test_detail_loss_names_the_spot_that_lost_thin_detail():
+    img, P = character()
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    out = img.copy()
+    lines = P["body"] & (((xx // 6) % 3) == 0) & (yy > 150) & (yy < 245)
+    img2 = img.copy()
+    img2[lines] = (0.10, 0.10, 0.20)
+    d = rebuild.detail_loss(img2, img2)
+    assert d["worst"] < 0.05 and not d["spots"]
+    d = rebuild.detail_loss(img2, out)
+    assert d["worst"] > rebuild.DETAIL_LOSS_WARN and d["spots"]
+    (x0, y0, x1, y1), loss = d["spots"][0]                          # pixels, over the lost lines
+    assert lines[y0:y1, x0:x1].any()
+
+
+def test_reink_never_inks_the_plain_ground():
+    from pixelcanvas import deai
+    img, P = character()
+    out, _ = deai.reink(img, min_contrast=20)
+    ground = ~cv2.dilate((P["fig"] | P["ring"] | P["mark"]).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    assert np.abs(out[ground] - img[ground]).max() < 0.02
+
+
+@pytest.mark.usefixtures("cwd_module")
+def test_cli_cel_keep_ground_polygon_and_damage_spots(tmp_path):
+    os.chdir(tmp_path)
+    img, P = character()
+    Image.fromarray(np.clip(img * 255 + 0.5, 0, 255).astype(np.uint8)).save("gen.png")
+    ok("new", "pic", "--ref", "gen.png", "--mode", "over")
+    out = ok("cel", "--keep", "300,150,700,450")
+    assert "--keep:" in out and "kept the original exactly" in out, out
+    assert "VIEW-SPOT" in out or "thin detail (lines, trims, creases): no tile" in out, out
+    ok("undo")
+    out = ok("tells")
+    assert out.splitlines()[-1].startswith("NEXT: pixelcanvas cel --ground"), out
+    out = ok("cel", "--ground")
+    assert "cel --ground" in out and "nothing inside the figure changed" in out, out
+    assert out.splitlines()[-1].startswith("NEXT: pixelcanvas tells"), out
+    out = ok("tells")
+    assert "exactly flat" in out and "not exactly flat" not in out, out
+    assert out.splitlines()[-1].startswith("NEXT: pixelcanvas cel ") and "--flat" in out, out
+    out = ok("cel")
+    assert "smoothed" in out and "new hard edges" in out, out
+    ok("undo", "2")
+    out = ok("cel", "--flat")
+    assert "as flat shapes under its own lines (--flat)" in out, out
+    ok("undo")
+    out = ok("cel", "0,0 600,0 600,1000 0,1000")
+    assert "cel: rebuilt" in out and "inside the region" in out, out
+    ok("undo")
+
+
+@pytest.mark.usefixtures("cwd_module")
+@pytest.mark.parametrize("cmd", ["cel", "grade", "matte", "simplify", "reink", "deai"])
+def test_every_retouch_command_takes_a_polygon(tmp_path, cmd):
+    os.chdir(tmp_path)
+    img, P = character()
+    Image.fromarray(np.clip(img * 255 + 0.5, 0, 255).astype(np.uint8)).save("gen.png")
+    ok("new", "pic", "--ref", "gen.png", "--mode", "over")
+    code, out = run(cmd, "100,100 900,100 900,950 100,950")
+    assert code == 0 and "unknown region" not in out and "ERROR" not in out, out
+
+
+def test_the_default_keeps_gradients_and_removes_noise():
+    img, P = character()
+    out, info = rebuild.rebuild(img)
+    assert info.get("smooth")
+    head = _inner(P["head"], 6) & ~cv2.dilate(P["eye"].astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    # no new hard edge inside the airbrushed head or round the blush
+    h = rebuild.new_hard_edges(img, out, _inner(P["fig"], 4))
+    assert h["share"] < 0.002 and h["worst"] < rebuild.HARD_EDGES_WARN
+    # the skin gradient stays a gradient: lightness still falls from left to right across the head
+    L0, L1 = _lab(img)[..., 0], _lab(out)[..., 0]
+    row = 85
+    xs = [x for x in range(70, 150) if head[row, x]]
+    assert L1[row, xs[-1]] < L1[row, xs[0]] - 3
+    # the noise inside it is gone (pixel-to-pixel jitter much lower than the original's)
+    j0 = np.abs(np.diff(L0[head.nonzero()[0].min():, :], axis=1))[head[head.nonzero()[0].min():, 1:]].mean()
+    j1 = np.abs(np.diff(L1[head.nonzero()[0].min():, :], axis=1))[head[head.nonzero()[0].min():, 1:]].mean()
+    assert j1 < 0.6 * j0
+    # the blush is still a pink tint, the outline still drawn, the ground exactly one colour
+    assert np.median(L1[P["ring"]]) < 40
+    assert rebuild.ground(out)["flat"]
+
+
+def test_the_flat_style_is_flatter_than_the_default():
+    img, P = character()
+    out_d, _ = rebuild.rebuild(img)
+    out_f, _ = rebuild.rebuild(img, flat=True)
+    fig = _inner(P["fig"], 4)
+    assert _flat_share(out_f, fig) > _flat_share(out_d, fig) + 0.2
+
+
+def test_new_hard_edges_finds_a_gradient_cut_into_bands():
+    h, w = 160, 160
+    xx = np.mgrid[0:h, 0:w][1].astype(np.float32)
+    v = 0.3 + 0.5 * xx / w
+    img = np.dstack([v, v * 0.9, v * 0.8]).astype(np.float32)
+    bands = np.dstack([np.round(c * 5) / 5 for c in (v, v * 0.9, v * 0.8)]).astype(np.float32)
+    assert rebuild.new_hard_edges(img, bands)["worst"] > rebuild.HARD_EDGES_WARN
+    assert rebuild.new_hard_edges(img, img)["worst"] == 0.0
+
+
+def test_dark_steps_lost_tells_a_crushed_black_from_kept_folds():
+    h, w = 200, 200
+    yy, xx = np.mgrid[0:h, 0:w]
+    img = np.full((h, w, 3), 0.12, np.float32)
+    img[((xx // 12) % 2) == 0] = 0.20                                 # folds: light-dark steps in black cloth
+    crushed = np.full_like(img, 0.14)
+    assert rebuild.dark_steps_lost(img, crushed)["worst"] > rebuild.DARK_LOST_WARN
+    assert rebuild.dark_steps_lost(img, img)["worst"] < 0.05
+
+
+def _sticker(inside, seed=4):
+    """A figure on an off-white ground: a rounded mass with a dark outline whose inside is ``inside(yy, xx)`` (H x W
+    x 3 at 4x supersampling, reduced with area averaging so every edge is anti-aliased), with a little noise."""
+    h = w = 200
+    s = 4
+    yy, xx = np.mgrid[0:h * s, 0:w * s].astype(np.float32) / s
+    big = np.full((h * s, w * s, 3), 254 / 255, np.float32)
+    body = (np.abs(xx - 100) < 80) & (np.abs(yy - 100) < 80)
+    big[body] = inside(yy, xx)[body]
+    ring = body & ~((np.abs(xx - 100) < 78) & (np.abs(yy - 100) < 78))
+    big[ring] = (0.12, 0.10, 0.18)
+    img = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
+    img = img + np.random.default_rng(seed).normal(0, 1.5 / 255, img.shape).astype(np.float32)
+    inner = np.zeros((h, w), bool)
+    inner[26:174, 26:174] = True
+    return np.clip(img, 0, 1).astype(np.float32), inner
+
+
+def test_a_pointed_highlight_keeps_a_clean_border():
+    from pixelcanvas import lowdetail
+
+    def inside(yy, xx):
+        base = np.dstack([0.25 + 0 * xx, 0.35 + 0.1 * xx / 200, 0.75 + 0 * xx])
+        # a light highlight shape with a pointed tip (a long thin triangle down the mass)
+        tip = (yy > 40) & (yy < 150) & (np.abs(xx - 100) < 18 * (150 - yy) / 110)
+        base[tip] = (0.45, 0.62, 0.95)
+        return base
+    img, inner = _sticker(inside)
+    out, _ = rebuild.rebuild(img)
+    assert lowdetail.roughness(out, inner) <= lowdetail.roughness(img, inner) + 1e-3
+    assert rebuild.new_hard_edges(img, out, inner)["worst"] < rebuild.HARD_EDGES_WARN
+
+
+def test_a_soft_two_colour_transition_gets_no_new_extreme():
+    def inside(yy, xx):
+        t = np.clip((xx - 80) / 40.0, 0, 1)[..., None]               # blue into near-white over 40 px
+        return (np.float32([0.30, 0.40, 0.80]) * (1 - t) + np.float32([0.97, 0.96, 0.99]) * t).astype(np.float32)
+    img, inner = _sticker(inside)
+    out, _ = rebuild.rebuild(img)
+    L0 = cv2.GaussianBlur(_lab(img)[..., 0], (0, 0), 0.7)
+    L1 = _lab(out)[..., 0]
+    k5 = np.ones((5, 5), np.uint8)
+    over = np.maximum(L1 - cv2.dilate(L0, k5), cv2.erode(L0, k5) - L1)
+    assert over[inner].max() < 3.0                                    # never lighter or darker than every pixel round it
+    assert rebuild.new_hard_edges(img, out, inner)["share"] == 0.0

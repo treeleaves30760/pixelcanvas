@@ -38,6 +38,10 @@ class Report:
     view_spot: Optional[str] = None      # the worst spot up close, under a whole-canvas VIEW
     view_spot_note: str = ""
     view_spot_ref: Optional[str] = None
+    # more close-ups after the first VIEW-SPOT: (path, note, reference path or None); printed in the same format
+    spots_extra: List[Tuple[str, str, Optional[str]]] = field(default_factory=list)
+    # more views after the first VIEW (look with several boxes): (path, note, reference path or None)
+    views_extra: List[Tuple[str, str, Optional[str]]] = field(default_factory=list)
     summary: str = ""        # short measured effect ("lines 30 -> 52") for batch reports
     worse: str = ""          # set when the step lowered its stage's key score
     step: Optional[int] = None
@@ -56,10 +60,18 @@ class Report:
             tail.append(f"VIEW: {self.view}" + (f"   ({self.view_note})" if self.view_note else ""))
         if self.view_ref:
             tail.append(f"VIEW-REF: {self.view_ref}   (the reference over the same area)")
+        for path, note, ref in self.views_extra:
+            tail.append(f"VIEW: {path}" + (f"   ({note})" if note else ""))
+            if ref:
+                tail.append(f"VIEW-REF: {ref}   (the reference over the same area)")
         if self.view_spot:
             tail.append(f"VIEW-SPOT: {self.view_spot}" + (f"   ({self.view_spot_note})" if self.view_spot_note else ""))
         if self.view_spot_ref:
             tail.append(f"VIEW-SPOT-REF: {self.view_spot_ref}   (the reference there)")
+        for path, note, ref in self.spots_extra:
+            tail.append(f"VIEW-SPOT: {path}" + (f"   ({note})" if note else ""))
+            if ref:
+                tail.append(f"VIEW-SPOT-REF: {ref}   (the reference there)")
         tail.append("NEXT: " + (self.next or "pixelcanvas next"))
         room = self.max_lines - len(tail)
         if len(body) > room:
@@ -570,6 +582,12 @@ def paint_step(ctx: Ctx, *, label: str, layer: str, build: Callable[[], list], c
             after_p.spots = [(s["box_px"], str(i)) for i, s in enumerate(spots[:3], 1)]
             _show(ctx, rep, after_p, area, f"step-{step:04d}",
                   "the canvas after this step" + (", worst spots boxed" if after_p.spots else ""))
+        if over_mode:
+            try:
+                from . import over
+                over.change_spots(ctx, rep, before_score, after_score, step)
+            except Exception:  # noqa: BLE001 - the step is done; a close-up that fails must not hide its report
+                pass
     rep.next = _finish_next(ctx, None)
     if s_a and key_metric and s_b.get(key_metric) is not None and s_a.get(key_metric) is not None \
             and s_a[key_metric] < s_b[key_metric] - 2:
@@ -623,7 +641,10 @@ USAGE = {
 
 # what `help <cmd>` adds to the options list: the values an option takes, in one or two lines
 HELP_NOTES = {
-    "look": ["look <box|region> [--show both|canvas|ref|diff] [--grid] [--scale 1]: the rulers and grid are in the "
+    "look": ["look <box|region> [<box> ...] [--show both|canvas|ref|diff|step] [--since N] [--grid] [--scale 1]: "
+             "several boxes give one VIEW (and VIEW-REF) each; --show diff: what changed since the original; "
+             "--show step: what the last pixel step alone changed (a heat map); --since N: what changed after step N",
+             "the rulers and grid are in the "
              "same 0-1000 units as every command (a tick sits exactly over its coordinate, at every zoom); minor "
              "ticks are whole 1, 2, 5 or 10 units; the area shown is the box plus 5% each side",
              "--scale 1: the box pixel for pixel (no resampling; 2 = each pixel 2x2); a box too big for one picture "
@@ -790,13 +811,21 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
     rep = Report()
     if args:
         # help pose  |  help pose,dress,hair3d  |  help pose dress hair3d  |  help line redo
-        names = [w for a in args for w in a.replace(",", " ").split() if w]
+        # a comma starts a new entry (help erase,restore,mask = three entries, an unknown one says so); inside one
+        # entry the words after a command are its sub-words (help line redo, help strokes trace)
+        words: List[Tuple[str, bool]] = []      # (word, starts a new entry)
+        for part in " ".join(args).split(","):
+            for j, w in enumerate(part.split()):
+                words.append((w, j == 0))
         groups: List[Tuple[str, List[str]]] = []
-        for w in names:
-            if groups and w.lower() in HELP_SUBWORDS.get(groups[-1][0], ()) and not groups[-1][1]:
-                groups[-1][1].append(w.lower())
-            elif w.lower() in COMMANDS or not groups:
-                groups.append((w.lower(), []))
+        for w, new_entry in words:
+            lw = w.lower()
+            if not groups or new_entry:
+                groups.append((lw, []))
+            elif lw in HELP_SUBWORDS.get(groups[-1][0], ()) and not groups[-1][1]:
+                groups[-1][1].append(lw)
+            elif lw in COMMANDS or groups[-1][0] not in COMMANDS:
+                groups.append((lw, []))
             else:
                 groups[-1][1].append(w)
         for name, sub in groups:
@@ -828,7 +857,8 @@ def cmd_help(ctx: Ctx, args: List[str]) -> Report:
             "the one edit layer paint, the original stays on paper for look --show ref|diff)   paintout <box|region|"
             "\"x,y x,y x,y ...\"> [--from <box>] [--method patch|smooth|texture|telea|ns]   smooth|adjust <region> "
             "[--feather px]   clone <src box> --to <x,y|box|\"4 corners\"> [--flip h] [--keep all|dark|light|"
-            "detail]   nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten \"x0,y0 x1,y1\" [--width units]")
+            "detail]   nudge <box> --by dx,dy [--rotate deg] [--scale s]   straighten \"x0,y0 x1,y1\" [--width units]   "
+            "restore <box|region|\"x,y x,y x,y ...\"> [--feather px] [--amount 0..1] [--step N] (the original back)")
     rep.add("free:    no reference: plan  palette make|pick|set  sketch figure|head|ellipse|box|curve  line  band  "
             "face  eye  hair  locks  blush  hand  wear  fold  crease  tufts  mark  pattern  scatter  surface  "
             "highlight  rim  shadow --from <part> --onto <part>  reflect  wet  haze  atmosphere  glow  cloud  "
@@ -1341,26 +1371,88 @@ def cmd_redo(ctx, args):
 
 # ---------------------------------------------------------------------------------------- look / marks / score
 
-SHOWS = ("both", "canvas", "ref", "diff", "marks", "layers")
+SHOWS = ("both", "canvas", "ref", "diff", "step", "marks", "layers")
+_BOX_TOKEN = re.compile(r"^\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?){3}$")
+
+
+def _look_many(ctx: Ctx, a: dict, boxes: List[str]) -> Report:
+    """``look <box> <box> ...``: one look per box, one report: the first box's VIEW / VIEW-REF, then a VIEW (and
+    VIEW-REF) line per further box."""
+    opts: List[str] = []
+    for k, v in a.items():
+        if k == "where" or v is None or v is False:
+            continue
+        opts += [f"--{k}"] if v is True else [f"--{k}", str(v)]
+    reps = [cmd_look(ctx, [b] + opts) for b in boxes]
+    rep = reps[0]
+    for r in reps[1:]:
+        rep.lines.extend(ln for ln in r.lines if ln and ln.startswith("look ") or "% of this area" in str(ln))
+        if r.view:
+            rep.views_extra.append((r.view, r.view_note, r.view_ref))
+        rep.views_extra.extend(r.views_extra)
+    rep.lines.insert(0, f"{len(boxes)} areas: one VIEW each, in the order given")
+    return rep
+
+
+def _heat_of_change(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """0..1 per pixel: the largest channel change, 64/255 or more = 1."""
+    return np.clip(np.abs(np.asarray(after, np.float32) - np.asarray(before, np.float32)).max(-1) / (64.0 / 255.0),
+                   0, 1)
+
+
+def _last_pixel_step(p: Project) -> Optional[int]:
+    """The last applied step that changed a layer file (export / stage done / region steps are skipped)."""
+    import json as _json
+    from . import over
+    for s in reversed(over.applied_steps(p)):
+        try:
+            meta = _json.loads((p.root / "history" / str(s) / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if any(str(f).startswith("layers/") for f in meta.get("files", [])):
+            return s
+    return None
+
+
+def _step_cmd(p: Project, step: int) -> str:
+    for e in reversed(p.journal_lines(400)):
+        if e.get("step") == step and e.get("cmd"):
+            c = str(e["cmd"])
+            return c[len("pixelcanvas "):] if c.startswith("pixelcanvas ") else c
+    return ""
 
 
 def cmd_look(ctx: Ctx, args: List[str]) -> Report:
-    sp = Spec(USAGE["look"], ["where*"], {"show": "value", "layer": "value", "grid": "flag", "scale": "value"},
-              alias={"mode": "show", "view": "show", "zoom": "scale"})
+    sp = Spec(USAGE["look"], ["where*"], {"show": "value", "layer": "value", "grid": "flag", "scale": "value",
+                                          "since": "value"},
+              alias={"mode": "show", "view": "show", "zoom": "scale", "from-step": "since", "after": "since"})
     a = parse(args, sp)
     p = ctx.project
+    where = a.get("where")
+    toks = str(where or "").split()
+    if len(toks) >= 2 and all(_BOX_TOKEN.match(t) for t in toks):
+        return _look_many(ctx, a, toks)
     rep = Report()
     show = str(a.get("show") or "both").lower()
     show = {"reference": "ref", "compare": "both", "side": "both", "error": "diff", "heat": "diff",
-            "regions": "marks", "layer": "layers"}.get(show, show)
-    where = a.get("where")
+            "regions": "marks", "layer": "layers", "last": "step", "steps": "step"}.get(show, show)
     if where and str(where).lower() in SHOWS and not a.get("show"):
         show, where = str(where).lower(), None
     if show not in SHOWS:
         raise UsageError(f"unknown --show {show!r}; one of {', '.join(SHOWS)}", USAGE["look"])
+    since = None
+    if a.get("since") is not None:
+        since = int(round(coords.parse_float(a["since"], "since", 0, 10 ** 7, ctx.notes,
+                                             "pixelcanvas look --since 3")))
+        show = "step"
     if a.get("layer") and show not in ("layers",):
         show = "layers"
-    region = resolve_region(p, where, ctx.notes, "pixelcanvas look hair")
+    nums = coords._numbers(str(where or ""))
+    if where and len(nums) >= 6 and len(nums) % 2 == 0 and not re.search(r"[a-zA-Z]{2,}", str(where)):
+        from . import over         # a polygon "x,y x,y x,y ...": its filled area
+        region = over._area(ctx, str(where), "pixelcanvas look \"100,100 300,120 200,300\" --show both")
+    else:
+        region = resolve_region(p, where, ctx.notes, "pixelcanvas look hair")
     area = (0, 0, p.W, p.H) if region.name == "all" else _panel_box(p, region.box_px)
     zoom = _num(a, "scale", None, 0.25, view.MAX_ZOOM, ctx.notes, USAGE["look"])
     if zoom:        # --scale 1: the crop pixel for pixel; an area too big for one picture keeps its middle
@@ -1404,11 +1496,43 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
     elif show == "ref" and p.ref is not None:
         rep.view = _ref_view(ctx, area, zoom)
         rep.view_note = f"the reference, area {_area_note(p, area)}"
+    elif show == "step":
+        from . import over
+        if since is None:
+            last = _last_pixel_step(p)
+            if last is None:
+                raise UsageError("no step has changed the picture yet: look --show step shows what the last pixel "
+                                 "step changed", "pixelcanvas look --show both")
+            before = over.picture_after(p, last - 1, check=False)
+            after = over.picture_after(p, last, check=False)
+            what = f"step {last}" + (f" ({_step_cmd(p, last)})" if _step_cmd(p, last) else "")
+            title = f"CHANGED BY STEP {last} (bright = more)"
+        else:
+            before = over.picture_after(p, since, check=True, example="pixelcanvas look --since 0")
+            after = over.picture(p) if over_mode else np.clip(p.composite("export"), 0, 1)
+            last = since
+            what = f"the steps after step {since}" if since else "every step since the original"
+            title = (f"CHANGED SINCE STEP {since}" if since else "CHANGED SINCE THE ORIGINAL") + " (bright = more)"
+        heat = _heat_of_change(before, after)
+        if region.name == "all" and not zoom:
+            bb = coords.mask_bbox_px(heat * 64.0 > 6.0)
+            if bb and (bb[2] - bb[0]) * (bb[3] - bb[1]) < 0.25 * p.W * p.H:
+                area = coords.pad_box_px(bb, p.W, p.H, 0.3, min_side=max(48, int(0.08 * min(p.W, p.H))))
+                ctx.notes.append(f"the change lies in {_area_note(p, bb)}: shown there (look all --show step: "
+                                 "the whole picture)")
+        dp = view.Panel(view.heat_panel(compose.to_uint8(after), heat), title)
+        _show(ctx, rep, dp, area, tag, f"what {what} changed, bright = more", zoom=zoom)
+        x0, y0, x1, y1 = area
+        d = np.abs(after[y0:y1, x0:x1] - before[y0:y1, x0:x1]).max(-1) * 255.0
+        moved = d > 6
+        step_line = (f"{what} changed {100.0 * moved.mean():.1f}% of this area"
+                     + (f", mean {float(d[moved].mean()):.0f}/255 where changed" if moved.any() else ""))
     elif show == "diff" and cmp is not None:
         dp = view.Panel(view.heat_panel(canvas, cmp.error_map()),
-                        "CHANGED (bright = changed)" if over_mode else "DIFF (bright = wrong)")
+                        "CHANGED SINCE THE ORIGINAL (bright = changed)" if over_mode else "DIFF (bright = wrong)")
         dp.spots = spot_list
-        _show(ctx, rep, dp, area, tag, "what the retouch changed, bright = more" if over_mode else
+        _show(ctx, rep, dp, area, tag, "what the retouch changed since the original, bright = more (the last "
+              "step alone: --show step)" if over_mode else
               "where the canvas differs from the reference, bright = wrong", zoom=zoom)
     else:
         cp = view.Panel(canvas, f"CANVAS AT STEP {p.state['step']}")
@@ -1429,7 +1553,10 @@ def cmd_look(ctx: Ctx, args: List[str]) -> Report:
             show in ("diff", "both", "canvas"):
         if workflow.tick(p.state, p.state["stage"], region.name, key="closeup"):
             p.save_state()
-    rep.add(f"look {region.label}  show {show}  area {_area_note(p, area)}  stage {p.state['stage']}")
+    rep.add(f"look {region.label}  show {show}" + (f" since step {since}" if since is not None else "")
+            + f"  area {_area_note(p, area)}  stage {p.state['stage']}")
+    if show == "step":
+        rep.add(step_line)
     if over_mode and show not in ("layers", "marks"):
         x0, y0, x1, y1 = area
         d = np.abs(p.composite_u8("score")[y0:y1, x0:x1].astype(np.int16)

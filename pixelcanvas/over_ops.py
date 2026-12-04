@@ -144,9 +144,61 @@ def harmonic_fill(field: np.ndarray, known: np.ndarray, iters: int = 40) -> np.n
     return out
 
 
-def smooth_fill(img: np.ndarray, hole: np.ndarray, lines: Optional[np.ndarray] = None) -> np.ndarray:
+def _lab(rgb: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(np.clip(_f(rgb) / 255.0, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)
+
+
+MINOR_MAX_SHARE = 0.4      # border colours held by less than this share of the ring, and far from the main
+MINOR_MIN_DE = 18.0        # colour (Lab), are another object (a frame, a trim, a rib): not a fill source
+
+
+def border_split(img: np.ndarray, hole: np.ndarray, ring: int = 3) -> Optional[dict]:
+    """The colours of the ring just outside ``hole`` in two clusters (Lab k-means). Returns {"major": Lab,
+    "minor": Lab, "share": minority share, "de": distance} when a minority colour is clearly another object (less than
+    40% of the ring and at least 18 Lab units from the main colour), else None (one colour, or a hole across an edge
+    whose two sides both continue)."""
+    rm = _dilate(hole, ring) & ~hole
+    if rm.sum() < 12:
+        return None
+    L = _lab(img)
+    lab = L[rm].reshape(-1, 3).astype(np.float32)
+    crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.5)
+    cv2.setRNGSeed(1)
+    _, lbl, cen = cv2.kmeans(lab, 2, None, crit, 3, cv2.KMEANS_PP_CENTERS)
+    lbl = lbl.ravel()
+    n1 = int(lbl.sum())
+    n0 = len(lbl) - n1
+    if min(n0, n1) == 0:
+        return None
+    de = float(np.linalg.norm(cen[0] - cen[1]))
+    if de < MINOR_MIN_DE:
+        return None
+    major, minor = (0, 1) if n0 >= n1 else (1, 0)
+    # the hole's own dominant colour (the ground the marks sit on): the side of the border it belongs to is the
+    # surface to fill with, even when the hole touches a frame along most of its edge
+    hl = L[hole].reshape(-1, 3).astype(np.float32)
+    if len(hl) >= 8:
+        _, hlab, hcen = cv2.kmeans(hl, 2, None, crit, 3, cv2.KMEANS_PP_CENTERS)
+        dom = hcen[int(np.bincount(hlab.ravel(), minlength=2).argmax())]
+        d = [float(np.linalg.norm(dom - c)) for c in cen]
+        near, far = (0, 1) if d[0] <= d[1] else (1, 0)
+        n_near = n0 if near == 0 else n1
+        if d[near] < 12.0 and d[far] > 25.0 and n_near >= 0.25 * len(lbl):
+            major, minor = near, far
+            share = 1.0 - n_near / float(len(lbl))
+            return {"major": cen[major], "minor": cen[minor], "share": share, "de": de, "by": "hole"}
+    share = min(n0, n1) / float(len(lbl))
+    if share >= MINOR_MAX_SHARE:
+        return None
+    return {"major": cen[major], "minor": cen[minor], "share": share, "de": de, "by": "ring"}
+
+
+def smooth_fill(img: np.ndarray, hole: np.ndarray, lines: Optional[np.ndarray] = None,
+                info: Optional[dict] = None) -> np.ndarray:
     """The hole filled with a membrane through the colours around it; line art next to the hole is not a source
-    (a fill never smears an outline into a grey blob)."""
+    (a fill never smears an outline into a grey blob), nor are pixels of a minority border colour that is clearly
+    another object (a frame edge, a gold trim beside a smudge: ``border_split``): the hole takes the colour of the
+    surface it sits in. Pixels outside the hole keep their own colours."""
     img = _f(img)
     H, W = hole.shape
     ys, xs = np.nonzero(hole)
@@ -154,14 +206,80 @@ def smooth_fill(img: np.ndarray, hole: np.ndarray, lines: Optional[np.ndarray] =
     pad = int(np.clip(side * 0.5, 8, 64))
     x0, y0, x1, y1 = _bbox(hole, pad, W, H)
     hm = hole[y0:y1, x0:x1]
+    crop = img[y0:y1, x0:x1]
     known = ~hm
     if lines is not None:
         lm = _dilate(lines[y0:y1, x0:x1], 1)
         if (known & ~lm).sum() > 0.3 * known.sum():
             known = known & ~lm
+    split = border_split(crop, hm, 3)
+    if split is not None:
+        lab = _lab(crop)
+        d_maj = np.linalg.norm(lab - split["major"], axis=-1)
+        d_min = np.linalg.norm(lab - split["minor"], axis=-1)
+        other0 = (d_min < d_maj) & (d_maj > 0.5 * split["de"])
+        other = _dilate(other0, 1)          # its anti-aliased rim as well
+        near = _dilate(hm, 4) & ~hm
+        if (known & ~other & near).sum() >= max(12, 0.2 * (known & near).sum()):
+            known = known & ~other
+            # the other surface reaching into the hole (a frame edge the box overlaps, the dark beside a sign the
+            # box overhangs) keeps its own pixels: only what matches it closely and joins it outside the hole
+            from scipy import ndimage
+            out_o = other0 & ~hm
+            dist, (iy, ix) = ndimage.distance_transform_edt(~out_o, return_indices=True)
+            cont = np.linalg.norm(lab - lab[iy, ix], axis=-1)
+            same = hm & (d_min < d_maj) & (dist <= 3) & (cont < 10.0)
+            n, lab_cc = cv2.connectedComponents((same | out_o).astype(np.uint8), connectivity=8)
+            if n > 1 and same.any():
+                touch = np.unique(lab_cc[out_o])
+                touch = touch[touch > 0]
+                keep_in = hm & np.isin(lab_cc, touch)
+                keep_in = hm & (cv2.morphologyEx(keep_in.astype(np.uint8), cv2.MORPH_OPEN, _disk(1)) > 0)
+                if keep_in.sum() < 0.6 * hm.sum():
+                    hm = hm & ~keep_in          # kept as they are, but not a source for the fill
+                    if info is not None:
+                        info["kept_edge_px"] = int(keep_in.sum())
+            if info is not None:
+                info["left_out"] = round(100.0 * split["share"])
     out = img.copy()
-    out[y0:y1, x0:x1] = harmonic_fill(img[y0:y1, x0:x1], known)
+    hole_c = hole[y0:y1, x0:x1]
+    filled = harmonic_fill(crop, known & ~hole_c)
+    w = hm.astype(np.float32)
+    if (hole_c & ~hm).any():             # a soft edge where the fill meets the kept pixels of the other surface
+        soft = cv2.GaussianBlur(w, (0, 0), 1.0)
+        w = np.where(_dilate(hole_c & ~hm, 2) & hole_c, soft, w)
+    out[y0:y1, x0:x1] = crop + (filled - crop) * w[..., None]
     return out
+
+
+def seam_step(before: np.ndarray, after: np.ndarray, hole: np.ndarray) -> float:
+    """How much a fill stands out from what surrounds it: the median Lab distance between the result just inside
+    the hole (its outer 2 px) and the picture just outside it (2-4 px out, the nearest pixel), counted where the
+    outside is the surface the hole sits in (a minority border colour, a frame or trim, is left out)."""
+    from scipy import ndimage
+    hole = np.asarray(hole, bool)
+    if not hole.any():
+        return 0.0
+    H, W = hole.shape
+    x0, y0, x1, y1 = _bbox(hole, 8, W, H)
+    hm = hole[y0:y1, x0:x1]
+    inner = hm & ~(cv2.erode(hm.astype(np.uint8), _disk(2)) > 0)
+    outer = _dilate(hm, 4) & ~_dilate(hm, 1)
+    if not inner.any() or not outer.any():
+        return 0.0
+    lab_b = _lab(np.asarray(before)[y0:y1, x0:x1])
+    lab_a = _lab(np.asarray(after)[y0:y1, x0:x1])
+    split = border_split(np.asarray(before)[y0:y1, x0:x1], hm, 3)
+    if split is not None:
+        d_maj = np.linalg.norm(lab_b - split["major"], axis=-1)
+        d_min = np.linalg.norm(lab_b - split["minor"], axis=-1)
+        keep = outer & ~((d_min < d_maj) & (d_maj > 0.5 * split["de"]))
+        if keep.sum() >= 6:
+            outer = keep
+    _, (iy, ix) = ndimage.distance_transform_edt(~outer, return_indices=True)
+    ys, xs = np.nonzero(inner)
+    d = np.linalg.norm(lab_a[ys, xs] - lab_b[iy[ys, xs], ix[ys, xs]], axis=-1)
+    return float(np.median(d)) if d.size else 0.0
 
 
 def _edge_energy(img: np.ndarray) -> np.ndarray:
@@ -360,7 +478,23 @@ def paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: 
     smooth: a membrane through the border colours (line art next to the hole is not a source).
     texture: smooth + the grain of the surroundings or of the ``donor`` box (large areas: floors, walls, sky).
     telea / ns: OpenCV inpainting (fast marching / Navier-Stokes).
-    Line art just outside the hole is never painted over."""
+    Line art just outside the hole is never painted over. info["seam"]: ``seam_step`` of the result (how much the
+    fill stands out from the surface around it, Lab units; above ``SEAM_SHOWS`` it shows)."""
+    rgb, a, info = _paintout(img, mask, method, feather, donor, grow, seed)
+    if a.any():
+        img8 = np.asarray(img, np.uint8)
+        res = _f(img8) * (1 - a[..., None]) + rgb * a[..., None]
+        res8 = np.clip(res + 0.5, 0, 255).astype(np.uint8)
+        hole = _dilate(mask, grow)
+        info["seam"] = seam_step(img8, res8, hole)
+    return rgb, a, info
+
+
+SEAM_SHOWS = 12.0          # a colour step (Lab) at the seam above this reads as a patch
+
+
+def _paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: float = 3.0,
+              donor: Optional[Box] = None, grow: int = 2, seed: int = 0) -> Tuple[np.ndarray, np.ndarray, dict]:
     img = np.asarray(img, np.uint8)
     H, W = mask.shape
     hole = _dilate(mask, grow)
@@ -373,7 +507,7 @@ def paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: 
     protect = lines & ~hole            # outlines next to the hole stay as they are
     if method != "patch":
         if method == "smooth":
-            patch = smooth_fill(img, hole, lines)
+            patch = smooth_fill(img, hole, lines, info)
         elif method == "texture":
             src = None
             if donor is not None:
@@ -409,7 +543,7 @@ def paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: 
             why = "the best matching window holds edges the surroundings do not have"
         else:
             why = f"no window matches the surroundings well (colour error {d['err']:.0f})"
-        rgb, a, inf2 = paintout(img, mask, "texture", feather, donor, grow, seed)
+        rgb, a, inf2 = _paintout(img, mask, "texture", feather, donor, grow, seed)
         info.update(inf2)
         info["method"] = "texture"
         info["why"] = why
@@ -423,6 +557,19 @@ def paintout(img: np.ndarray, mask: np.ndarray, method: str = "patch", feather: 
     region = _dilate(hole, int(round(feather)) + 1)
     rgb, a = blend_in(img, patch, region, feather, match=True)
     a = np.where(protect & ~hole, np.minimum(a, 0.0), a).astype(np.float32)
+    if donor is None:
+        res = np.clip(_f(img) * (1 - a[..., None]) + rgb * a[..., None] + 0.5, 0, 255).astype(np.uint8)
+        sv = seam_step(img, res, hole)
+        if sv > SEAM_SHOWS:
+            # the copy stands out at its seam (another object, a lining, a trim came with it): the surface's own
+            # fill instead when it sits better
+            rgb2, a2, inf2 = _paintout(img, mask, "texture", feather, None, grow, seed)
+            res2 = np.clip(_f(img) * (1 - a2[..., None]) + rgb2 * a2[..., None] + 0.5, 0, 255).astype(np.uint8)
+            sv2 = seam_step(img, res2, hole)
+            if sv2 < sv:
+                rgb, a = rgb2, a2
+                info = {**inf2, "method": "texture",
+                        "why": f"the best matching window stood out at its seam (colour step {sv:.0f} vs {sv2:.0f})"}
     return rgb, a, info
 
 

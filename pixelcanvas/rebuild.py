@@ -341,6 +341,36 @@ def keep_areas(img: np.ndarray, lab: np.ndarray, fig: np.ndarray, lines: np.ndar
     if core.any():
         halo = cv2.dilate(core.astype(np.uint8), _disk(max(3, int(0.035 * S)))).astype(bool)
         out["glow"] = halo & (th_big > 5) & (gm < 3.0) & fig | cv2.dilate(core.astype(np.uint8), _disk(2)).astype(bool)
+    # soft light: a white core with a soft edge inside a bright saturated colour (a penlight, a lamp): the core and
+    # the colour round it keep their own pixels
+    white = fig & (L > 90) & (C < 18)
+    n, cc, stt, _ = cv2.connectedComponentsWithStats(white.astype(np.uint8), connectivity=8)
+    if n > 1:
+        ccd = cv2.dilate(cc.astype(np.float32), _disk(2)).astype(np.int32)
+        ring = (ccd > 0) & (cc == 0) & fig
+        cnt = np.maximum(np.bincount(ccd[ring], minlength=n), 1)
+        g_r = np.bincount(ccd[ring], weights=gm[ring], minlength=n) / cnt
+        c_r = np.bincount(ccd[ring], weights=C[ring], minlength=n) / cnt
+        l_r = np.bincount(ccd[ring], weights=L[ring], minlength=n) / cnt
+        ok = (stt[:, 4] >= 12) & (g_r < 4.0) & (c_r > 30.0) & (l_r > 60.0)
+        ok[0] = False
+        cores = ok[cc]
+        if cores.any():
+            halo = cv2.dilate(cores.astype(np.uint8), _disk(max(3, int(0.015 * S)))).astype(bool) & fig & \
+                (gm < 4.0) & (L > 55)
+            out["glow"] = out.get("glow", np.zeros((H, W), bool)) | halo | \
+                cv2.dilate(cores.astype(np.uint8), _disk(2)).astype(bool)
+    # dark material (black cloth, near-black hair): its drawing is light lines and highlight edges the shapes
+    # cannot follow; below strength 0.7 it keeps its own pixels, thin light details inside it included
+    if st < 0.7:
+        Ld = cv2.GaussianBlur(Lb0, (0, 0), max(1.0, 0.003 * S))
+        dk = ((Ld < 28.0) & fig).astype(np.uint8)
+        dk = cv2.morphologyEx(dk, cv2.MORPH_CLOSE, _disk(max(2, int(round(0.006 * S)))))
+        dk = cv2.morphologyEx(dk, cv2.MORPH_OPEN, _disk(max(2, int(round(0.004 * S)))))
+        n, cc, stt, _ = cv2.connectedComponentsWithStats(dk, connectivity=8)
+        dk = np.r_[False, stt[1:, 4] >= (0.02 * S) ** 2][cc] & fig
+        if dk.any():
+            out["dark material"] = dk
     # face marks: small structure on the face skin (DoG of lightness or redness)
     if face_skin.sum() > 200:
         zone = ndi.binary_fill_holes(cv2.dilate(face_skin.astype(np.uint8), _disk(3)).astype(bool)) & fig
@@ -371,10 +401,14 @@ def _meanshift(rgb: np.ndarray, sp: float, sr: float) -> np.ndarray:
 
 def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Optional[float] = None,
             focus: Optional[Tuple[float, float]] = None, keep: Optional[np.ndarray] = None,
-            ground_clean: bool = True) -> Tuple[np.ndarray, Dict[str, object]]:
+            ground_clean: bool = True, fine: Optional[np.ndarray] = None,
+            ground_only: bool = False, flat: bool = False) -> Tuple[np.ndarray, Dict[str, object]]:
     """The figure redrawn as flat colour shapes under its own lines.  img float32 RGB 0..1; mask bool (default the
     whole picture); strength 0..1 (fewer colours, bigger smallest shape); focus (x, y) 0..1 or None (a face
-    guess); keep bool mask of an area drawn at the finest level.  Returns (picture, info)."""
+    guess); keep bool mask of an area that keeps the original pixels exactly (a soft seam outside it); fine bool
+    mask of an area drawn at the finest level; ground_only: only the plain ground made one colour and the light
+    fringe at the silhouette removed, nothing inside the figure touched.  Returns (picture, info)."""
+    flat_mode = bool(flat)
     img = np.asarray(img, np.float32)[..., :3]
     H, W = img.shape[:2]
     S = float(max(H, W))
@@ -395,14 +429,28 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
         gmask = gr["mask"] & m
         gcol = ground_colour(gr["colour"])
         gcol_lab = _lab(gcol[None, None])[0, 0]
-        info["ground"] = dict(before=np.asarray(gr["colour"]), after=gcol, share=float(gr["share"]),
+        info["ground"] = dict(before=np.asarray(gr["colour"]), after=gcol, share=float(gmask.mean()),
                               flat=bool(gr["flat"]))
     fig = m & ~gmask
-    if fig.sum() < 64:
+    if fig.sum() < 64 or ground_only:
         out = img.copy()
         if gcol is not None:
             out[gmask] = gcol
-        info.update(figure_px=0, figure=fig, colours=0, materials=0, line_px=0)
+            if ground_only:
+                # the light fringe at the silhouette: light pixels close to the ground colour right beside it
+                dg = np.sqrt(((lab - gcol_lab) ** 2).sum(-1))
+                near_g = cv2.dilate(gmask.astype(np.uint8), _disk(max(2, int(round(0.002 * S))))).astype(bool)
+                fringe = fig & near_g & (dg < 14.0)
+                # lettering and marks apart from the figure keep their anti-aliased edge
+                n_, cc_, st_, _ = cv2.connectedComponentsWithStats(fig.astype(np.uint8), connectivity=8)
+                if n_ > 2:
+                    apart = np.r_[False, st_[1:, 4] < 0.2 * st_[1:, 4].max()][cc_]
+                    fringe &= ~cv2.dilate(apart.astype(np.uint8), _disk(2)).astype(bool)
+                out[fringe] = gcol
+                info["fringe_px"] = int(fringe.sum())
+        out = _keep_exact(out, img, keep, m)
+        info.update(figure_px=int(fig.sum()) if ground_only else 0, figure=fig, colours=0, materials=0, line_px=0,
+                    ground_only=bool(ground_only))
         return out, info
 
     # ---- focus weight: 1 on the face (finest), 0 far away
@@ -423,8 +471,8 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
         info["focus"] = (fx / W, fy / H, "the top of the figure")
     d = np.hypot(xx - fx, yy - fy)
     wf = 1.0 - _smoothstep(d, 1.2 * fr, 2.5 * fr + 0.08 * S)
-    if keep is not None:
-        wf = np.maximum(wf, cv2.GaussianBlur(np.asarray(keep, np.float32), (0, 0), 0.01 * S))
+    if fine is not None:
+        wf = np.maximum(wf, cv2.GaussianBlur(np.asarray(fine, np.float32), (0, 0), 0.01 * S))
     face_skin = np.zeros((H, W), bool)
     if fg is not None and np.hypot(fg[0] - fx, fg[1] - fy) < 2.0 * fg[2]:
         face_skin = fg[3] & m
@@ -703,6 +751,24 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
         mean_g = np.bincount(inv, weights=vals_) / np.maximum(np.bincount(inv), 1)
         ua, ub = uk // nreg, uk % nreg
         soft = (mean_g < 1.2 + 2.0 * st) & (reg_mat[ua] >= 0) & (reg_mat[ub] >= 0)
+        # the default fill: regions bounded only by borders the original draws (every soft border joined)
+        par_s = np.arange(nreg)
+
+        def root_s(i):
+            while par_s[i] != i:
+                par_s[i] = par_s[par_s[i]]
+                i = par_s[i]
+            return i
+        # (a region mostly outside the figure, the ground, joins nothing)
+        in_fig = np.bincount(reg[fig].ravel(), minlength=nreg) >= 0.5 * np.maximum(
+            np.bincount(reg.ravel(), minlength=nreg), 1)
+        for q in np.flatnonzero(soft & in_fig[ua] & in_fig[ub]):
+            ri, rj = root_s(int(ua[q])), root_s(int(ub[q]))
+            if ri != rj:
+                par_s[max(ri, rj)] = min(ri, rj)
+        for i_ in range(nreg):
+            par_s[i_] = root_s(i_)
+        sup_reg = par_s[reg]
         # each group's colour range stays small: a soft border between two colours far apart (a gradient from
         # hair to skin) keeps its shapes apart
         rr0 = reg.ravel()
@@ -745,7 +811,43 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     own = (cntk >= 1) & (rep_l != G)
     reg_col = np.where(own[:, None], means, base_c).astype(np.float32)
     reg_rgb = _rgb(reg_col[None])[0]
-    flat = cv2.GaussianBlur(reg_rgb[reg], (0, 0), 0.6)
+    flat_rgb = cv2.GaussianBlur(reg_rgb[reg], (0, 0), 0.6)
+    if flat_mode or "sup_reg" not in locals():
+        fill = flat_rgb
+    else:
+        # the designed shading stays: each region the original's lines and drawn steps bound is the original
+        # smoothed inside it (noise and micro texture go, a gradient stays a gradient, a step stays where it was)
+        sm_lab = _confined_blur(lab, np.where(fig, sup_reg, 0), fig & ~lines, max(2.0, 0.005 * S))
+        fill = cv2.GaussianBlur(_rgb(sm_lab), (0, 0), 0.6)
+        # where the fill strays far from the original (a strand gap, a trim, a crest the regions swallowed) the
+        # original's own pixels stay
+        ref = cv2.GaussianBlur(lab, (0, 0), 0.7)
+        fl = _lab(fill)
+        dE = np.sqrt(((fl - ref) ** 2).sum(-1))
+        back = np.clip((dE - 7.0) / 5.0, 0, 1).astype(np.float32)
+        # never a new extreme: a fill lighter or darker than every original pixel round it keeps the original
+        k5 = np.ones((5, 5), np.uint8)
+        hi_, lo_ = cv2.dilate(ref[..., 0], k5), cv2.erode(ref[..., 0], k5)
+        ext = np.maximum(fl[..., 0] - hi_, lo_ - fl[..., 0])
+        back = np.maximum(back, np.clip((ext - 2.0) / 3.0, 0, 1))
+        # long thin structures (strand lines, trims, creases) keep their own pixels; short scratches go
+        thin = cv2.dilate(_thin_detail(img, fig, body=True).astype(np.uint8), _disk(2)).astype(bool)
+        back = np.maximum(back, thin.astype(np.float32))
+        # the drawn lines with their anti-aliased rim keep their own pixels (a lash tip, a mouth outline)
+        back = np.maximum(back, cv2.dilate(lines.astype(np.uint8), _disk(2)).astype(np.float32))
+        # a border between two regions is a border the original draws: there the original's own anti-aliased edge
+        # stays (the region labels are pixel steps)
+        lf = np.where(fig, sup_reg, 0).astype(np.float32)
+        k3 = np.ones((3, 3), np.uint8)
+        bd = (cv2.dilate(lf, k3) != cv2.erode(lf, k3)) & fig
+        back = np.maximum(back, cv2.dilate(bd.astype(np.uint8), k3).astype(np.float32))
+        # the border between the fill and the kept pixels follows the original's own edge: the kept area grows a
+        # little and fades over about two pixels, where the fill and the original agree
+        back = np.maximum(back, cv2.dilate(back, np.ones((3, 3), np.uint8)))
+        back = np.maximum(back, cv2.GaussianBlur(back, (0, 0), 1.2))
+        fill = fill * (1 - back[..., None]) + img * back[..., None]
+        info["smooth"] = True
+    flat = fill
     # a soft border that stays (a gradient too wide for one colour) is drawn as a short soft blend, not a band edge
     gthr = 1.2 + 2.0 * st
     soft_px = np.zeros((H, W), bool)
@@ -753,22 +855,23 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     for a_, b_, g_, sl in ((reg[:, :-1], reg[:, 1:], gmag[:, :-1] + gmag[:, 1:], (slice(None), slice(0, -1))),
                            (reg[:-1], reg[1:], gmag[:-1] + gmag[1:], (slice(0, -1), slice(None)))):
         d_ = (a_ != b_) & (a_ > 0) & (b_ > 0)
-        soft_px[sl] |= d_ & (0.5 * g_ < gthr)
+        # a fade between two colours (hair into skin); shading inside one colour is rebuilt as shapes
+        hue_ = np.sqrt(((reg_col[a_][..., 1:] - reg_col[b_][..., 1:]) ** 2).sum(-1)) >= 4.0
+        soft_px[sl] |= d_ & (0.5 * g_ < gthr) & hue_
         hard_px[sl] |= d_ & (0.5 * g_ >= gthr)
     hard_px |= lines | (label == G)
+    soft_zone = np.zeros((H, W), bool)
     if soft_px.any():
-        rz = max(2, int(round(0.006 * S)))
-        zone = cv2.dilate(soft_px.astype(np.uint8), _disk(rz)).astype(bool) & \
+        # the gradient there keeps its own pixels (a soft fade from hair to skin stays a fade, not a band)
+        rz = max(2, int(round(0.01 * S)))
+        soft_zone = cv2.dilate(soft_px.astype(np.uint8), _disk(rz)).astype(bool) & \
             ~cv2.dilate(hard_px.astype(np.uint8), _disk(2)).astype(bool) & fig
-        wz = cv2.GaussianBlur(zone.astype(np.float32), (0, 0), rz / 2.0)[..., None] * zone[..., None]
-        sm = _masked_blur(flat, ~hard_px & fig, rz / 1.5)
-        flat = flat * (1 - wz) + sm * wz
     info["colours"] = int(len(np.unique(np.round(reg_col[np.unique(reg[m])] / 2), axis=0)))
     _sz = np.bincount(reg[fig].ravel(), minlength=nreg)
     info["shapes"] = int((_sz >= 30).sum())                 # shapes of at least 30 px (slivers under lines left out)
 
     # ---- the blush back as a soft tint (its own colour, lightly smoothed)
-    if blush_a.any():
+    if blush_a.any() and flat_mode:                         # (the default fill keeps a blush a gradient already)
         soft = cv2.GaussianBlur(img, (0, 0), 1.2)
         flat = flat * (1 - blush_a[..., None]) + soft * blush_a[..., None]
     flat_lab = _lab(flat)
@@ -784,16 +887,20 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     lm = cv2.dilate(lines.astype(np.uint8), _disk(1)).astype(bool)
     alpha = (alpha * lm).astype(np.float32)
     ink_rgb = _rgb(ink)
-    res = flat * (1 - alpha[..., None]) + ink_rgb * alpha[..., None]
+    # the line is the original's own line (its colour, its anti-aliasing) over the new fill
+    res = flat * (1 - alpha[..., None]) + img * alpha[..., None]
 
     # ---- what is not an airbrushed gradient between lines keeps its own pixels
     kinds = keep_areas(img, lab, fig, lines, base, gmask, face_skin, S, st)
+    if soft_zone.any():
+        kinds["soft transitions"] = soft_zone
     marks = kinds.pop("lettering and marks", np.zeros((H, W), bool))
     soft_k = np.zeros((H, W), bool)
     for v_ in kinds.values():
         soft_k |= v_
     pocket_g = (label == G) if G >= 0 else np.zeros((H, W), bool)
-    kw = np.maximum(soft_k.astype(np.float32), cv2.GaussianBlur(soft_k.astype(np.float32), (0, 0), 1.5))
+    kw = np.maximum(soft_k.astype(np.float32), cv2.GaussianBlur(soft_k.astype(np.float32), (0, 0),
+                                                                 1.5 if flat_mode else 2.5))
     kw = kw * (~pocket_g) * fig
     res = res * (1 - kw[..., None]) + img * kw[..., None]
     res[marks] = img[marks]
@@ -812,16 +919,75 @@ def rebuild(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Option
     out[m] = res[m]
     if gcol is not None:
         exact = (label == G) & (alpha <= 0) & (cv2.erode((label == G).astype(np.uint8), _disk(1)) > 0) & m & ~marks
-        out[exact] = gcol
+        g_lab = _lab(np.asarray(gr["colour"], np.float32)[None, None])[0, 0]
+        dgo = np.sqrt(((lab - g_lab) ** 2).sum(-1))
+        # the ground itself (2 px in from the figure) is exactly one colour; elsewhere a pixel moves to the ground
+        # colour by how close the original was to it, so an anti-aliased edge, a strap, a hair tip or a white stripe
+        # keeps its own soft border
+        core_g = exact & (cv2.erode(gmask.astype(np.uint8), _disk(2)) > 0)
+        out[core_g] = gcol
+        # the light fringe next to the ground goes to the ground colour; a ground-coloured pocket inside the figure
+        # (a gap between strands, a white stripe) takes only the ground's own shift, so it never steps against the
+        # pixels round it
+        near_gm = cv2.dilate(gmask.astype(np.uint8), _disk(max(2, int(round(0.003 * S))))).astype(bool)
+        wg = (np.clip((10.0 - dgo) / 6.0, 0, 1) * (exact & ~core_g & near_gm)).astype(np.float32)
+        out = out * (1 - wg[..., None]) + np.asarray(gcol, np.float32) * wg[..., None]
+        inner = exact & ~core_g & ~near_gm
+        shift = np.asarray(gcol, np.float32) - np.asarray(gr["colour"], np.float32)
+        out[inner] = np.clip(img[inner] + shift, 0, 1)
         if marks.any():
             # the anti-aliased edge of a mark or a letter: the ground's shift only, so the outline stays smooth
             ring = cv2.dilate(marks.astype(np.uint8), _disk(2)).astype(bool) & ~marks & m
             out[ring] = np.clip(img[ring] + (gcol - np.asarray(gr["colour"], np.float32)), 0, 1)
             out[ring & (np.sqrt(((lab - _lab(np.asarray(gr["colour"], np.float32)[None, None])[0, 0]) ** 2)
                                  .sum(-1)) < 3.0)] = gcol
+    out = _keep_exact(out, img, keep, m)
+    if keep is not None:
+        info["keep_px"] = int((np.asarray(keep, bool) & m).sum())
     info["figure_px"] = int(fig.sum())
     info["figure"] = fig
     return out.astype(np.float32), info
+
+
+
+def _confined_blur(lab: np.ndarray, lbl: np.ndarray, w: np.ndarray, sigma: float) -> np.ndarray:
+    """``lab`` smoothed with a Gaussian of ``sigma`` inside each label of ``lbl`` (never across a label border),
+    weighted by ``w`` (pixels outside ``w`` take their label's smoothed value)."""
+    out = lab.copy()
+    H, W = lbl.shape
+    pad = int(3 * sigma) + 2
+    objs = ndi.find_objects(lbl)
+    wf = w.astype(np.float32)
+    for i, sl in enumerate(objs, start=1):
+        if sl is None:
+            continue
+        sy = slice(max(0, sl[0].start - pad), min(H, sl[0].stop + pad))
+        sx = slice(max(0, sl[1].start - pad), min(W, sl[1].stop + pad))
+        mk = lbl[sy, sx] == i
+        wk = (wf[sy, sx] * mk).astype(np.float32)
+        if wk.sum() < 1:
+            continue
+        den = cv2.GaussianBlur(wk, (0, 0), sigma)
+        num = cv2.GaussianBlur(lab[sy, sx] * wk[..., None], (0, 0), sigma)
+        ok = mk & (den > 1e-4)
+        blk = out[sy, sx]
+        blk[ok] = num[ok] / den[ok][:, None]
+        # a pixel too far from any weighted pixel: the label's weighted mean
+        far = mk & ~(den > 1e-4)
+        if far.any():
+            blk[far] = (lab[sy, sx][wk > 0] * wk[wk > 0][:, None]).sum(0) / wk.sum()
+    return out
+
+def _keep_exact(out: np.ndarray, img: np.ndarray, keep: Optional[np.ndarray], m: np.ndarray) -> np.ndarray:
+    """Inside ``keep`` the original pixels exactly; a soft seam (about 3 px) just outside it."""
+    if keep is None:
+        return out
+    k = np.asarray(keep, bool) & m
+    if not k.any():
+        return out
+    d = ndi.distance_transform_edt(~k)
+    w = np.clip(1.0 - d / 4.0, 0, 1).astype(np.float32) * m
+    return out * (1 - w[..., None]) + img * w[..., None]
 
 
 # ============================================================================================ the op
@@ -834,40 +1000,62 @@ def _hex(c) -> str:
 
 def cel(img: np.ndarray, mask: Optional[np.ndarray] = None, strength: Optional[float] = None, amount: float = 1.0,
         focus: Optional[Tuple[float, float]] = None, keep: Optional[np.ndarray] = None,
-        measure: bool = True) -> Tuple[np.ndarray, List[str]]:
+        measure: bool = True, fine: Optional[np.ndarray] = None,
+        ground_only: bool = False, flat: bool = False) -> Tuple[np.ndarray, List[str]]:
     """Over mode's ``cel``: ``rebuild`` blended in by ``amount``, with report lines that state what changed inside
     the area (the figure inside the region): flat area, distinct colours, edge pixels and edge width before ->
     after, and the ground colour when a ground was cleaned."""
     img = np.asarray(img, np.float32)[..., :3]
-    out, info = rebuild(img, mask, strength=strength, focus=focus, keep=keep)
+    out, info = rebuild(img, mask, strength=strength, focus=focus, keep=keep, fine=fine, ground_only=ground_only,
+                        flat=flat)
     a = float(np.clip(amount, 0, 1))
     if a < 1:
         out = img + (out - img) * a
     fig = info["figure"]
     H, W = img.shape[:2]
     notes = []
+    region = mask is not None and not np.asarray(mask, bool).all()
+    g = info.get("ground")
+    gline = ""
+    if g:
+        gline = (f"ground {'inside the region ' if region else ''}({100.0 * g['share']:.0f}% of the picture"
+                 f"{', all of it' if not region else ''}): {_hex(g['before'])}"
+                 f"{' (exactly flat)' if g['flat'] else ' (not exactly flat)'} -> {_hex(g['after'])} (exactly flat"
+                 f"{' inside the region; the ground outside it is unchanged' if region else ''})")
+    if ground_only:
+        if not g:
+            notes.append("cel --ground: no plain ground found (one colour touching the frame); nothing changed")
+        else:
+            notes.append(f"cel --ground: {gline[0].lower() + gline[1:]}; the light fringe at the silhouette went "
+                         f"({info.get('fringe_px', 0)} px); nothing inside the figure changed")
+        if info.get("keep_px"):
+            notes.append(f"--keep: {info['keep_px']} px kept the original exactly")
+        return out.astype(np.float32), notes
     st = info.get("strength", 0.35 if strength is None else strength)
-    where = "the figure" if info.get("ground") else "the area"
+    where = ("the figure" if g else "the area") + (" inside the region" if region and g else "")
     kept = info.get("kept", {})
     ks = info.get("kept_share", 0.0)
     head = (f"cel: rebuilt {100.0 * (1 - ks):.0f}% of {where} ({100.0 * fig.mean() * (1 - ks):.0f}% of the picture) "
-            f"as flat shapes under its own lines: {info.get('shapes', 0)} shapes from {info.get('materials', 0)} "
+            + ("as flat shapes under its own lines (--flat): " if flat else
+               "under its own lines, each shape its own pixels smoothed (noise and micro texture gone, gradients and "
+               "drawn steps kept): ")
+            + f"{info.get('shapes', 0)} shapes from {info.get('materials', 0)} "
             f"materials (strength {st:g}"
-            + (", the default for a figure in a scene: no plain ground" if strength is None and not info.get("ground")
+            + (", the default for a figure in a scene: no plain ground" if strength is None and not g
                and fig.sum() else "") + ")")
     notes.append(head)
     if kept:
         notes.append(f"kept its own pixels: {100.0 * ks:.0f}% of {where} ("
                      + ", ".join(f"{k} {100.0 * v:.1f}%" if v < 0.01 else f"{k} {100.0 * v:.0f}%"
                                  for k, v in kept.items() if v >= 0.0005) + ")")
+    if info.get("keep_px"):
+        notes.append(f"--keep: {100.0 * info['keep_px'] / (H * W):.1f}% of the picture kept the original exactly "
+                     "(a 3 px soft seam round it)")
     if info.get("focus"):
         fx, fy, how = info["focus"]
         notes.append(f"finest at {fx * 1000:.0f},{fy * 1000:.0f} ({how})")
-    g = info.get("ground")
     if g:
-        notes.append(f"ground ({100.0 * g['share']:.0f}% of the picture): {_hex(g['before'])}"
-                     f"{' (exactly flat)' if g['flat'] else ' (not exactly flat)'} -> {_hex(g['after'])} "
-                     "(exactly flat)" + ("" if g["flat"] else ", the fringe at the outline gone"))
+        notes.append(gline + ("" if g["flat"] else ", the fringe at the outline gone"))
     if measure and fig.sum() >= 64:
         b, f = area_measures(img, fig), area_measures(out, fig)
         if b and f:
@@ -933,3 +1121,137 @@ def area_measures(rgb: np.ndarray, mask: np.ndarray) -> Dict[str, float]:
     distinct = len(np.unique(px[:, 0].astype(np.int64) * 65536 + px[:, 1].astype(np.int64) * 256 + px[:, 2]))
     return dict(flat=r["flat_share"], edges=r["edge_density"], empty=r["det_empty"], colours=distinct,
                 colours_px=distinct / max(1, int(mk.sum())), edge_w=edge_width(u8, mk, m["_edges"]), px=int(mk.sum()))
+
+
+# ============================================================================================ damage spots
+
+DETAIL_LOSS_WARN = 0.3     # a tile (8% of the long side) that lost more than this share of its thin detail warns:
+                           # on five generated figures the default cel lost at most 7%, the flat style at strength
+                           # 0.7 (trims and creases the person rejected losing) 49-65%
+# new hard edges in the worst tile (share of its pixels): the default cel drew at most 3% on five generated figures,
+# the flat style 3-5%, the flat style at strength 0.7 (the patches and bands the person rejected) 7-11%
+HARD_EDGES_WARN = 0.06
+# dark steps flattened in the worst dark tile: the default cel 0-41%, the flat style 12-62%, the flat style at
+# strength 0.7 (a black uniform merged into one mass) 95-100%
+DARK_LOST_WARN = 0.7
+
+
+def _thin_detail(rgb: np.ndarray, m: np.ndarray, body: bool = False) -> np.ndarray:
+    """The skeleton of thin light and dark structures (lines, trims, creases, strand edges): white / black top-hat
+    over a 0.5% disc above 10 L*, pieces at least 1.2% of the long side."""
+    from skimage.morphology import skeletonize
+    L = _lab(np.asarray(rgb, np.float32)[..., :3])[..., 0]
+    S = max(L.shape)
+    Lr = cv2.GaussianBlur(L, (0, 0), 0.7)
+    k = int(max(5, 0.005 * S)) | 1
+    el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    wt = Lr - cv2.morphologyEx(Lr, cv2.MORPH_OPEN, el)
+    bt = cv2.morphologyEx(Lr, cv2.MORPH_CLOSE, el) - Lr
+    th = ((wt > 10) | (bt > 10)) & m
+    sk = skeletonize(th).astype(np.uint8)
+    # long structures only (a line, a trim, a crease); short specks are texture and noise
+    n, cc, st, _ = cv2.connectedComponentsWithStats(sk, connectivity=8)
+    long_ = np.r_[False, st[1:, cv2.CC_STAT_AREA] >= max(6.0, 0.012 * S)]
+    keep = long_[cc]
+    if not body:
+        return keep.astype(np.float32)
+    # the structures themselves (their full width): the top-hat pieces that hold a long skeleton
+    n2, cc2 = cv2.connectedComponents(th.astype(np.uint8), connectivity=8)
+    hit = np.zeros(n2, bool)
+    hit[np.unique(cc2[keep])] = True
+    hit[0] = False
+    return hit[cc2]
+
+
+def detail_loss(before: np.ndarray, after: np.ndarray, mask: Optional[np.ndarray] = None,
+                n_spots: int = 2) -> Dict[str, object]:
+    """Where a change removed thin detail: per tile (8% of the long side) the share of the thin-detail length lost.
+    Returns {worst (share lost in the worst tile), share (of tiles losing more than 30%), spots [(x0, y0, x1, y1)
+    px, loss]}; a tile counts when it held at least 0.6 tile sides of detail."""
+    b = np.asarray(before, np.float32)[..., :3]
+    a = np.asarray(after, np.float32)[..., :3]
+    H, W = b.shape[:2]
+    m = np.ones((H, W), bool) if mask is None else np.asarray(mask, bool)
+    S = max(H, W)
+    t = max(8, int(0.08 * S))
+    sb = _thin_detail(b, m) > 0
+    sa = cv2.dilate(_thin_detail(a, m).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    # a detail pixel is lost when the after picture has no detail there and the pixel itself changed (a line whose
+    # own pixels stayed is kept, even when the shading round it got calmer)
+    changed = np.sqrt(((_lab(a) - _lab(b)) ** 2).sum(-1)) > 6.0
+    lost = sb & ~sa & changed
+    db = cv2.boxFilter(sb.astype(np.float32), -1, (t, t), normalize=False)
+    dl = cv2.boxFilter(lost.astype(np.float32), -1, (t, t), normalize=False)
+    ok = db > 0.6 * t
+    loss = np.where(ok, dl / np.maximum(db, 1.0), 0.0).astype(np.float32)
+    out: Dict[str, object] = {"worst": float(loss.max()) if ok.any() else 0.0,
+                              "share": float((loss > 0.3)[m].mean()) if m.any() else 0.0, "spots": []}
+    lv = loss.copy()
+    for _ in range(n_spots):
+        if lv.max() <= 0.3:
+            break
+        y, x = np.unravel_index(int(np.argmax(lv)), lv.shape)
+        half = int(0.75 * t)
+        box = (max(0, x - half), max(0, y - half), min(W, x + half), min(H, y + half))
+        out["spots"].append((box, float(lv[y, x])))
+        lv[max(0, y - 2 * half):y + 2 * half, max(0, x - 2 * half):x + 2 * half] = 0
+    return out
+
+
+def _hard_edges(rgb: np.ndarray) -> np.ndarray:
+    """Pixels on a hard edge: the colour steps more than 6 dE across a 3 px neighbourhood after a light blur (the
+    same step spread over a soft gradient stays under it)."""
+    lab = cv2.GaussianBlur(_lab(np.asarray(rgb, np.float32)), (0, 0), 0.7)
+    k = np.ones((3, 3), np.uint8)
+    r = np.stack([cv2.dilate(lab[..., c], k) - cv2.erode(lab[..., c], k) for c in range(3)], -1)
+    return np.sqrt((r ** 2).sum(-1)) > 6.0
+
+
+def new_hard_edges(before: np.ndarray, after: np.ndarray, mask: Optional[np.ndarray] = None) -> Dict[str, object]:
+    """Hard edges the change drew where the original had none (a gradient cut into a patch or a band): the share of
+    the area, the worst tile's share and its box (pixels)."""
+    b = np.asarray(before, np.float32)[..., :3]
+    a = np.asarray(after, np.float32)[..., :3]
+    H, W = b.shape[:2]
+    m = np.ones((H, W), bool) if mask is None else np.asarray(mask, bool)
+    eb = cv2.dilate(_hard_edges(b).astype(np.uint8), _disk(2)).astype(bool)
+    new = _hard_edges(a) & ~eb & m
+    S = float(max(H, W))
+    t = max(8, int(round(0.04 * S)))
+    best, box = 0.0, None
+    cnt = cv2.boxFilter(new.astype(np.float32), -1, (t, t), normalize=False)
+    area = cv2.boxFilter(m.astype(np.float32), -1, (t, t), normalize=False)
+    sh = np.where(area > 0.5 * t * t, cnt / np.maximum(area, 1), 0)
+    if sh.max() > 0:
+        y, x = np.unravel_index(int(sh.argmax()), sh.shape)
+        best = float(sh[y, x])
+        h = t // 2 + t // 4
+        box = (max(0, x - h), max(0, y - h), min(W, x + h), min(H, y + h))
+    return dict(share=float(new.sum()) / max(1, int(m.sum())), worst=best, box=box)
+
+
+def dark_steps_lost(before: np.ndarray, after: np.ndarray, mask: Optional[np.ndarray] = None) -> Dict[str, object]:
+    """In the dark areas (L* < 35) of the original: how much of the visible light-dark variation (folds, locks) the
+    change flattened, per tile; the worst tile's loss (0..1) and its box (pixels)."""
+    b = np.asarray(before, np.float32)[..., :3]
+    a = np.asarray(after, np.float32)[..., :3]
+    H, W = b.shape[:2]
+    m = np.ones((H, W), bool) if mask is None else np.asarray(mask, bool)
+    Lb = cv2.GaussianBlur(_lab(b)[..., 0], (0, 0), 1.0)
+    La = cv2.GaussianBlur(_lab(a)[..., 0], (0, 0), 1.0)
+    dark = (cv2.GaussianBlur(Lb, (0, 0), 3.0) < 35.0) & m
+    S = float(max(H, W))
+    t = max(8, int(round(0.04 * S)))
+    best, box = 0.0, None
+    for y in range(0, H - t + 1, t // 2):
+        for x in range(0, W - t + 1, t // 2):
+            d = dark[y:y + t, x:x + t]
+            if d.mean() < 0.6:
+                continue
+            sb, sa = float(Lb[y:y + t, x:x + t][d].std()), float(La[y:y + t, x:x + t][d].std())
+            if sb < 3.0:
+                continue
+            loss = 1.0 - sa / sb
+            if loss > best:
+                best, box = loss, (x, y, x + t, y + t)
+    return dict(worst=best, box=box)

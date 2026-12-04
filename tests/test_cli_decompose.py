@@ -54,8 +54,25 @@ def picture(W=120, H=80):
     return np.clip(a, 0, 255).astype(np.uint8)
 
 
+def big_picture(k=4):
+    """``picture`` at ``k`` times the size, the speckled patch re-noised per pixel: flat shapes are sized per mille
+    of the short side, so at 80 px they are under a pixel and lowering changes next to nothing."""
+    a = np.kron(picture().astype(np.float32), np.ones((k, k, 1), np.float32))
+    rng = np.random.default_rng(4)
+    a[60 * k:75 * k, 80 * k:110 * k] += rng.normal(0, 18, (15 * k, 30 * k, 1))
+    return np.clip(a, 0, 255).astype(np.uint8)
+
+
 def u(v, side):
     return int(round(v * 1000 / side))
+
+
+@pytest.fixture
+def bigpic(run, tmp_path):
+    img = big_picture()
+    Image.fromarray(img).save(tmp_path / "gen.png")
+    run("new", "pic", "--ref", "gen.png", "--mode", "over")
+    return img
 
 
 @pytest.fixture
@@ -91,7 +108,8 @@ def test_decompose_then_export_equals_original(run, pic):
     assert np.abs(exported(run, "o2.png") - pic.astype(int)).max() <= 1
 
 
-def test_focus_changes_only_outside_kept_area(run, pic):
+def test_focus_changes_only_outside_kept_area(run, bigpic):
+    pic = bigpic
     run("decompose")
     run("focus", "all", "--level", "0")
     low = visible()
@@ -99,9 +117,9 @@ def test_focus_changes_only_outside_kept_area(run, pic):
     out = run("focus", "300,200,700,800", "--level", "1")
     assert "below 0.5" in out
     now = visible()
-    # box 300,200,700,800 -> x 36..84, y 16..64 px; well inside: past the feather and the line thinning
-    assert np.abs(now[26:54, 46:74] - pic[26:54, 46:74].astype(int)).max() <= 1
-    assert np.abs(now[:, :20] - low[:, :20]).max() <= 1
+    # box 300,200,700,800 -> x 144..336, y 64..256 px; well inside: past the feather
+    assert np.abs(now[104:216, 184:296] - pic[104:216, 184:296].astype(int)).max() <= 1
+    assert np.abs(now[:, :80] - low[:, :80]).max() <= 1
 
 
 def test_undo_restores_strokes_files(run, pic):
@@ -175,3 +193,42 @@ def test_focus_reports_class_shares_of_the_lowered_area(run, pic):
     out = run("focus", "all", "--level", "0.3")
     line = next(ln for ln in out.splitlines() if ln.startswith("inside the lowered area"))
     assert "smoothly graded area" in line and "flat" in line and "edge area" in line
+
+
+def test_effects_after_lowering_do_not_freeze_a_spot_raised_to_one(run, bigpic):
+    """fx grain on a lowered picture, then focus <spot> --level 1 gives the original back there, grain on top
+    (the grain layer is kept as a difference, not as pinned absolute pixels)."""
+    run("decompose")
+    run("focus", "all", "--level", "0.3")
+    run("fx", "grain", "--amount", "0.4")
+    grained = visible()
+    run("undo")
+    low = visible()
+    run("redo")
+    out = run("focus", "300,200,700,800", "--level", "1")
+    now = visible()
+    inner = (slice(104, 216), slice(184, 296))
+    assert np.abs(now[inner] - grained[inner]).max() > 10, out            # the spot changed
+    grain = (grained - low)[inner]
+    assert np.abs(now[inner] - bigpic[inner].astype(int) - grain).mean() < 1.5, out  # the original, grain on top
+    assert "stair-stepped" not in out, out                                 # grain noise is not a lowering result
+    assert np.abs(now[:, :80] - grained[:, :80]).max() <= 1               # outside: untouched
+
+
+def test_focus_reports_retouches_pinned_inside_the_area(run, bigpic):
+    run("decompose")
+    run("focus", "all", "--level", "0.3")
+    run("paintout", "650,700,950,950")
+    out = run("focus", "600,650,1000,1000", "--level", "1")
+    assert "px inside the area hold retouches made after decompose" in out, out
+    assert "restore" in out.splitlines()[-1], out
+
+
+def test_tells_words_a_scene_without_assuming_a_figure(run, tmp_path):
+    rng = np.random.default_rng(0)
+    scene = np.clip(picture().astype(np.float32) + rng.normal(0, 20, (80, 120, 3)), 0, 255).astype(np.uint8)
+    Image.fromarray(scene).save(tmp_path / "gen.png")
+    run("new", "pic", "--ref", "gen.png", "--mode", "over")
+    out = run("tells")
+    assert "a scene (no plain ground)" in out and "a figure in a scene" not in out, out
+    assert "retouch.md section 3" in out.splitlines()[-1], out
