@@ -1410,7 +1410,7 @@ def render(kit: Kit, cam, W: int, H: int, light_left: bool = True, split: bool =
         t = np.where(np.isfinite(t) & (t > 0), t, 1e4).astype(np.float32)
         base = f["rgb"].astype(float)
         if f["emit"]:
-            col = base if night else base
+            col = base
         else:
             lam = float(nrm @ L)
             col = base * mult * (1.0 if lam > -0.05 else 0.84)
