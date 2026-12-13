@@ -838,7 +838,7 @@ def _help_one(ctx: Ctx, name: str, sub: List[str]) -> List[str]:
         out.append(HELP_SYNTAX[name])
     elif sp is not None:
         pos = " ".join(f"<{x.rstrip('*')}>" + ("..." if x.endswith("*") else "") for x in sp.pos)
-        opts = " ".join("--" + k + ("" if v == "flag" else "") for k, v in sp.opts.items())
+        opts = " ".join("--" + k for k in sp.opts)
         out.append(f"{head} {pos}".rstrip() + (f"   options: {opts}" if opts else ""))
     else:
         out.append(head)
